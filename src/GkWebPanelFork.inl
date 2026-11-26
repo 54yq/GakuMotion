@@ -127,6 +127,10 @@
 					",\"manualDepthOfField\":" + JBool(core_.liveDepthOfFieldOverride >= 0) +
 					",\"depthOfFieldUnavailable\":" + JBool(core_.liveDepthOfFieldUnavailable) + "}" +
 				",\"fixedActorLighting\":" + JBool(core_.fixedActorLighting) +
+                ",\"photographyFixedActorLighting\":" + JBool(core_.photographyFixedActorLighting && !PhotographyLightingFollowsStage()) +
+                ",\"photographyLighting\":" + JBool(core_.photographyLightingScene != 0) +
+                ",\"photographyLightingAvailable\":" + JBool(core_.photographyLightingScene != 0 && core_.InjectionAllowed()) +
+                ",\"photographyLightingFollowsStage\":" + JBool(PhotographyLightingFollowsStage()) +
 				",\"actorLightingStrengths\":{\"key\":" + JNum(core_.actorLightingStrengths.key) +
 					",\"fill\":" + JNum(core_.actorLightingStrengths.fill) +
 					",\"rim\":" + JNum(core_.actorLightingStrengths.rim) + "}" +
@@ -154,6 +158,19 @@
 				",\"folderNotice\":" + JString(ctx.folderLibraryNotice) + "}";
 		}
 
+        bool PhotographyLightingFollowsStage() const
+        {
+            return core_.photographyLightingScene != 0 &&
+                core_.PhotographyLightingFollowsStage(!hooks_.externalStageSelection || hooks_.externalStageSelection().empty());
+        }
+
+        void ApplyPhotographyLightingPriority()
+        {
+            if (!PhotographyLightingFollowsStage()) return;
+            core_.photographyFixedActorLighting = false;
+            core_.actorLightingSampleActor = 0;
+        }
+
 		CmdResult ForkCommand(const jsonlite::Value& params)
 		{
 			std::string action;
@@ -179,6 +196,7 @@
                     return CmdResult::Err("invalid_params", "请先通过文件选择器选择舞台包");
                 if (!hooks_.externalStagePackageAction(action, value, notice))
                     return CmdResult::Err("failed", notice);
+                ApplyPhotographyLightingPriority();
                 return CmdResult::Ok();
             }
             if (action == "externalStage.gradeColor" || action == "externalStage.gradeStrength")
@@ -204,6 +222,7 @@
                 bool enable = false;
                 if (!BoolParam(params, "value", enable)) return CmdResult::Err("invalid_params", "缺少舞台开关状态");
                 externalStageEnabled.store(enable);
+                ApplyPhotographyLightingPriority();
                 if (!enable)
                 {
                     core_.stagePropPreview.reset();
@@ -224,6 +243,7 @@
                 bool value = false;
                 if (!BoolParam(params, "value", value)) return CmdResult::Err("invalid_params", "缺少角色调光状态");
                 externalStageActorAmbient.store(value);
+                ApplyPhotographyLightingPriority();
                 return CmdResult::Ok();
             }
             if (action == "externalStage.groundOverlay")
@@ -500,25 +520,37 @@
                 }
                 return CmdResult::Ok();
             }
+            const bool photographyLighting = action == "photography.fixedActorLighting" ||
+                action.starts_with("photography.actorLighting");
+            if (photographyLighting)
+            {
+                if (!core_.photographyLightingScene || !core_.InjectionAllowed() || visual_handoff::Requested())
+                    return CmdResult::Err("not_ready", "当前摄影角色打光不可用");
+                if (PhotographyLightingFollowsStage())
+                    return CmdResult::Err("not_ready", "关闭跟随舞台调光后可使用固定打光");
+                action.replace(0, sizeof("photography") - 1, "live");
+            }
 			if (action.rfind("live.", 0) == 0)
 			{
 				int64_t owner = -1;
-				if (!IntParam(params, "owner", owner) || owner <= 0 ||
-					static_cast<uint64_t>(owner) != core_.liveOwnerToken || core_.injectionPolicy.Read().captureDepth != 0)
+                if (!photographyLighting && (!IntParam(params, "owner", owner) || owner <= 0 ||
+                    static_cast<uint64_t>(owner) != core_.liveOwnerToken || core_.injectionPolicy.Read().captureDepth != 0))
 					return CmdResult::Err("stale_token", "当前 Live 已变化或处于拍照保护期间");
+                const bool lightingAvailable = photographyLighting || ctx.liveTakeoverActive;
+                auto& fixedLighting = photographyLighting ? core_.photographyFixedActorLighting : core_.fixedActorLighting;
 				bool enable = false;
 				double number = 0;
 				if (action == "live.takeover" && BoolParam(params, "value", enable) &&
 					(enable ? ctx.liveTakeoverAvailable && !ctx.liveTakeoverActive : ctx.liveTakeoverActive))
 					ctx.fnSetLiveTakeover(ctx.self, enable);
-				else if (action == "live.fixedActorLighting" && ctx.liveTakeoverActive &&
+				else if (action == "live.fixedActorLighting" && lightingAvailable &&
 					!visual_handoff::Requested() && BoolParam(params, "value", enable))
 				{
-					core_.fixedActorLighting = enable;
+					fixedLighting = enable;
 					core_.fixedActorLightingNotice.clear();
 				}
-				else if (action == "live.actorLightingStrength" && ctx.liveTakeoverActive &&
-					core_.fixedActorLighting && !visual_handoff::Requested())
+				else if (action == "live.actorLightingStrength" && lightingAvailable &&
+					fixedLighting && !visual_handoff::Requested())
 				{
 					std::string channel;
 					if (!StringParam(params, "channel", channel)) return CmdResult::Err("invalid_params", "缺少角色光照通道");
@@ -530,8 +562,8 @@
 					else if (channel == "rim") core_.actorLightingStrengths.rim = value;
 					else return CmdResult::Err("invalid_params", "无效的角色光照通道");
 				}
-				else if (action == "live.actorLightingDirection" && ctx.liveTakeoverActive &&
-					core_.fixedActorLighting && !visual_handoff::Requested())
+				else if (action == "live.actorLightingDirection" && lightingAvailable &&
+					fixedLighting && !visual_handoff::Requested())
 				{
 					std::string channel, axis;
 					if (!StringParam(params, "channel", channel) || (channel != "key" && channel != "rim") ||
@@ -544,7 +576,7 @@
 					++core_.actorLightingStyleRevision;
 				}
 				else if ((action == "live.actorLightingColor" || action == "live.actorLightingWeight") &&
-					ctx.liveTakeoverActive && core_.fixedActorLighting && !visual_handoff::Requested())
+					lightingAvailable && fixedLighting && !visual_handoff::Requested())
 				{
 					auto& style = core_.actorLightingStyle;
 					if (action == "live.actorLightingWeight") {
@@ -563,8 +595,8 @@
 					}
 					++core_.actorLightingStyleRevision;
 				}
-				else if (action == "live.actorLightingReset" && ctx.liveTakeoverActive &&
-					core_.fixedActorLighting && !visual_handoff::Requested())
+				else if (action == "live.actorLightingReset" && lightingAvailable &&
+					fixedLighting && !visual_handoff::Requested())
 				{
 					core_.actorLightingStrengths = {};
 					core_.actorLightingStyle = {};
@@ -573,13 +605,14 @@
 					core_.actorLightingSampleActor = 0;
 					core_.fixedActorLightingNotice.clear();
 				}
-				else if (action == "live.actorLightingSample" && ctx.liveTakeoverActive && !visual_handoff::Requested())
+				else if (action == "live.actorLightingSample" && lightingAvailable && !visual_handoff::Requested())
 				{
 					const auto* actor = core_.sceneActorRegistry.Find(core_.player.controller.targetActor);
 					if (!actor) return CmdResult::Err("not_ready", "当前未绑定主角色");
 					core_.actorLightingSampleActor = actor->token;
-					core_.actorLightingSampleOwner = core_.liveOwnerToken;
-					core_.fixedActorLightingNotice = "正在读取主角色所在 Live 的打光…";
+					core_.actorLightingSampleOwner = photographyLighting
+                        ? static_cast<uintptr_t>(core_.photographyLightingScene) : core_.liveOwnerToken;
+                    core_.fixedActorLightingNotice = "正在读取当前场景的角色打光…";
 				}
 				else if (action == "live.paraffin" && ctx.liveTakeoverActive && core_.liveParaffinAvailable &&
 					!camera_handoff::Requested() && BoolParam(params, "value", enable))

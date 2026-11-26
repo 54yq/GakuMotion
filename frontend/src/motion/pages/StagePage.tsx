@@ -76,6 +76,11 @@ export function StagePage({ fork, forkCommand }: { fork?: ForkState | null; fork
   const [nodeFilter, setNodeFilter] = React.useState('')
   const [expandedNodes, setExpandedNodes] = React.useState<Set<number>>(() => new Set())
 
+  const photographyLighting = fork?.photographyLighting === true
+  const lightingFollowsStage = photographyLighting && fork?.photographyLightingFollowsStage
+  const lightingAvailable = photographyLighting ? fork?.photographyLightingAvailable && !lightingFollowsStage : fork?.active
+  const fixedLighting = photographyLighting ? fork?.photographyFixedActorLighting && !lightingFollowsStage : fork?.fixedActorLighting
+  const lightingAction = (action: string) => (photographyLighting ? 'photography.' : 'live.') + action
   const lightingStyle = fork?.actorLightingStyle
   const lightingStrengths = fork?.actorLightingStrengths
   const settings = stage.settings
@@ -243,25 +248,25 @@ export function StagePage({ fork, forkCommand }: { fork?: ForkState | null; fork
           </>
         )}
 
-        {fork && forkCommand && fork.fixedActorLighting !== undefined && (
+        {fork && forkCommand && fixedLighting !== undefined && (
           <>
             <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
               <div className="space-y-0.5">
-                <Label htmlFor="stage-fixed-actor-lighting" className="text-[13px] font-medium">角色固定打光</Label>
+                <Label htmlFor="stage-fixed-actor-lighting" className="text-[13px] font-medium">{photographyLighting ? "角色固定打光（单独高光）" : "角色固定打光"}</Label>
                 <span className="block text-xs text-muted-foreground">
-                  {fork.fixedActorLightingNotice || (fork.active
-                    ? '为 Live 角色应用统一的主光、补光与轮廓光'
-                    : '接管 Live 后可开启')}
+                  {lightingFollowsStage ? '跟随舞台调光已开启' : fork.fixedActorLightingNotice || (lightingAvailable
+                    ? '为角色应用统一的主光、补光与轮廓光'
+                    : photographyLighting ? '当前摄影暂不可调整角色打光' : '接管 Live 后可开启')}
                 </span>
               </div>
               <Checkbox
                 id="stage-fixed-actor-lighting"
-                checked={fork.fixedActorLighting}
-                disabled={!fork.active}
-                onCheckedChange={(checked) => void forkCommand('live.fixedActorLighting', { value: checked === true }, true)}
+                checked={Boolean(fixedLighting)}
+                disabled={!lightingAvailable}
+                onCheckedChange={(checked) => void forkCommand(lightingAction('fixedActorLighting'), { value: checked === true })}
               />
             </div>
-            {fork.active && fork.fixedActorLighting && lightingStrengths && (
+            {lightingAvailable && fixedLighting && lightingStrengths && (
               <div className="flex flex-wrap items-center gap-3 px-3.5 pb-2.5">
                 {([{ channel: 'key', label: '主光', max: 100 },
                   { channel: 'fill', label: '暗部补光', max: 25 },
@@ -276,28 +281,28 @@ export function StagePage({ fork, forkCommand }: { fork?: ForkState | null; fork
                     step={0.5}
                     decimals={1}
                     value={lightingStrengths[channel] * 100}
-                    onChange={(value) => void forkCommand('live.actorLightingStrength', { channel, value: value / 100 }, true)}
-                    onCommit={(value) => void forkCommand('live.actorLightingStrength', { channel, value: value / 100 })}
+                    onChange={(value) => void forkCommand(lightingAction('actorLightingStrength'), { channel, value: value / 100 }, true)}
+                    onCommit={(value) => void forkCommand(lightingAction('actorLightingStrength'), { channel, value: value / 100 })}
                   />
                 ))}
               </div>
             )}
-            {(fork.actorLightingLimits || (fork.active && fork.fixedActorLighting && lightingStrengths)) && (
+            {(fork.actorLightingLimits || (lightingAvailable && fixedLighting && lightingStrengths)) && (
               <div className="flex flex-wrap items-center gap-2 px-3.5 pb-2.5">
                 {fork.actorLightingLimits && (
-                  <Button size="sm" variant="outline" disabled={!fork.active}
-                    onClick={() => void forkCommand('live.actorLightingSample')}>
+                  <Button size="sm" variant="outline" disabled={!lightingAvailable}
+                    onClick={() => void forkCommand(lightingAction('actorLightingSample'))}>
                     读取并应用主角色打光
                   </Button>
                 )}
-                {fork.active && fork.fixedActorLighting && lightingStrengths && (
-                  <Button size="sm" variant="outline" onClick={() => void forkCommand('live.actorLightingReset')}>
+                {lightingAvailable && fixedLighting && lightingStrengths && (
+                  <Button size="sm" variant="outline" onClick={() => void forkCommand(lightingAction('actorLightingReset'))}>
                     恢复默认打光
                   </Button>
                 )}
               </div>
             )}
-            {fork.active && fork.fixedActorLighting && lightingStyle && (
+            {lightingAvailable && fixedLighting && lightingStyle && (
               <CollapsiblePropertySection title={lightingStyle.keyAngle ? "颜色、打光方向与原场光照混合" : "颜色与原场光照混合"} className="mx-3.5 mb-2.5">
                 <div className="flex flex-wrap items-center gap-4">
                   {([{ channel: 'key', label: '主光颜色' },
@@ -310,14 +315,14 @@ export function StagePage({ fork, forkCommand }: { fork?: ForkState | null; fork
                         value={rgbToHex([color.x, color.y, color.z])}
                         onChange={event => {
                           const [x, y, z] = hexToRgb(event.currentTarget.value)
-                          void forkCommand('live.actorLightingColor', { channel, value: { x, y, z } })
+                          void forkCommand(lightingAction('actorLightingColor'), { channel, value: { x, y, z } })
                         }} />
                     </label>
                   })}
                   <NumberField label="固定打光占比" ariaLabel="固定打光占比" unit="%"
                     min={0} max={100} step={1} decimals={0} value={lightingStyle.weight * 100}
-                    onChange={value => void forkCommand('live.actorLightingWeight', { value: value / 100 }, true)}
-                    onCommit={value => void forkCommand('live.actorLightingWeight', { value: value / 100 })} />
+                    onChange={value => void forkCommand(lightingAction('actorLightingWeight'), { value: value / 100 }, true)}
+                    onCommit={value => void forkCommand(lightingAction('actorLightingWeight'), { value: value / 100 })} />
                 </div>
                 {([{ channel: 'key', label: '主光方向', angle: lightingStyle.keyAngle },
                   { channel: 'rim', label: '轮廓光方向', angle: lightingStyle.rimAngle }] as const)
@@ -328,8 +333,8 @@ export function StagePage({ fork, forkCommand }: { fork?: ForkState | null; fork
                         .map(({ axis, axisLabel }) => (
                           <NumberField key={axis} label={axisLabel} ariaLabel={label + axisLabel} unit="°"
                             min={-180} max={180} step={1} decimals={1} value={angle[axis]}
-                            onChange={value => void forkCommand('live.actorLightingDirection', { channel, axis, value }, true)}
-                            onCommit={value => void forkCommand('live.actorLightingDirection', { channel, axis, value })} />
+                            onChange={value => void forkCommand(lightingAction('actorLightingDirection'), { channel, axis, value }, true)}
+                            onCommit={value => void forkCommand(lightingAction('actorLightingDirection'), { channel, axis, value })} />
                         ))}
                     </div>
                   ))}

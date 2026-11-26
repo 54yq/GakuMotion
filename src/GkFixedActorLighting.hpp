@@ -14,7 +14,7 @@ namespace FixedActorLighting
 	inline Sample sampledLight{};
 	inline uintptr_t sampledOwner{};
 	inline int sampledScene{};
-	inline bool appliedSampled{};
+	inline bool appliedSampled{}, sampledPhotography{}, appliedPhotography{};
 	struct Root {
 		StageLoader::Handle handle{};
 		void* Get() const { return handle ? SceneOwnerRuntime::handleTarget(handle) : nullptr; }
@@ -313,12 +313,21 @@ namespace FixedActorLighting
 	inline void Tick(GakuMotion::Core& core)
 	{
 		if (!ProtectionOnUnityThread()) return;
-		const bool eligible = core.liveTakeoverActive && !core.liveTakeoverFault && core.liveOwnerToken &&
-			core.InjectionAllowed() && core.injectionPolicy.Read().captureDepth == 0 &&
-			!GakuMotion::visual_handoff::Requested();
-		if (!eligible || (owner && (owner != core.liveOwnerToken || scene != core.liveOwnerScene)))
-			core.fixedActorLighting = false;
-		if (core.actorLightingSampled && (sampledOwner != core.liveOwnerToken || sampledScene != core.liveOwnerScene)) {
+        const bool photography = core.photographyLightingScene != 0;
+        const auto currentOwner = photography ? static_cast<uintptr_t>(core.photographyLightingScene) : core.liveOwnerToken;
+        const int currentScene = photography ? core.photographyLightingScene : core.liveOwnerScene;
+        const bool eligible = (photography || (core.liveTakeoverActive && !core.liveTakeoverFault && currentOwner)) &&
+            core.InjectionAllowed() && core.injectionPolicy.Read().captureDepth == 0 &&
+            !GakuMotion::visual_handoff::Requested();
+        auto& enabled = photography ? core.photographyFixedActorLighting : core.fixedActorLighting;
+        const bool ownerChanged = owner && (owner != currentOwner || scene != currentScene || appliedPhotography != photography);
+        if (photography || !eligible || ownerChanged) core.fixedActorLighting = false;
+        if (ownerChanged && !Release()) {
+            core.fixedActorLightingNotice = "角色光照覆盖清理失败，正在重试";
+            return;
+        }
+        if (core.actorLightingSampled && (sampledOwner != currentOwner || sampledScene != currentScene ||
+            sampledPhotography != photography)) {
 			core.actorLightingSampled = false;
 			core.actorLightingStrengths = {};
 			core.actorLightingStyle = {};
@@ -328,10 +337,10 @@ namespace FixedActorLighting
 			core.actorLightingSampleActor = 0;
 			const auto* selected = core.sceneActorRegistry.Find(core.player.controller.targetActor);
 			Sample next{};
-			if (eligible && core.liveOwnerToken == core.actorLightingSampleOwner && selected &&
+			if (eligible && currentOwner == core.actorLightingSampleOwner && selected &&
 				selected->token == requestedActor && ReadNativeSample(next)) {
 				sampledLight = next;
-				sampledOwner = core.liveOwnerToken; sampledScene = core.liveOwnerScene;
+				sampledOwner = currentOwner; sampledScene = currentScene; sampledPhotography = photography;
 				core.actorLightingStrengths = {Strength(next.key), Strength(next.fill), Strength(next.rim)};
 				const auto rgb = [](Color color, float strength) {
 					if (!strength) return GakuMotion::Vector3{1,1,1};
@@ -347,34 +356,34 @@ namespace FixedActorLighting
 				style.rimAngle = next.rimAngle;
 				core.actorLightingSampled = true;
 				appliedSampled = false;
-				core.fixedActorLighting = true;
-				core.fixedActorLightingNotice = "已读取当前 Live 的角色光照";
+				enabled = true;
+                core.fixedActorLightingNotice = "已读取当前场景的角色光照";
 			} else core.fixedActorLightingNotice = "读取原生角色光照失败";
 		}
-		if (!core.fixedActorLighting) {
+		if (!eligible || !enabled) {
 			if (!Release()) core.fixedActorLightingNotice = "角色光照覆盖清理失败，正在重试";
 			return;
 		}
 		if (volumeObject.handle && (core.actorLightingStrengths != appliedStrengths || core.actorLightingSampled != appliedSampled ||
 			core.actorLightingStyleRevision != appliedStyleRevision) &&
 			(!ApplyStrengths(core) || !Write(volumeComponent.Get(), "weight", {0x0c}, &core.actorLightingStyle.weight))) {
-			core.fixedActorLighting = false;
+			enabled = false;
 			core.fixedActorLightingNotice = Release() ? "无法更新角色光照，已恢复原打光" : "角色光照覆盖清理失败，正在重试";
 			return;
 		}
 		const auto now = std::chrono::steady_clock::now();
 		if (volumeObject.handle && now < nextCameraCheck) return;
 		const int targetLayer = Resolve() ? CameraLayer() : -1;
-		if (volumeObject.handle && owner == core.liveOwnerToken && layer == targetLayer) {
+		if (volumeObject.handle && owner == currentOwner && layer == targetLayer) {
 			nextCameraCheck = now + std::chrono::milliseconds(500);
 			return;
 		}
 		if (!Release() || targetLayer < 0 || !Create(targetLayer, core)) {
-			core.fixedActorLighting = false;
-			core.fixedActorLightingNotice = Release() ? "当前 Live 的角色光照接口不可用" : "角色光照覆盖清理失败，正在重试";
+			enabled = false;
+			core.fixedActorLightingNotice = Release() ? "当前场景的角色光照接口不可用" : "角色光照覆盖清理失败，正在重试";
 			return;
 		}
-		owner = core.liveOwnerToken; scene = core.liveOwnerScene; layer = targetLayer;
+		owner = currentOwner; scene = currentScene; layer = targetLayer; appliedPhotography = photography;
 		nextCameraCheck = now + std::chrono::milliseconds(500);
 	}
 }

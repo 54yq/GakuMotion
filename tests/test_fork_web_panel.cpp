@@ -234,6 +234,25 @@ int main()
         "Stage palette rejects out-of-range settings");
     check(ok(request("fork.command", R"({"action":"externalStage.gradeStrength","session":12,"value":0})")) &&
         externalStageGradeStrength.load() == 0, "Stage palette accepts zero strength");
+    core.photographyLightingScene = 42;
+    externalStageEnabled.store(true);
+    externalStageActorAmbient.store(false);
+    const auto enablePhotoLighting = R"({"action":"photography.fixedActorLighting","session":12,"value":true})";
+    check(ok(request("fork.command", enablePhotoLighting)) && core.photographyFixedActorLighting &&
+        request("fork.get").BoolPath("result.photographyLightingAvailable", false),
+        "Photography can enable fixed light without a Live owner");
+    check(ok(request("fork.command", R"({"action":"externalStage.actorAmbient","session":12,"value":true})")) &&
+        !core.photographyFixedActorLighting &&
+        request("fork.get").BoolPath("result.photographyLightingFollowsStage", false) &&
+        !ok(request("fork.command", enablePhotoLighting)),
+        "Stage-follow cancels Photography fixed light and blocks re-enabling it");
+    check(ok(request("fork.command", R"({"action":"externalStage.actorAmbient","session":12,"value":false})")) &&
+        !core.photographyFixedActorLighting && ok(request("fork.command", enablePhotoLighting)),
+        "Turning stage-follow off allows a manual restart without restoring the previous toggle");
+    core.photographyLightingScene = 0;
+    core.photographyFixedActorLighting = false;
+    externalStageEnabled.store(false);
+    externalStageActorAmbient.store(true);
 	externalStageStatus.store(1);
 	externalStageFollow.store(true);
 	core.player.state = PlaybackState::Preview;

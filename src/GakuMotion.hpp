@@ -157,6 +157,13 @@ namespace GakuMotion
 		uintptr_t actorLightingSampleOwner{};
 		bool actorLightingSampled{};
 		bool fixedActorLighting{false};
+        bool photographyFixedActorLighting{};
+        int photographyLightingScene{};
+
+        bool PhotographyLightingFollowsStage(bool builtin) const
+        {
+            return externalStageEnabled.load() && builtin && externalStageActorAmbient.load();
+        }
 		std::string fixedActorLightingNotice;
 		bool liveTakeoverFault{false};
 		uint64_t liveAlignmentLoggedSession{~uint64_t{0}}, liveAlignmentLoggedMotion{~uint64_t{0}};

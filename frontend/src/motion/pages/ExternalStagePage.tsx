@@ -383,7 +383,7 @@ export function ExternalStagePage({
             <PropertyRow
               label="角色跟随舞台调光"
               htmlFor="ext-stage-actor-ambient"
-              description={isMeni ? "让角色环境光随 Meni 舞台灯光变化同步" : "此舞台包没有 Meni 角色环境光轨"}
+              description={isMeni ? "让角色环境光随 Meni 舞台灯光变化同步，并停用角色单独高光" : "此舞台包没有 Meni 角色环境光轨"}
             >
               <Checkbox
                 id="ext-stage-actor-ambient"
@@ -392,6 +392,15 @@ export function ExternalStagePage({
                 onCheckedChange={(checked) => void command('externalStage.actorAmbient', { value: checked === true })}
               />
             </PropertyRow>
+            {fork?.photographyLighting && (
+              <PropertyRow label="角色固定打光（单独高光）" htmlFor="ext-stage-fixed-actor-lighting"
+                description={fork.photographyLightingFollowsStage ? '跟随舞台调光已开启' : '在「舞台」页可调整光色、方向和强度'}>
+                <Checkbox id="ext-stage-fixed-actor-lighting"
+                  checked={Boolean(fork.photographyFixedActorLighting && !fork.photographyLightingFollowsStage)}
+                  disabled={!fork.photographyLightingAvailable || fork.photographyLightingFollowsStage}
+                  onCheckedChange={(checked) => void command('photography.fixedActorLighting', { value: checked === true })} />
+              </PropertyRow>
+            )}
           </>
         )}
 

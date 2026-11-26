@@ -4758,12 +4758,26 @@ void MotionTick(void*, float)
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
         if (ProtectionOnUnityThread())
         {
-            const bool externalStageAdmitted = GakuMotion::externalStageEnabled.load() &&
-                !GakuMotion::visual_handoff::Requested() && g_activeSceneVerified &&
+            const bool photographyLightingContext = g_activeSceneVerified &&
                 g_verifiedOwnerSceneName == "Photography" &&
                 g_sceneOwner.AllowedContext() == GakuMotion::injection::Context::Photography &&
                 (g_verifiedActiveSceneHandle == g_sceneOwner.sceneHandle ||
                     SceneOwnerRuntime::cachedActiveScene.starts_with("env_3d_"));
+            const int photographyScene = photographyLightingContext ? g_sceneOwner.sceneHandle : 0;
+            if (photographyScene != core.photographyLightingScene)
+            {
+                core.photographyLightingScene = photographyScene;
+                core.photographyFixedActorLighting = false;
+                core.actorLightingSampleActor = 0;
+                core.fixedActorLightingNotice.clear();
+            }
+            if (photographyScene && core.PhotographyLightingFollowsStage(ExternalStage::SelectedBundle().empty()))
+            {
+                core.photographyFixedActorLighting = false;
+                core.actorLightingSampleActor = 0;
+            }
+            const bool externalStageAdmitted = photographyLightingContext && GakuMotion::externalStageEnabled.load() &&
+                !GakuMotion::visual_handoff::Requested();
             const int nativeBackground = externalStageAdmitted &&
                 SceneOwnerRuntime::cachedActiveScene.starts_with("env_3d_") &&
                 g_verifiedActiveSceneHandle != g_sceneOwner.sceneHandle ? g_verifiedActiveSceneHandle : 0;
