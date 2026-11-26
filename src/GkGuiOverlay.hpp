@@ -302,6 +302,8 @@ namespace GakuMotion
     inline std::atomic<bool> externalStagePlaying{false}, externalStageFollow{true};
     inline std::atomic<int> externalStageHeldProp{0};
     inline std::atomic<bool> externalStageGrade{true};
+    inline std::atomic<unsigned> externalStageGradeColor{0xf7b7d2};
+    inline std::atomic<float> externalStageGradeStrength{1.0f};
     inline std::atomic<bool> externalStageContactShadows{true};
     inline std::atomic<bool> externalStageVisibilityFirst{true}, externalStageVisibilitySecond{true};
     inline std::atomic<bool> externalStageContactTrace{false};

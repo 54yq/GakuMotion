@@ -142,6 +142,9 @@ namespace GakuMotion::webpanel
 		// actually contains index.html.
 		std::function<std::vector<std::wstring>()> assetsDirs;
 		std::function<bool(std::string& notice)> openLibraryFolder;
+        std::function<std::vector<std::string>()> externalStagePackages;
+        std::function<std::string()> externalStageSelection;
+        std::function<bool(std::string_view, std::string_view, std::string&)> externalStagePackageAction;
 		std::function<bool(int webKind, bool multiple, std::string& notice)> beginWebFileDialog;
 		std::function<void()> releaseFileDialog;
 		std::function<bool(bool enabled, std::string& notice)> dropSetTarget;
@@ -897,8 +900,8 @@ namespace GakuMotion::webpanel
 		{
 			int64_t kind = -1;
 			bool multiple = false;
-			if (!IntParam(params, "kind", kind) || kind < 0 || kind > 5)
-				return CmdResult::Err("invalid_params", "kind must be 0..5");
+			if (!IntParam(params, "kind", kind) || kind < 0 || kind > 6 || (kind == 6 && !hooks_.beginWebFileDialog))
+				return CmdResult::Err("invalid_params", "kind must be supported by the host");
 			if (!BoolParam(params, "multiple", multiple))
 				return CmdResult::Err("invalid_params", "multiple must be a boolean");
 			if (!hooks_.beginWebFileDialog && !core_.fnBeginPickFile)

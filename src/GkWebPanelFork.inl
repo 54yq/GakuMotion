@@ -97,6 +97,10 @@
                 ",\"externalStageVisibilitySecond\":" + JBool(externalStageVisibilitySecond.load()) +
                 ",\"externalStageShadowSize\":" + JNum(externalStageShadowSize.load()) +
                 ",\"externalStageGrade\":" + JBool(externalStageGrade.load()) +
+                ",\"externalStageGradeColor\":" + JNum(externalStageGradeColor.load()) +
+                ",\"externalStageGradeStrength\":" + JNum(externalStageGradeStrength.load()) +
+                ",\"externalStageSelection\":" + JString(hooks_.externalStageSelection ? hooks_.externalStageSelection() : "") +
+                ",\"externalStagePackages\":" + (hooks_.externalStagePackages ? strings(hooks_.externalStagePackages()) : "[]") +
                 ",\"externalStagePropStart\":" + JNum(externalStagePropStart.load()) +
                 ",\"externalStagePropEnd\":" + JNum(externalStagePropEnd.load()) +
                 ",\"externalStageHeldProp\":" + JNum(externalStageHeldProp.load()) +
@@ -161,6 +165,40 @@
 				static_cast<uint64_t>(session) != core_.injectionSession)
 				return CmdResult::Err("stale_revision", "场景已切换，请重新操作");
 			const auto ctx = core_.BuildGuiContext();
+            if (action == "externalStage.openFolder" || action == "externalStage.importBundle" ||
+                action == "externalStage.select")
+            {
+                if (!hooks_.externalStagePackageAction)
+                    return CmdResult::Err("not_implemented", "宿主不支持外部舞台包操作");
+                std::string value, notice;
+                if (action != "externalStage.openFolder" && !StringParam(params, "value", value))
+                    return CmdResult::Err("invalid_params", "缺少舞台包信息");
+                if (action == "externalStage.importBundle" &&
+                    (dialogKind_ != 6 || dialogState_ != "accepted" ||
+                     dialogPaths_.size() != 1 || dialogPaths_.front() != value))
+                    return CmdResult::Err("invalid_params", "请先通过文件选择器选择舞台包");
+                if (!hooks_.externalStagePackageAction(action, value, notice))
+                    return CmdResult::Err("failed", notice);
+                return CmdResult::Ok();
+            }
+            if (action == "externalStage.gradeColor" || action == "externalStage.gradeStrength")
+            {
+                double value = 0;
+                if (!NumberParam(params, "value", value) || value < 0)
+                    return CmdResult::Err("invalid_params", "调色参数无效");
+                if (action == "externalStage.gradeColor")
+                {
+                    if (value > 0xffffff || std::floor(value) != value)
+                        return CmdResult::Err("invalid_params", "调色颜色无效");
+                    externalStageGradeColor.store(static_cast<unsigned>(value));
+                }
+                else
+                {
+                    if (value > 1) return CmdResult::Err("invalid_params", "调色强度无效");
+                    externalStageGradeStrength.store(static_cast<float>(value));
+                }
+                return CmdResult::Ok();
+            }
             if (action == "externalStage.enable")
             {
                 bool enable = false;

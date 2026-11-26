@@ -23,6 +23,25 @@ namespace ExternalStage
     inline float alignedFloor{};
     inline std::chrono::steady_clock::time_point nextAlignment{};
     inline Handle operation{}, bundle{};
+    inline std::mutex selectionMutex;
+    inline std::string selectedBundle, loadingBundle, loadingScenePath;
+    inline const void *getScenePaths{}, *getScenePath{};
+
+    inline std::string SelectedBundle()
+    {
+        std::lock_guard lock(selectionMutex);
+        return selectedBundle;
+    }
+
+    inline bool UsingMeni() { return loadingBundle.empty(); }
+
+    inline std::filesystem::path StageDirectory()
+    {
+        wchar_t executable[32768];
+        const DWORD length = GetModuleFileNameW(nullptr, executable, static_cast<DWORD>(std::size(executable)));
+        if (!length || length >= std::size(executable)) return {};
+        return std::filesystem::path(executable).parent_path() / "GakuLoader/plugins/GakuMotion.ExternalStage";
+    }
     inline Pending pending{};
     inline int mountedScene{}, hiddenScene{};
     inline std::vector<Handle> hiddenRenderers;
@@ -70,6 +89,13 @@ namespace ExternalStage
     }
 
     inline int lightFrameId{}, gradeId{}, foregroundMaskId{};
+    inline auto PaletteRgb(unsigned packed)
+    {
+        return std::array<float, 3>{
+            static_cast<float>((packed >> 16) & 255) / 255.0f,
+            static_cast<float>((packed >> 8) & 255) / 255.0f,
+            static_cast<float>(packed & 255) / 255.0f};
+    }
     inline bool foregroundMaskActive{};
     inline Handle stageRoot{};
     inline UnityVector3 stageOrigin{};
@@ -197,6 +223,7 @@ namespace ExternalStage
             ResetTimeline();
             return;
         }
+        if (!UsingMeni()) return;
         if (doorScene != mountedScene)
         {
             ResetTimeline();
@@ -277,6 +304,12 @@ namespace ExternalStage
             !StageLoader::valueSize || StageLoader::valueSize(scene, &align) != sizeof(int) ||
             StageLoader::valueSize(mode, &align) != sizeof(int)) return false;
 
+        void* string = FindClass("mscorlib.dll", "System", "String");
+        const auto stringArrayClass = reinterpret_cast<void* (*)(void*, uint32_t)>(
+            GetProcAddress(g_gameAssembly, "il2cpp_array_class_get"));
+        if (void* paths = stringArrayClass && string ? stringArrayClass(string, 1) : nullptr)
+            getScenePaths = api.Find(bundleClass, "GetAllScenePaths", false, {0x1d, paths}, {});
+        getScenePath = api.Find(scene, "GetPathInternal", true, {0x0e}, {{0x08}});
         openBundle = api.Find(bundleClass, "LoadFromFileAsync", true, {0x12, request}, {{0x0e}});
         getBundle = api.Find(request, "get_assetBundle", false, {0x12, bundleClass}, {});
         unloadBundle = api.Find(bundleClass, "Unload", false, {0x01}, {{0x02}});
@@ -333,7 +366,10 @@ namespace ExternalStage
             void* args[]{&i};
             int handle = StageLoader::ReadInt(sceneAt, nullptr, 0, args);
             void* sceneArgs[]{&handle};
-            if (handle && Il2CppStringToUtf8(StageLoader::Invoke(StageLoader::sceneName, nullptr, sceneArgs)) == profile.sceneName)
+            const auto* accessor = UsingMeni() ? StageLoader::sceneName : getScenePath;
+            const auto expected = UsingMeni() ? std::string_view(profile.sceneName) : std::string_view(loadingScenePath);
+            if (handle && accessor && !expected.empty() &&
+                Il2CppStringToUtf8(StageLoader::Invoke(accessor, nullptr, sceneArgs)) == expected)
                 return handle;
         }
         return 0;
@@ -732,6 +768,35 @@ namespace ExternalStage
         return aligned;
     }
 
+    using GradeColor = FixedActorLighting::Color;
+    struct GradeMaterial { Handle material; GradeColor original; };
+    inline std::vector<GradeMaterial> gradeMaterials;
+    inline const void* setGradeColor{};
+    inline unsigned appliedGradeColor = 0xffffffff;
+    inline float appliedGradeStrength = -1;
+
+    inline void ApplyPalette(bool restore = false)
+    {
+        if (gradeMaterials.empty() || !setGradeColor) return;
+        const auto packed = GakuMotion::externalStageGradeColor.load();
+        const auto strength = GakuMotion::externalStageGradeStrength.load();
+        if (!restore && packed == appliedGradeColor && strength == appliedGradeStrength) return;
+        const auto rgb = PaletteRgb(packed);
+        void* property = StageLoader::stringNew("_StageGrade");
+        if (!property) return;
+        for (const auto& entry : gradeMaterials)
+        {
+            void* material = SceneOwnerRuntime::handleTarget(entry.material);
+            if (!material) continue;
+            GradeColor color = restore ? entry.original :
+                GradeColor{rgb[0], rgb[1], rgb[2], entry.original.a * (packed == 0xffffff ? 0 : strength)};
+            void* args[]{property, &color};
+            StageLoader::Invoke(setGradeColor, material, args);
+        }
+        appliedGradeColor = packed;
+        appliedGradeStrength = strength;
+    }
+
     struct GroundOverlayMaterial { Handle material; float originalCutoff; };
     inline std::vector<GroundOverlayMaterial> groundOverlays;
     inline const void* getOverlayCutoff{};
@@ -769,6 +834,11 @@ namespace ExternalStage
         }
         void* name = StageLoader::stringNew("_Cutoff");
         if (!name) return;
+        void* color = unityClass("Color");
+        const void* hasProperty = api.Find(material, "HasProperty", false, {0x02}, {{0x0e}});
+        const void* getColor = color ? api.Find(material, "GetColor", false, {0x11, color}, {{0x0e}}) : nullptr;
+        setGradeColor = color ? api.Find(material, "SetColor", false, {0x01}, {{0x0e}, {0x11, color}}) : nullptr;
+        void* gradeName = StageLoader::stringNew("_StageGrade");
         for (uintptr_t i = 0; i < count; ++i)
         {
             void* renderer = renderers[i];
@@ -783,6 +853,24 @@ namespace ExternalStage
                 void* pinnedArray = SceneOwnerRuntime::handleTarget(pin);
                 if (!pinnedArray) break;
                 void* mat = reinterpret_cast<void**>(static_cast<char*>(pinnedArray) + 32)[slot];
+                if (mat && gradeName && getColor && setGradeColor &&
+                    std::none_of(gradeMaterials.begin(), gradeMaterials.end(), [mat](const auto& entry) {
+                        return SceneOwnerRuntime::handleTarget(entry.material) == mat;
+                    }))
+                {
+                    void* args[]{gradeName};
+                    if (StageLoader::ReadBool(hasProperty, mat, false, args))
+                    {
+                        void* boxed = StageLoader::Invoke(getColor, mat, args);
+                        const auto* original = boxed && g_safeBones.unbox
+                            ? static_cast<const GradeColor*>(g_safeBones.unbox(boxed)) : nullptr;
+                        if (original)
+                        {
+                            const auto snapshot = *original;
+                            if (Handle handle = StageLoader::newHandle(mat, false)) gradeMaterials.push_back({handle, snapshot});
+                        }
+                    }
+                }
                 if (!mat || std::any_of(groundOverlays.begin(), groundOverlays.end(),
                     [mat](const auto& found) { return SceneOwnerRuntime::handleTarget(found.material) == mat; }))
                     continue;
@@ -823,6 +911,10 @@ namespace ExternalStage
 
     inline void ReleaseGroundOverlays()
     {
+        ApplyPalette(true);
+        for (const auto& entry : gradeMaterials) StageLoader::freeHandle(entry.material);
+        gradeMaterials.clear();
+        appliedGradeStrength = -1;
         ApplyGroundOverlay(true);
         for (const auto& overlay : groundOverlays) StageLoader::freeHandle(overlay.material);
         groundOverlays.clear();
@@ -912,11 +1004,10 @@ namespace ExternalStage
 
     inline bool StartBundle()
     {
-        wchar_t executable[32768];
-        const DWORD length = GetModuleFileNameW(nullptr, executable, static_cast<DWORD>(std::size(executable)));
-        if (!length || length >= std::size(executable)) return false;
-        const auto assetPath = (std::filesystem::path(executable).parent_path() /
-            "GakuLoader/plugins/GakuMotion.ExternalStage" / profile.bundleFile).u8string();
+        const auto folder = StageDirectory();
+        if (folder.empty()) return false;
+        const auto file = UsingMeni() ? std::filesystem::path(profile.bundleFile) : std::filesystem::path(std::u8string(loadingBundle.begin(), loadingBundle.end()));
+        const auto assetPath = (folder / file).u8string();
         void* path = StageLoader::stringNew(reinterpret_cast<const char*>(assetPath.c_str()));
         void* args[]{path};
         return path && Start(Pending::Bundle, StageLoader::Invoke(openBundle, nullptr, args));
@@ -924,7 +1015,9 @@ namespace ExternalStage
 
     inline void Tick(bool admitted, int background, const GakuMotion::injection::OwnerSnapshot& current, void* actor, GakuMotion::IdolController* controller = nullptr)
     {
-        const bool wanted = admitted && (!owner.Valid() || owner.SameOwner(current));
+        const auto selection = SelectedBundle();
+        const bool wanted = admitted && (!owner.Valid() ||
+            (owner.SameOwner(current) && selection == loadingBundle));
         if (!wanted)
         {
             ReleaseHeldProp();
@@ -956,7 +1049,16 @@ namespace ExternalStage
 
             if (finished == Pending::Bundle && wanted && bundle)
             {
-                void* path = StageLoader::stringNew(profile.scenePath);
+                loadingScenePath = profile.scenePath;
+                if (!UsingMeni())
+                {
+                    loadingScenePath.clear();
+                    void* paths = StageLoader::Invoke(getScenePaths, SceneOwnerRuntime::handleTarget(bundle));
+                    if (paths && StageLoader::arrayLength(paths) == 1)
+                        loadingScenePath = Il2CppStringToUtf8(*reinterpret_cast<void**>(static_cast<char*>(paths) + 32));
+                }
+                void* path = !loadingScenePath.empty() && (UsingMeni() || (getScenePath && !FindStageScene()))
+                    ? StageLoader::stringNew(loadingScenePath.c_str()) : nullptr;
                 int additive = 1;
                 void* args[]{path, &additive};
                 if (path && Start(Pending::Load, StageLoader::Invoke(loadScene, nullptr, args)))
@@ -1003,7 +1105,8 @@ namespace ExternalStage
                 const auto now = std::chrono::steady_clock::now();
                 if (now < nextAlignment) return;
                 nextAlignment = now + std::chrono::milliseconds(150);
-                if (!AlignToActor(background, actor, controller)) return;
+                if (UsingMeni() && !AlignToActor(background, actor, controller)) return;
+                alignedBackground = background;
             }
             if (!hiddenScene && !HideBackground(background))
             {
@@ -1040,12 +1143,17 @@ namespace ExternalStage
                     GakuMotion::host::Info("[GakuMotion][ExternalStage] post-render visible=%u/%u scene=%d", visible, total, mountedScene);
                 }
             }
+            if (!UsingMeni())
+                SetStageShaderFloat("_GakuExternalStageGradeEnabled", GakuMotion::externalStageGrade.load() ? 1.0f : 0.0f, gradeId);
+            ApplyPalette();
             ApplyGroundOverlay(GakuMotion::externalStageGroundOverlay.load());
             status.store(1);
             return;
         }
         if (!background || attempted) return;
         attempted = true;
+        loadingBundle = selection;
+        loadingScenePath.clear();
         owner = current;
         if (!Resolve() || FindStageScene() || !StartBundle())
         {

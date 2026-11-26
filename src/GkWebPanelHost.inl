@@ -87,6 +87,99 @@
 		return true;
 	}
 
+    bool IsStagePackage(const std::filesystem::path& file)
+    {
+        const auto extension = file.extension().wstring();
+        if (_wcsicmp(extension.c_str(), L".bundle") != 0 && _wcsicmp(extension.c_str(), L".unity3d") != 0)
+            return false;
+        std::ifstream input(file, std::ios::binary);
+        std::array<char, 8> signature{};
+        return input.read(signature.data(), signature.size()) &&
+            std::string_view(signature.data(), signature.size()) == std::string_view("UnityFS\0", 8);
+    }
+
+    std::string StagePackageName(const std::filesystem::path& path)
+    {
+        const auto name = path.filename().u8string();
+        return {name.begin(), name.end()};
+    }
+
+    std::vector<std::string> WebPanelStagePackages()
+    {
+        std::vector<std::string> files;
+        const auto folder = ExternalStage::StageDirectory();
+        if (folder.empty()) return files;
+        std::error_code error;
+        for (std::filesystem::directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
+        {
+            const auto name = it->path().filename();
+            if (it->symlink_status(error).type() != std::filesystem::file_type::regular ||
+                _wcsicmp(name.c_str(), L"meni-shuki-rush-scene.bundle") == 0) continue;
+            if (IsStagePackage(it->path())) files.push_back(StagePackageName(name));
+        }
+        std::sort(files.begin(), files.end());
+        return files;
+    }
+
+    bool WebPanelStagePackageAction(std::string_view action, std::string_view value, std::string& notice)
+    {
+        const auto folder = ExternalStage::StageDirectory();
+        std::error_code error;
+        if (folder.empty())
+        {
+            notice = "舞台目录不可用";
+            return false;
+        }
+        if (action == "externalStage.openFolder")
+        {
+            std::filesystem::create_directories(folder, error);
+            if (!error && reinterpret_cast<INT_PTR>(
+                ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32)
+                return true;
+            notice = "无法打开舞台目录";
+            return false;
+        }
+        if (action == "externalStage.select")
+        {
+            const auto files = WebPanelStagePackages();
+            if (!value.empty() && std::find(files.begin(), files.end(), value) == files.end())
+            {
+                notice = "舞台包不存在或格式不受支持";
+                return false;
+            }
+            std::lock_guard lock(ExternalStage::selectionMutex);
+            ExternalStage::selectedBundle = value;
+            return true;
+        }
+        const auto source = std::filesystem::path(std::u8string(value.begin(), value.end()));
+        const auto name = source.filename();
+        if (!IsStagePackage(source) || _wcsicmp(name.c_str(), L"meni-shuki-rush-scene.bundle") == 0)
+        {
+            notice = "请选择 UnityFS 舞台包（.bundle 或 .unity3d）";
+            return false;
+        }
+        std::filesystem::create_directories(folder, error);
+        wchar_t temporary[MAX_PATH]{};
+        if (error || !GetTempFileNameW(folder.c_str(), L"gks", 0, temporary))
+        {
+            notice = "无法在舞台目录创建导入文件";
+            return false;
+        }
+        const auto destination = folder / name;
+        const bool copied = CopyFileW(source.c_str(), temporary, FALSE) != FALSE;
+        if (!copied || !MoveFileW(temporary, destination.c_str()))
+        {
+            const DWORD failure = GetLastError();
+            DeleteFileW(temporary);
+            notice = failure == ERROR_ALREADY_EXISTS || failure == ERROR_FILE_EXISTS
+                ? "同名舞台包已存在，可从列表选择" : "无法复制舞台包";
+            return false;
+        }
+        std::lock_guard lock(ExternalStage::selectionMutex);
+        ExternalStage::selectedBundle = StagePackageName(name);
+        return true;
+    }
+
 	bool WebPanelBeginFileDialog(int webKind, bool /*multiple*/, std::string& notice)
 	{
 		const auto& service = GakuMotion::host::fileDialog;
@@ -128,6 +221,10 @@
 			title = L"选择本地视频";
 			filter = GakuFileFilter{L"本地视频", L"*.mp4;*.m4v;*.mov;*.webm;*.avi;*.wmv"};
 			break;
+        case 6:
+            title = L"导入摄影舞台包";
+            filter = GakuFileFilter{L"Unity 舞台包", L"*.bundle;*.unity3d"};
+            break;
 		default:
 			notice = "不支持的文件选择类型";
 			return false;
@@ -247,6 +344,9 @@
 		hooks.assetsDirs = WebPanelAssetsDirs;
 		hooks.openLibraryFolder = WebPanelOpenLibraryFolder;
 		hooks.beginWebFileDialog = WebPanelBeginFileDialog;
+        hooks.externalStagePackages = WebPanelStagePackages;
+        hooks.externalStageSelection = ExternalStage::SelectedBundle;
+        hooks.externalStagePackageAction = WebPanelStagePackageAction;
 		hooks.releaseFileDialog = ReleasePendingFileDialog;
 		hooks.dropSetTarget = WebPanelDropSetTarget;
 		hooks.dropPeek = WebPanelDropPeek;

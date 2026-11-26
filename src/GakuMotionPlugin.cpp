@@ -4816,12 +4816,15 @@ void MotionTick(void*, float)
             ExternalStage::TickTimeline(core.player.meniSourceMotion ? core.player.AppliedMotionSourceTime() : core.player.currentTime,
                                         core.player.clip.total_frames != 0);
             ActorModelVisibility::UpdateMeniStage(core,
-                externalStageAdmitted && ExternalStage::status.load() == 1 &&
+                externalStageAdmitted && ExternalStage::UsingMeni() && ExternalStage::status.load() == 1 &&
                 !GakuMotion::visual_handoff::Requested() && core.injectionPolicy.Read().captureDepth == 0,
                 GakuMotion::externalStageVisibilityFirst.load(), GakuMotion::externalStageVisibilitySecond.load());
-            ExternalStage::UpdateHeldProps(core);
-            ExternalStage::UpdateContactShadows(core);
-            ExternalStage::UpdateForegroundMask(core.camera);
+            if (ExternalStage::UsingMeni())
+            {
+                ExternalStage::UpdateHeldProps(core);
+                ExternalStage::UpdateContactShadows(core);
+                ExternalStage::UpdateForegroundMask(core.camera);
+            }
             GakuMotion::externalStageStatus.store(ExternalStage::status.load());
             NativeAudio::Sync();
             bool mutePhotographyBgm = false;

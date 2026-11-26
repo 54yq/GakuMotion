@@ -226,6 +226,14 @@ int main()
 		"The upstream Web library can select a track from an external folder");
 	check(!ok(request("library.delete", R"({"key":"fixture","revision":)" + libraryRevision + "}")) &&
 		!queued(Core::GuiAction::DeleteFiles), "The Web library cannot delete an imported external track");
+    check(ok(request("fork.command", R"({"action":"externalStage.gradeColor","session":12,"value":11061247})")) &&
+        request("fork.get").IntPath("result.externalStageGradeColor", -1) == 11061247,
+        "Stage palette color is reported by the runtime");
+    check(!ok(request("fork.command", R"({"action":"externalStage.gradeColor","session":12,"value":16777216})")) &&
+        !ok(request("fork.command", R"({"action":"externalStage.gradeStrength","session":12,"value":1.01})")),
+        "Stage palette rejects out-of-range settings");
+    check(ok(request("fork.command", R"({"action":"externalStage.gradeStrength","session":12,"value":0})")) &&
+        externalStageGradeStrength.load() == 0, "Stage palette accepts zero strength");
 	externalStageStatus.store(1);
 	externalStageFollow.store(true);
 	core.player.state = PlaybackState::Preview;

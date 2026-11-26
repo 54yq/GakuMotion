@@ -1,5 +1,4 @@
 import * as React from 'react'
-import { StagePropTimeline } from './StagePropTimeline'
 import {
   RiFlaskFill,
   RiLoader4Fill,
@@ -34,6 +33,7 @@ import { LibraryPage } from '../pages/LibraryPage'
 import { MotionPage } from '../pages/MotionPage'
 import { CameraPage } from '../pages/CameraPage'
 import { StagePage } from '../pages/StagePage'
+import { ExternalStagePage } from '../pages/ExternalStagePage'
 import { SettingsPage } from '../pages/SettingsPage'
 import { DeveloperPage } from '../pages/DeveloperPage'
 
@@ -78,160 +78,7 @@ function ActivePage({ fork, command }: { fork: ReturnType<typeof useForkWorkspac
     case 'stage':
       return <StagePage fork={fork} forkCommand={command} />
     case 'external-stage':
-      return (
-        <section className="space-y-3">
-          <h1 className="text-lg font-semibold">外部舞台</h1>
-          <label className="flex items-center gap-2">
-            <input type="checkbox" disabled={!fork} checked={fork?.externalStageEnabled ?? false}
-              onChange={(event) => void command('externalStage.enable', { value: event.target.checked })} />
-            启用外部舞台
-          </label>
-          <p className="text-sm text-muted-foreground">Meni Shuki Rush · 摄影独立场景</p>
-          <p className="text-sm text-muted-foreground">开启后在摄影中加载，关闭时恢复原背景。</p>
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={fork?.externalStageGrade ?? true}
-              onChange={(e) => void command('externalStage.grade', { value: e.target.checked })} />
-            粉色调色
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={fork?.externalStageActorAmbient ?? true}
-              onChange={(e) => void command('externalStage.actorAmbient', { value: e.target.checked })} />
-            角色跟随舞台调光
-          </label>
-          {fork?.externalStageStatus === 1 && (
-            <div className="space-y-2">
-              <p role="status">独立舞台已载入</p>
-              {fork.externalStageVisibilityFirst !== undefined && <label className="flex items-center gap-2">
-                <input type="checkbox" checked={fork.externalStageVisibilityFirst}
-                  onChange={(e) => void command('externalStage.visibilityFirst', { value: e.target.checked })} />
-                角色显隐轴 · 前段（07 / 08 / 10）
-              </label>}
-              {fork.externalStageVisibilitySecond !== undefined && <label className="flex items-center gap-2">
-                <input type="checkbox" checked={fork.externalStageVisibilitySecond}
-                  onChange={(e) => void command('externalStage.visibilitySecond', { value: e.target.checked })} />
-                角色显隐轴 · 后段（07 / 08 / 10）
-              </label>}
-              {fork.externalStageGroundOverlay !== undefined && <label className="flex items-center gap-2">
-                <input type="checkbox" checked={fork.externalStageGroundOverlay}
-                  onChange={(e) => void command('externalStage.groundOverlay', { value: e.target.checked })} />
-                舞台贴地暗纹（material_08）
-              </label>}
-              {fork.externalStageContactShadows !== undefined && <label className="flex items-center gap-2">
-                <input type="checkbox" checked={fork.externalStageContactShadows}
-                  onChange={(e) => void command('externalStage.contactShadows', { value: e.target.checked })} />
-                人物脚下接触阴影
-              </label>}
-              <label className="block">
-                接触阴影大小 {(fork.externalStageShadowSize ?? 1).toFixed(2)} 倍
-                <input aria-label="接触阴影大小" type="range" min={0.25} max={3} step={0.05}
-                  value={fork.externalStageShadowSize ?? 1}
-                  onChange={(e) => void command('externalStage.shadowSize', { value: e.target.valueAsNumber })} />
-              </label>
-              <div className="flex flex-wrap gap-4">
-                <button type="button" onClick={() => void command('externalStage.locate', {})}>定位到 1 号起始站位</button>
-                <button type="button" onClick={() => void command('externalStage.measure', {})}>测量当前角色高度</button>
-              </div>
-              {fork.externalStageLocateResult === 1 && <p role="status">已定位到 1 号位</p>}
-              {fork.externalStageLocateResult === -1 && <p role="status">请先载入并预览主角色动作</p>}
-              {(fork.externalStageActorHeight ?? 0) > 0 && (
-                <p role="status">角色 {fork.externalStageActorHeight?.toFixed(2)} m · 铁门 2.52 m · 长椅 0.89 m</p>
-              )}
-              {fork.externalStageActorHeight === -1 && <p role="status">当前角色尺寸不可读</p>}
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={fork.externalStageFollow ?? false}
-                  onChange={(e) => void command('externalStage.follow', { value: e.target.checked })} />
-                跟随曲目
-              </label>
-              <label className="block">
-                舞台进度 {(fork.externalStageTime ?? 0).toFixed(1)} / {(fork.externalStageDuration ?? 0).toFixed(1)} 秒
-                <input aria-label="舞台进度" className="block w-full" type="range" min={0}
-                  max={fork.externalStageDuration ?? 0} step={0.033333}
-                  disabled={fork.externalStageFollow} value={fork.externalStageTime ?? 0}
-                  onChange={(e) => void command('externalStage.seek', { value: e.target.valueAsNumber })} />
-              </label>
-              <button type="button" disabled={fork.externalStageFollow}
-                onClick={() => void command('externalStage.play', { value: !fork.externalStagePlaying })}>
-                {fork.externalStagePlaying ? '暂停舞台' : '播放舞台'}
-              </button>
-              <button className="ml-4" type="button" disabled={fork.externalStageFollow}
-                onClick={() => void command('externalStage.seek', { value: 0 })}>回到开头</button>
-              {fork.sourcePropTrial && fork.sourcePropTrial.cues.length > 0 && (
-                <section aria-label="原挂点试播" className="space-y-2 rounded-md border p-3">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Button size="sm" type="button" disabled={!fork.externalStageFollow}
-                      onClick={() => void command('externalStage.sourcePropTrial', { value: !fork.sourcePropTrial?.active })}>
-                      {fork.sourcePropTrial.active ? '结束原挂点试播' : '开启原挂点试播'}
-                    </Button>
-                    {fork.sourcePropTrial.active && <span>当前源帧 {Math.floor(fork.sourcePropTrial.frame)}</span>}
-                  </div>
-                  <p className="text-muted-foreground">两段仅用于验证原 VMD 手部挂点。播放“跟随曲目”时生效，结束帧不含在试播区间内。</p>
-                  <ul className="space-y-2">
-                    {fork.sourcePropTrial.cues.map(cue => (
-                      <li key={`${cue.prop}:${cue.first}`} className="flex flex-wrap items-center gap-2">
-                        <span>{cue.prop === 1 ? '黄白熊' : cue.prop === 11 ? '可丽饼 B' : `道具 ${cue.prop}`} · {cue.place} 号位{cue.left ? '左手' : '右手'} · {cue.first}–{cue.last} 帧</span>
-                        {cue.current && <span>{cue.applied ? '已应用挂点' : '等待角色与挂点'}</span>}
-                        <Button size="sm" variant="outline" type="button" disabled={!fork.sourcePropTrial?.active}
-                          onClick={() => void command('externalStage.sourcePropTrialSeek', { frame: cue.first })}>跳到起始帧</Button>
-                        <Button size="sm" variant="ghost" type="button" disabled={!fork.sourcePropTrial?.active}
-                          onClick={() => void command('externalStage.sourcePropTrialSeek', { frame: cue.last })}>跳到结束帧</Button>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
-              {fork.externalStageCues && !fork.sourcePropTrial?.active && <StagePropTimeline cues={fork.externalStageCues} time={fork.externalStageTime ?? 0} samples={fork.externalStagePropSamples} command={command} />}
-              {!fork.sourcePropTrial?.active && <><label className="flex items-center gap-2">
-                单道具临时预览
-                <select value={fork.externalStageHeldProp ?? 0}
-                  onChange={(e) => void command('externalStage.handProp', {
-                    prop: Number(e.target.value), left: fork.externalStageLeftHand ?? false,
-                  })}>
-                  {['跟随曲目时使用舞台预设', '1205-00', '1205-01', '1205-02', '1205-03', '1500-00',
-                    '1500-01', '1500-02', '1548-00', '1548-01', '1108-00'].map((name, index) => (
-                    <option key={name} value={index}>{name}</option>
-                  ))}
-                </select>
-                <select aria-label="持物手" value={fork.externalStageLeftHand ? 'left' : 'right'}
-                  onChange={(e) => void command('externalStage.handProp', {
-                    prop: fork.externalStageHeldProp ?? 0, left: e.target.value === 'left',
-                  })}>
-                  <option value="right">右手</option>
-                  <option value="left">左手</option>
-                </select>
-              </label>
-              <div className="flex gap-4">
-                <button type="button" onClick={() => void command('externalStage.propRange', {
-                  start: fork.externalStageTime ?? 0, end: fork.externalStagePropEnd ?? 0,
-                })} disabled={(fork.externalStageTime ?? 0) >= (fork.externalStagePropEnd ?? 0)}>在当前进度拿起</button>
-                <button type="button" onClick={() => void command('externalStage.propRange', {
-                  start: fork.externalStagePropStart ?? 0, end: fork.externalStageTime ?? 0,
-                })} disabled={(fork.externalStageTime ?? 0) <= (fork.externalStagePropStart ?? 0)}>在当前进度放下</button>
-              </div>
-              <div className="flex gap-4">
-                <label>拿起时间
-                  <input aria-label="拿起时间" type="range" min={0} max={fork.externalStageDuration}
-                    step="any" value={fork.externalStagePropStart ?? 0}
-                    onChange={(e) => void command('externalStage.propRange', {
-                      start: Math.min(e.target.valueAsNumber, (fork.externalStagePropEnd ?? 0) - 0.001),
-                      end: fork.externalStagePropEnd ?? 0,
-                    })} />
-                  {(fork.externalStagePropStart ?? 0).toFixed(2)} 秒
-                </label>
-                <label>放下时间
-                  <input aria-label="放下时间" type="range" min={0} max={fork.externalStageDuration}
-                    step="any" value={fork.externalStagePropEnd ?? 0}
-                    onChange={(e) => void command('externalStage.propRange', {
-                      start: fork.externalStagePropStart ?? 0,
-                      end: Math.max(e.target.valueAsNumber, (fork.externalStagePropStart ?? 0) + 0.001),
-                    })} />
-                  {(fork.externalStagePropEnd ?? 0).toFixed(2)} 秒
-                </label>
-              </div></>}
-            </div>
-          )}
-          {fork?.externalStageStatus === -1 && <p role="alert">舞台载入失败，请查看 GakuLoader 日志。</p>}
-        </section>
-      )
+      return <ExternalStagePage fork={fork} command={command} />
     case 'settings':
       return <SettingsPage />
     case 'developer':

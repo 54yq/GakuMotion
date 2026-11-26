@@ -41,6 +41,35 @@ const mockState: ForkState = {
     { slot: 0, actorToken: 102, generation: 1, motionKey: 'starlight-step', position: { x: -1.2, y: 0, z: 0.4 }, yaw: 12, offsetSeconds: 0, physics: '原生物理' },
     { slot: 1, actorToken: 103, generation: 1, motionKey: 'aoi-haru', position: { x: 1.2, y: 0, z: 0.4 }, yaw: -12, offsetSeconds: 0.25, physics: '原生物理' },
   ],
+  externalStageEnabled: true,
+  externalStageStatus: 1,
+  externalStageTime: 42.5,
+  externalStageDuration: 160.2,
+  externalStagePlaying: false,
+  externalStageFollow: false,
+  externalStageGrade: true,
+  externalStageActorAmbient: true,
+  externalStageContactShadows: true,
+  externalStageShadowSize: 1.15,
+  externalStageGroundOverlay: true,
+  externalStageVisibilityFirst: true,
+  externalStageVisibilitySecond: true,
+  externalStageHeldProp: 0,
+  externalStageLeftHand: false,
+  externalStagePropStart: 12.0,
+  externalStagePropEnd: 48.5,
+  externalStageCues: [
+    { prop: 1, place: 1, left: false, first: 900, last: 1450, position: zero, rotation: zero, anchor: 0, movement: 0 },
+    { prop: 11, place: 1, left: false, first: 1484, last: 1690, position: { x: -0.42, y: -0.45, z: 0.86 }, rotation: zero, anchor: 1, movement: 0 },
+  ],
+  sourcePropTrial: {
+    active: false,
+    frame: 1200,
+    cues: [
+      { prop: 1, place: 1, left: false, first: 900, last: 1450, current: false, applied: false },
+      { prop: 11, place: 2, left: true, first: 1484, last: 1690, current: false, applied: false },
+    ],
+  },
 }
 
 export type ForkCommand = (action: string, fields?: Record<string, unknown>, live?: boolean) => Promise<boolean | void>
@@ -112,6 +141,20 @@ export function useForkWorkspace(preview = false) {
       if (action === 'motion.wristReport') setState({ ...current, wristStatus: 2 })
       if (action === 'camera.followYaw') setState({ ...current, followYaw: Boolean(fields.value) })
       if (action === 'live.clock') setState({ ...current, liveClock: Boolean(fields.value) })
+      if (action === 'externalStage.enable') setState({ ...current, externalStageEnabled: Boolean(fields.value), externalStageStatus: Boolean(fields.value) ? 1 : 0 })
+      if (action === 'externalStage.follow') setState({ ...current, externalStageFollow: Boolean(fields.value) })
+      if (action === 'externalStage.play') setState({ ...current, externalStagePlaying: Boolean(fields.value) })
+      if (action === 'externalStage.seek') setState({ ...current, externalStageTime: Number(fields.value) })
+      if (action === 'externalStage.cueSeek') setState({ ...current, externalStageTime: Number(fields.frame) / 30 })
+      if (action === 'externalStage.gradeColor') setState({ ...current, externalStageGradeColor: Number(fields.value) })
+      if (action === 'externalStage.gradeStrength') setState({ ...current, externalStageGradeStrength: Number(fields.value) })
+      if (action === 'externalStage.grade') setState({ ...current, externalStageGrade: Boolean(fields.value) })
+      if (action === 'externalStage.actorAmbient') setState({ ...current, externalStageActorAmbient: Boolean(fields.value) })
+      if (action === 'externalStage.contactShadows') setState({ ...current, externalStageContactShadows: Boolean(fields.value) })
+      if (action === 'externalStage.shadowSize') setState({ ...current, externalStageShadowSize: Number(fields.value) })
+      if (action === 'externalStage.groundOverlay') setState({ ...current, externalStageGroundOverlay: Boolean(fields.value) })
+      if (action === 'externalStage.visibilityFirst') setState({ ...current, externalStageVisibilityFirst: Boolean(fields.value) })
+      if (action === 'externalStage.visibilitySecond') setState({ ...current, externalStageVisibilitySecond: Boolean(fields.value) })
       if (action === 'live.armDiagnostics') setState({ ...current, liveDiagnostics: Boolean(fields.value) })
       if (action === 'live.swingReport') setState({ ...current, swingReportLoaded: true })
       if (action === 'stage.propsScan') setState({ ...current, propsNotice: '重新扫描完成' })

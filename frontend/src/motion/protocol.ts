@@ -555,6 +555,10 @@ export interface ForkState {
   externalStageVisibilitySecond?: boolean
   externalStageShadowSize?: number
   externalStageGrade?: boolean
+  externalStageGradeColor?: number
+  externalStageGradeStrength?: number
+  externalStageSelection?: string
+  externalStagePackages?: string[]
   externalStageCues?: StagePropCue[]
   sourcePropTrial?: {
     active: boolean

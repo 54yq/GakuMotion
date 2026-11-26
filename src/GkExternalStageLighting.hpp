@@ -26,8 +26,10 @@ namespace ExternalStage
         static int failedScene{};
         static Sample original{};
         static float previousFrame = -1;
+        static unsigned previousGrade{};
+        static float previousStrength = -1;
         if (!ProtectionOnUnityThread()) return;
-        const bool eligible = status.load() == 1 && mountedScene &&
+        const bool eligible = status.load() == 1 && mountedScene && UsingMeni() &&
             GakuMotion::externalStageActorAmbient.load() &&
             core.injectionPolicy.Read().captureDepth == 0 && !GakuMotion::visual_handoff::Requested();
         if (!eligible || appliedScene != mountedScene)
@@ -57,8 +59,12 @@ namespace ExternalStage
             GakuMotion::host::Info("[GakuMotion][ExternalStage] actor ambient bound to stage clock");
         }
         const float frame = GakuMotion::externalStageTime.load() * 30.0f;
-        if (frame == previousFrame) return;
-        const auto rgb = SampleAmbient(frame);
+        const auto grade = GakuMotion::externalStageGradeColor.load();
+        const auto strength = GakuMotion::externalStageGrade.load() ? GakuMotion::externalStageGradeStrength.load() : 0.0f;
+        if (frame == previousFrame && grade == previousGrade && strength == previousStrength) return;
+        auto rgb = SampleAmbient(frame);
+        const auto palette = PaletteRgb(grade);
+        for (size_t i = 0; i < rgb.size(); ++i) rgb[i] *= std::lerp(1.0f, palette[i], strength * 0.23f);
         const auto tint = [&](Color color) { return Color{color.r * rgb[0], color.g * rgb[1], color.b * rgb[2], color.a}; };
         const auto key = tint(original.key), shade = tint(original.shade);
         const auto fill = tint(original.fill), rim = tint(original.rim);
@@ -66,7 +72,11 @@ namespace ExternalStage
             Parameter("shadeColorMultiply", {0x11, colorClass}, &shade) &&
             Parameter("shadeColorAdditive", {0x11, colorClass}, &fill) &&
             Parameter("rimColor", {0x11, colorClass}, &rim))
+        {
             previousFrame = frame;
+            previousGrade = grade;
+            previousStrength = strength;
+        }
         else
         {
             failedScene = mountedScene;
