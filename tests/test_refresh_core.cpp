@@ -790,6 +790,35 @@ static void TestNativeTalkOwnership()
 	Check(!enabled[2],"scene abandonment discards talk snapshots without touching stale actors");
 }
 
+static void TestSceneBgmOnPlaybackStart()
+{
+	BeginTest("scene_bgm_on_playback_start");
+	Core core;
+	auto& player = core.player;
+	auto& muteBgm = core.stageManager.settings.muteNativeBgm;
+
+	player.Play();
+	Check(!muteBgm, "An empty clip does not enable scene BGM muting");
+	player.clip = MakeSmallClip();
+	player.state = PlaybackState::Preview;
+	player.Play();
+	Check(player.state == PlaybackState::Playing && muteBgm, "Starting playback enables scene BGM muting");
+
+	muteBgm = false;
+	player.Play();
+	Check(!muteBgm, "A repeated play command respects manual unmute");
+	player.Pause();
+	player.Resume();
+	Check(player.state == PlaybackState::Playing && !muteBgm, "Resuming respects manual unmute");
+
+	player.Stop();
+	player.Play();
+	Check(muteBgm, "Starting a new playback enables scene BGM muting again");
+	player.Stop();
+	player.Play();
+	Check(muteBgm, "Starting with scene BGM already muted leaves the switch on");
+}
+
 static void TestPlayerSeekSync()
 {
 	BeginTest("player_seek_sync");
@@ -3169,6 +3198,7 @@ int main(int argc, char** argv)
  TestWristDiagnosticIsOneShot();
  TestWristTwistRedistribution();
  TestAuxQuaternionSignInvariance();
+ TestSceneBgmOnPlaybackStart();
  TestPlayerSeekSync();
  TestNativeSwingHeadSampling();
  TestLivePoseClock();

@@ -3,7 +3,7 @@
 
 // Included in the plugin's private namespace, after ActorGroundShadow.
 // Custom.acf's CategoryName table contains Bgm / Se / Voice. Bgm and
-// Voice follow playback; Se is an explicit scene switch. MCI songs are independent.
+// Se follow scene switches; Voice follows playback. MCI songs are independent.
 namespace NativeAudio
 {
 	using namespace GakuMotion::bgm;
@@ -125,14 +125,18 @@ namespace NativeAudio
 		const auto& player = core.player;
 		const bool active = g_motionSceneAllowed && player.clip.total_frames != 0 &&
 			player.state != GakuMotion::PlaybackState::Stopped;
-		// Ownership follows the performance, including preview, pause, scrub,
+		// Voice ownership follows the performance, including preview, pause, scrub,
 		// muted songs and clips without song.wav. Stop/scene loss releases it.
-		const bool muteBgm = core.InjectionAllowed() && !core.captureSuspended &&
-			core.stageManager.settings.muteNativeBgm;
-		const Status bgmStatus = g_bgmLease.Sync(BackendFor(bgm), (active && core.InjectionAllowed()) || muteBgm, 1);
+		bool muteBgm, muteSe;
+		{
+			std::lock_guard<std::mutex> lock(core.stageManager.stageMutex);
+			muteBgm = core.stageManager.settings.muteNativeBgm;
+			muteSe = core.stageManager.settings.muteNativeSoundEffects;
+		}
+		muteBgm = muteBgm && core.InjectionAllowed() && !core.captureSuspended;
+		const Status bgmStatus = g_bgmLease.Sync(BackendFor(bgm), muteBgm, 1);
 		const Status voiceStatus = g_voiceLease.Sync(BackendFor(voice), active && core.InjectionAllowed(), 1);
-		const bool muteSe = g_motionSceneAllowed && core.InjectionAllowed() &&
-			core.stageManager.settings.muteNativeSoundEffects;
+		muteSe = muteSe && g_motionSceneAllowed && core.InjectionAllowed();
 		const Status seStatus = g_seLease.Sync(BackendFor(se), muteSe, 1);
 		static Status previousSe = Status::Idle;
 		if (previousSe != seStatus) GM_DEBUG("[GakuMotion][NativeAudio] Se=%s switch=%d", StatusName(seStatus), muteSe);

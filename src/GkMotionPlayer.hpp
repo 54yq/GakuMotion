@@ -209,6 +209,8 @@ namespace GakuMotion
 		PauseAudioFn fnPauseAudio{nullptr};
 		StopAudioFn fnStopAudio{nullptr};
 		bool (*fnCanPlay)(){nullptr};
+		void* playbackStartContext{nullptr};
+		void (*fnOnPlaybackStarted)(void*){nullptr};
 		void* audioOpenGuardContext{nullptr};
 		bool (*fnCanOpenAudio)(void*){nullptr};
 		ResumeAudioFn fnResumeAudio{nullptr};
@@ -354,7 +356,9 @@ namespace GakuMotion
 			finished = false;
 			scrubbing = false;
 			if (!StartAudioAtCurrentTime()) return;
+			const bool starting = state == PlaybackState::Stopped || state == PlaybackState::Preview;
 			state = PlaybackState::Playing;
+			if (starting && fnOnPlaybackStarted) fnOnPlaybackStarted(playbackStartContext);
 		}
 
 		void Pause()

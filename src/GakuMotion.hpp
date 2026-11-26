@@ -70,6 +70,13 @@ namespace GakuMotion
 		{
 			player.audioOpenGuardContext = this;
 			player.fnCanOpenAudio = [](void* context) { return static_cast<Core*>(context)->CanOpenLoadedAudio(); };
+			player.playbackStartContext = this;
+			player.fnOnPlaybackStarted = [](void* context)
+			{
+				auto& stage = static_cast<Core*>(context)->stageManager;
+				std::lock_guard<std::mutex> lock(stage.stageMutex);
+				if (!stage.settings.muteNativeBgm) stage.settings.muteNativeBgm = true;
+			};
 		}
 		static Core& Instance()
 		{
