@@ -14,6 +14,8 @@ describe('stage prop timeline', () => {
     const command = vi.fn(async () => true)
     render(<StagePropTimeline cues={[hold]} time={1500 / 30} command={command} />)
     fireEvent.click(screen.getByRole('button', { name: '镜头前' }))
+    expect(command).not.toHaveBeenCalledWith('externalStage.cueSeek', expect.anything(), true)
+    fireEvent.click(screen.getByRole('button', { name: '查看开始' }))
     expect(command).toHaveBeenCalledWith('externalStage.cueSeek', { frame: 1484 }, true)
     fireEvent.change(screen.getByLabelText('移动方式'), { target: { value: '2' } })
     expect(screen.getByText('终点位置（画面 X/Y、距离 Z）')).toBeInTheDocument()

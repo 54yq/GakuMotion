@@ -38,6 +38,7 @@ export function StagePropTimeline({ cues, time, samples, command }: {
   const surface = useRef<HTMLDivElement>(null)
   const commandRef = useRef(command)
   commandRef.current = command
+  const lastTimeRef = useRef(time)
   const frame = clamp(scrubFrame ?? pendingFrame ?? Math.round(time * 30))
   const cue = draft && normalize(draft.cue)
   const sample = cue && samples?.[cue.prop - 1]
@@ -68,7 +69,12 @@ export function StagePropTimeline({ cues, time, samples, command }: {
     return () => window.clearTimeout(timer)
   }, [pendingFrame])
   useEffect(() => {
-    if (pendingFrame !== undefined && Math.round(time * 30) === pendingFrame) setPendingFrame(undefined)
+    if (lastTimeRef.current !== time) {
+      lastTimeRef.current = time
+      if (pendingFrame !== undefined) setPendingFrame(undefined)
+    } else if (pendingFrame !== undefined && Math.round(time * 30) === pendingFrame) {
+      setPendingFrame(undefined)
+    }
   }, [pendingFrame, time])
 
   function seek(target: number) {
@@ -133,9 +139,7 @@ export function StagePropTimeline({ cues, time, samples, command }: {
   }
 
   function endDrag() {
-    const active = drag.current
     drag.current = undefined
-    if (active && !active.moved) seek(active.edge === 'last' ? active.draft.cue.last - 1 : active.draft.cue.first)
   }
 
   function fixOnStage() {
@@ -202,7 +206,8 @@ export function StagePropTimeline({ cues, time, samples, command }: {
                 if (event.currentTarget.hasPointerCapture(event.pointerId)) setScrubFrame(pointerFrame(event))
               }}
               onPointerUp={(event) => { seek(pointerFrame(event)); setScrubFrame(undefined) }}
-              onPointerCancel={() => setScrubFrame(undefined)}>
+              onPointerCancel={() => setScrubFrame(undefined)}
+              onLostPointerCapture={() => setScrubFrame(undefined)}>
               {Array.from({ length: Math.floor(duration / clockStep) + 1 }, (_, index) => (
                 <span key={index} className="pointer-events-none absolute top-1 h-7 border-l border-border pl-1 font-mono text-[10px]"
                   style={{ left: 100 * index * clockStep / duration + '%' }}>{index * clockStep / 30}s</span>
@@ -225,7 +230,7 @@ export function StagePropTimeline({ cues, time, samples, command }: {
                     {selected && <button type="button" aria-label="拖动开始边缘" className="w-2 shrink-0 cursor-ew-resize touch-none bg-black/20" {...handlers('first')} />}
                     <button type="button" className="min-w-0 flex-1 cursor-grab truncate px-1 text-left text-[10px] touch-none"
                       title={name + ' · ' + anchors[model.anchor] + ' · ' + seconds(model.first) + '–' + seconds(model.last) + ' 秒'}
-                      onClick={(event) => { if (event.detail === 0) { setProp(model.prop); setDraft(item); seek(model.first) } }}
+                      onClick={(event) => { if (event.detail === 0) { setProp(model.prop); setDraft(item) } }}
                       {...handlers('move')}>{anchors[model.anchor]}{model.movement > 0 ? ' · ' + movements[model.movement] : ''}</button>
                     {selected && <button type="button" aria-label="拖动结束边缘" className="w-2 shrink-0 cursor-ew-resize touch-none bg-black/20" {...handlers('last')} />}
                   </div>
