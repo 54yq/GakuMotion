@@ -23,7 +23,9 @@ namespace ExternalStage
     {
         using namespace FixedActorLighting;
         static int appliedScene{};
-        static int failedScene{};
+        static int retryScene{};
+        static std::chrono::steady_clock::time_point retryAt{};
+        static std::string_view lastFailure;
         static Sample original{};
         static float previousFrame = -1;
         static unsigned previousGrade{};
@@ -34,31 +36,49 @@ namespace ExternalStage
         const bool eligible = status.load() == 1 && mountedScene && UsingMeni() &&
             GakuMotion::externalStageActorAmbient.load() && ambientStrength > 0.0f &&
             core.injectionPolicy.Read().captureDepth == 0 && !GakuMotion::visual_handoff::Requested();
-        if (!eligible || appliedScene != mountedScene)
+        if (appliedScene && (!eligible || appliedScene != mountedScene))
         {
-            if (appliedScene && !Release()) return;
+            if (!Release()) return;
             appliedScene = 0;
-            if (!eligible)
-            {
-                failedScene = 0;
-                FixedActorLighting::Tick(core);
-                return;
-            }
         }
-        if (failedScene == mountedScene) return;
-        if (!appliedScene || !volumeObject.handle)
+        if (!eligible)
         {
-            const int layer = Resolve() ? CameraLayer() : -1;
-            if (layer < 0 || !Release() || !ReadNativeSample(original) || !Create(layer, core, true))
+            retryScene = 0;
+            retryAt = {};
+            lastFailure = {};
+            FixedActorLighting::Tick(core);
+            return;
+        }
+        if (retryScene != mountedScene)
+        {
+            retryScene = mountedScene;
+            retryAt = {};
+            lastFailure = {};
+        }
+
+        const auto defer = [&](std::string_view step) {
+            retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            if (step != lastFailure)
+                GakuMotion::host::Warn("[GakuMotion][ExternalStage] actor ambient scene=%d step=%.*s failed; retrying",
+                    mountedScene, static_cast<int>(step.size()), step.data());
+            lastFailure = step;
+        };
+        if (std::chrono::steady_clock::now() < retryAt) return;
+        if (!appliedScene || !volumeObject.handle || !lastFailure.empty())
+        {
+            if (!Resolve()) { defer("resolve lighting API"); return; }
+            const int layer = CameraLayer();
+            if (layer < 0) { defer("read camera volume layer"); return; }
+            if (!Release()) { defer("release previous override"); return; }
+            if (!ReadNativeSample(original)) { defer("sample native actor lighting"); return; }
+            if (!Create(layer, core, true))
             {
-                failedScene = mountedScene;
-                Release();
-                GakuMotion::host::Warn("[GakuMotion][ExternalStage] photography camera volume unavailable; keeping native actor lighting");
+                appliedScene = Release() ? 0 : mountedScene;
+                defer("create actor-lighting override");
                 return;
             }
             appliedScene = mountedScene;
             previousFrame = -1;
-            GakuMotion::host::Info("[GakuMotion][ExternalStage] actor ambient bound to stage clock");
         }
         const float frame = GakuMotion::externalStageTime.load() * 30.0f;
         const auto grade = GakuMotion::externalStageGradeColor.load();
@@ -80,6 +100,10 @@ namespace ExternalStage
             Parameter("shadeColorAdditive", {0x11, colorClass}, &fill) &&
             Parameter("rimColor", {0x11, colorClass}, &rim))
         {
+            if (previousFrame < 0)
+                GakuMotion::host::Info("[GakuMotion][ExternalStage] actor ambient bound to stage clock scene=%d strength=%g%%",
+                    mountedScene, ambientStrength * 100.0f);
+            lastFailure = {};
             previousFrame = frame;
             previousGrade = grade;
             previousGradeStrength = gradeStrength;
@@ -87,9 +111,8 @@ namespace ExternalStage
         }
         else
         {
-            failedScene = mountedScene;
-            if (Release()) appliedScene = 0;
-            GakuMotion::host::Warn("[GakuMotion][ExternalStage] actor ambient write failed");
+            appliedScene = Release() ? 0 : mountedScene;
+            defer("write actor-lighting colors");
         }
     }
 }
