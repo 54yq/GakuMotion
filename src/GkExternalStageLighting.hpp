@@ -27,10 +27,12 @@ namespace ExternalStage
         static Sample original{};
         static float previousFrame = -1;
         static unsigned previousGrade{};
-        static float previousStrength = -1;
+        static float previousGradeStrength = -1;
+        static float previousAmbientStrength = -1;
         if (!ProtectionOnUnityThread()) return;
+        const auto ambientStrength = GakuMotion::externalStageActorAmbientStrength.load();
         const bool eligible = status.load() == 1 && mountedScene && UsingMeni() &&
-            GakuMotion::externalStageActorAmbient.load() &&
+            GakuMotion::externalStageActorAmbient.load() && ambientStrength > 0.0f &&
             core.injectionPolicy.Read().captureDepth == 0 && !GakuMotion::visual_handoff::Requested();
         if (!eligible || appliedScene != mountedScene)
         {
@@ -60,11 +62,16 @@ namespace ExternalStage
         }
         const float frame = GakuMotion::externalStageTime.load() * 30.0f;
         const auto grade = GakuMotion::externalStageGradeColor.load();
-        const auto strength = GakuMotion::externalStageGrade.load() ? GakuMotion::externalStageGradeStrength.load() : 0.0f;
-        if (frame == previousFrame && grade == previousGrade && strength == previousStrength) return;
+        const auto gradeStrength = GakuMotion::externalStageGrade.load() ? GakuMotion::externalStageGradeStrength.load() : 0.0f;
+        if (frame == previousFrame && grade == previousGrade &&
+            gradeStrength == previousGradeStrength && ambientStrength == previousAmbientStrength) return;
         auto rgb = SampleAmbient(frame);
         const auto palette = PaletteRgb(grade);
-        for (size_t i = 0; i < rgb.size(); ++i) rgb[i] *= std::lerp(1.0f, palette[i], strength * 0.23f);
+        for (size_t i = 0; i < rgb.size(); ++i)
+        {
+            const float stageTint = rgb[i] * std::lerp(1.0f, palette[i], gradeStrength * 0.46f);
+            rgb[i] = std::max(0.0f, std::lerp(1.0f, stageTint, ambientStrength));
+        }
         const auto tint = [&](Color color) { return Color{color.r * rgb[0], color.g * rgb[1], color.b * rgb[2], color.a}; };
         const auto key = tint(original.key), shade = tint(original.shade);
         const auto fill = tint(original.fill), rim = tint(original.rim);
@@ -75,7 +82,8 @@ namespace ExternalStage
         {
             previousFrame = frame;
             previousGrade = grade;
-            previousStrength = strength;
+            previousGradeStrength = gradeStrength;
+            previousAmbientStrength = ambientStrength;
         }
         else
         {

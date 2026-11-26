@@ -230,10 +230,17 @@ int main()
         request("fork.get").IntPath("result.externalStageGradeColor", -1) == 11061247,
         "Stage palette color is reported by the runtime");
     check(!ok(request("fork.command", R"({"action":"externalStage.gradeColor","session":12,"value":16777216})")) &&
-        !ok(request("fork.command", R"({"action":"externalStage.gradeStrength","session":12,"value":1.01})")),
+        !ok(request("fork.command", R"({"action":"externalStage.gradeStrength","session":12,"value":2.01})")),
         "Stage palette rejects out-of-range settings");
     check(ok(request("fork.command", R"({"action":"externalStage.gradeStrength","session":12,"value":0})")) &&
         externalStageGradeStrength.load() == 0, "Stage palette accepts zero strength");
+    check(ok(request("fork.command", R"({"action":"externalStage.gradeStrength","session":12,"value":2})")) &&
+        externalStageGradeStrength.load() == 2, "Stage palette accepts 200 percent strength");
+    check(externalStageActorAmbientStrength.load() == 1 &&
+        ok(request("fork.command", R"({"action":"externalStage.actorAmbientStrength","session":12,"value":2})")) &&
+        externalStageActorAmbientStrength.load() == 2 &&
+        !ok(request("fork.command", R"({"action":"externalStage.actorAmbientStrength","session":12,"value":2.01})")),
+        "Actor ambient defaults to 100 percent and accepts strength up to 200 percent");
     core.photographyLightingScene = 42;
     externalStageEnabled.store(true);
     externalStageActorAmbient.store(false);

@@ -91,6 +91,7 @@
                 ",\"externalStageActorHeight\":" + JNum(externalStageActorHeight.load()) +
                 ",\"externalStageLocateResult\":" + JNum(externalStageLocateResult.load()) +
                 ",\"externalStageActorAmbient\":" + JBool(externalStageActorAmbient.load()) +
+                ",\"externalStageActorAmbientStrength\":" + JNum(externalStageActorAmbientStrength.load()) +
                 ",\"externalStageGroundOverlay\":" + JBool(externalStageGroundOverlay.load()) +
                 ",\"externalStageContactShadows\":" + JBool(externalStageContactShadows.load()) +
                 ",\"externalStageVisibilityFirst\":" + JBool(externalStageVisibilityFirst.load()) +
@@ -199,7 +200,8 @@
                 ApplyPhotographyLightingPriority();
                 return CmdResult::Ok();
             }
-            if (action == "externalStage.gradeColor" || action == "externalStage.gradeStrength")
+            if (action == "externalStage.gradeColor" || action == "externalStage.gradeStrength" ||
+                action == "externalStage.actorAmbientStrength")
             {
                 double value = 0;
                 if (!NumberParam(params, "value", value) || value < 0)
@@ -212,8 +214,10 @@
                 }
                 else
                 {
-                    if (value > 1) return CmdResult::Err("invalid_params", "调色强度无效");
-                    externalStageGradeStrength.store(static_cast<float>(value));
+                    if (value > 2) return CmdResult::Err("invalid_params", "强度必须在 0% 到 200% 之间");
+                    auto& strength = action == "externalStage.gradeStrength"
+                        ? externalStageGradeStrength : externalStageActorAmbientStrength;
+                    strength.store(static_cast<float>(value));
                 }
                 return CmdResult::Ok();
             }

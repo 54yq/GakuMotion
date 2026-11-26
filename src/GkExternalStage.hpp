@@ -771,7 +771,17 @@ namespace ExternalStage
     using GradeColor = FixedActorLighting::Color;
     struct GradeMaterial { Handle material; GradeColor original; };
     inline std::vector<GradeMaterial> gradeMaterials;
-    inline const void* setGradeColor{};
+    inline const void *getGradeColor{}, *setGradeColor{};
+    inline int gradeProperty{};
+
+    inline std::optional<GradeColor> ReadGradeColor(void* material)
+    {
+        void* args[]{&gradeProperty};
+        void* boxed = StageLoader::Invoke(getGradeColor, material, args);
+        const auto* value = boxed && g_safeBones.unbox
+            ? static_cast<const GradeColor*>(g_safeBones.unbox(boxed)) : nullptr;
+        return value ? std::optional<GradeColor>(*value) : std::nullopt;
+    }
     inline unsigned appliedGradeColor = 0xffffffff;
     inline float appliedGradeStrength = -1;
 
@@ -782,16 +792,31 @@ namespace ExternalStage
         const auto strength = GakuMotion::externalStageGradeStrength.load();
         if (!restore && packed == appliedGradeColor && strength == appliedGradeStrength) return;
         const auto rgb = PaletteRgb(packed);
-        void* property = StageLoader::stringNew("_StageGrade");
-        if (!property) return;
+        size_t verified = 0;
         for (const auto& entry : gradeMaterials)
         {
             void* material = SceneOwnerRuntime::handleTarget(entry.material);
             if (!material) continue;
-            GradeColor color = restore ? entry.original :
-                GradeColor{rgb[0], rgb[1], rgb[2], entry.original.a * (packed == 0xffffff ? 0 : strength)};
-            void* args[]{property, &color};
-            StageLoader::Invoke(setGradeColor, material, args);
+            const float weight = packed == 0xffffff ? 0.0f :
+                std::clamp(entry.original.a * strength * 2.0f, 0.0f, 1.0f);
+            GradeColor color = restore ? entry.original : GradeColor{rgb[0], rgb[1], rgb[2], weight};
+            void* args[]{&gradeProperty, &color};
+            if (FixedActorLighting::Call(setGradeColor, material, args))
+            {
+                const auto actual = ReadGradeColor(material);
+                if (actual && std::abs(actual->r - color.r) < 0.001f && std::abs(actual->g - color.g) < 0.001f &&
+                    std::abs(actual->b - color.b) < 0.001f && std::abs(actual->a - color.a) < 0.001f)
+                    ++verified;
+            }
+        }
+        if (!restore)
+        {
+            if (verified == gradeMaterials.size())
+                GakuMotion::host::Info("[GakuMotion][StagePalette] scene=%d color=#%06X strength=%g%% verified=%zu",
+                    mountedScene, packed, strength * 100.0f, verified);
+            else
+                GakuMotion::host::Warn("[GakuMotion][StagePalette] scene=%d color=#%06X strength=%g%% verified=%zu/%zu",
+                    mountedScene, packed, strength * 100.0f, verified, gradeMaterials.size());
         }
         appliedGradeColor = packed;
         appliedGradeStrength = strength;
@@ -827,18 +852,25 @@ namespace ExternalStage
         const void* getShader = api.Find(material, "get_shader", false, {0x12, shader}, {});
         getOverlayCutoff = api.Find(material, "GetFloat", false, {0x0c}, {{0x0e}});
         setOverlayCutoff = api.Find(material, "SetFloat", false, {0x01}, {{0x0e}, {0x0c}});
-        if (!getMaterials || !getShader || !getOverlayCutoff || !setOverlayCutoff || !StageLoader::stringNew)
+        if (!getMaterials || !StageLoader::stringNew)
         {
             GakuMotion::host::Warn("[GakuMotion][GroundOverlay] material API unavailable");
             return;
         }
         void* name = StageLoader::stringNew("_Cutoff");
-        if (!name) return;
+        const bool bindOverlay = name && getShader && getOverlayCutoff && setOverlayCutoff;
         void* color = unityClass("Color");
-        const void* hasProperty = api.Find(material, "HasProperty", false, {0x02}, {{0x0e}});
-        const void* getColor = color ? api.Find(material, "GetColor", false, {0x11, color}, {{0x0e}}) : nullptr;
-        setGradeColor = color ? api.Find(material, "SetColor", false, {0x01}, {{0x0e}, {0x11, color}}) : nullptr;
+        const void* nameToId = api.Find(shader, "PropertyToID", true, {0x08}, {{0x0e}});
+        const void* hasProperty = api.Find(material, "HasProperty", false, {0x02}, {{0x08}});
+        getGradeColor = color ? api.Find(material, "GetColor", false, {0x11, color}, {{0x08}}) : nullptr;
+        setGradeColor = color ? api.Find(material, "SetColor", false, {0x01}, {{0x08}, {0x11, color}}) : nullptr;
         void* gradeName = StageLoader::stringNew("_StageGrade");
+        void* idArgs[]{gradeName};
+        gradeProperty = gradeName ? StageLoader::ReadInt(nameToId, nullptr, 0, idArgs) : 0;
+        const bool bindGrade = gradeProperty && hasProperty && getGradeColor && setGradeColor;
+        if (!bindGrade)
+            GakuMotion::host::Warn("[GakuMotion][StagePalette] material API unavailable id=%d has=%d read=%d write=%d",
+                gradeProperty, !!hasProperty, !!getGradeColor, !!setGradeColor);
         for (uintptr_t i = 0; i < count; ++i)
         {
             void* renderer = renderers[i];
@@ -853,25 +885,18 @@ namespace ExternalStage
                 void* pinnedArray = SceneOwnerRuntime::handleTarget(pin);
                 if (!pinnedArray) break;
                 void* mat = reinterpret_cast<void**>(static_cast<char*>(pinnedArray) + 32)[slot];
-                if (mat && gradeName && getColor && setGradeColor &&
+                if (mat && bindGrade &&
                     std::none_of(gradeMaterials.begin(), gradeMaterials.end(), [mat](const auto& entry) {
                         return SceneOwnerRuntime::handleTarget(entry.material) == mat;
                     }))
                 {
-                    void* args[]{gradeName};
+                    void* args[]{&gradeProperty};
                     if (StageLoader::ReadBool(hasProperty, mat, false, args))
-                    {
-                        void* boxed = StageLoader::Invoke(getColor, mat, args);
-                        const auto* original = boxed && g_safeBones.unbox
-                            ? static_cast<const GradeColor*>(g_safeBones.unbox(boxed)) : nullptr;
-                        if (original)
-                        {
-                            const auto snapshot = *original;
-                            if (Handle handle = StageLoader::newHandle(mat, false)) gradeMaterials.push_back({handle, snapshot});
-                        }
-                    }
+                        if (const auto original = ReadGradeColor(mat))
+                            if (Handle handle = StageLoader::newHandle(mat, false))
+                                gradeMaterials.push_back({handle, *original});
                 }
-                if (!mat || std::any_of(groundOverlays.begin(), groundOverlays.end(),
+                if (!mat || !bindOverlay || std::any_of(groundOverlays.begin(), groundOverlays.end(),
                     [mat](const auto& found) { return SceneOwnerRuntime::handleTarget(found.material) == mat; }))
                     continue;
                 if (Il2CppStringToUtf8(StageLoader::Invoke(StageLoader::objectName, mat)) != "material_08") continue;
@@ -884,6 +909,7 @@ namespace ExternalStage
             }
             StageLoader::freeHandle(pin);
         }
+        GakuMotion::host::Info("[GakuMotion][StagePalette] scene=%d materials=%zu", mountedScene, gradeMaterials.size());
         GakuMotion::host::Info("[GakuMotion][GroundOverlay] stage=%d material_08 bound=%zu",
             mountedScene, groundOverlays.size());
     }

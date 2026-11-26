@@ -149,6 +149,7 @@ export function useForkWorkspace(preview = false) {
       if (action === 'externalStage.gradeColor') setState({ ...current, externalStageGradeColor: Number(fields.value) })
       if (action === 'externalStage.gradeStrength') setState({ ...current, externalStageGradeStrength: Number(fields.value) })
       if (action === 'externalStage.grade') setState({ ...current, externalStageGrade: Boolean(fields.value) })
+      if (action === 'externalStage.actorAmbientStrength') setState({ ...current, externalStageActorAmbientStrength: Number(fields.value) })
       if (action === 'externalStage.actorAmbient') setState({ ...current, externalStageActorAmbient: Boolean(fields.value) })
       if (action === 'externalStage.contactShadows') setState({ ...current, externalStageContactShadows: Boolean(fields.value) })
       if (action === 'externalStage.shadowSize') setState({ ...current, externalStageShadowSize: Number(fields.value) })

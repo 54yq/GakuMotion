@@ -549,6 +549,7 @@ export interface ForkState {
   externalStageActorHeight?: number
   externalStageLocateResult?: number
   externalStageActorAmbient?: boolean
+  externalStageActorAmbientStrength?: number
   externalStageGroundOverlay?: boolean
   externalStageContactShadows?: boolean
   externalStageVisibilityFirst?: boolean

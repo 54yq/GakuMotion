@@ -98,6 +98,8 @@ export function ExternalStagePage({
   const gradeEnabled = fork?.externalStageGrade ?? true
   const gradeHex = '#' + (fork?.externalStageGradeColor ?? 0xf7b7d2).toString(16).padStart(6, '0')
   const gradeStrength = Math.round((fork?.externalStageGradeStrength ?? 1) * 100)
+  const actorAmbient = fork?.externalStageActorAmbient ?? true
+  const actorAmbientStrength = Math.round((fork?.externalStageActorAmbientStrength ?? 1) * 100)
   const applyGradeColor = (hex: string) =>
     void command('externalStage.gradeColor', { value: Number.parseInt(hex.slice(1), 16) })
 
@@ -366,7 +368,7 @@ export function ExternalStagePage({
                     aria-label="调色强度"
                     type="range"
                     min={0}
-                    max={100}
+                    max={200}
                     step={5}
                     value={gradeStrength}
                     disabled={!fork || !gradeEnabled}
@@ -388,10 +390,22 @@ export function ExternalStagePage({
               <Checkbox
                 id="ext-stage-actor-ambient"
                 disabled={!fork || !isMeni}
-                checked={fork?.externalStageActorAmbient ?? true}
+                checked={actorAmbient}
                 onCheckedChange={(checked) => void command('externalStage.actorAmbient', { value: checked === true })}
               />
             </PropertyRow>
+            {isMeni && (
+              <PropertyRow label="跟随调光强度" htmlFor="ext-stage-actor-ambient-strength"
+                description="0% 保留原生角色打光，100% 为默认，最高 200%">
+                <input id="ext-stage-actor-ambient-strength" aria-label="跟随调光强度" type="range"
+                  min={0} max={200} step={5} value={actorAmbientStrength} disabled={!fork || !actorAmbient}
+                  className="w-36 cursor-pointer accent-primary disabled:cursor-not-allowed disabled:opacity-50"
+                  onChange={(event) => void command('externalStage.actorAmbientStrength', {
+                    value: event.currentTarget.valueAsNumber / 100,
+                  })} />
+                <span className="w-10 text-right font-mono text-xs tabular-nums">{actorAmbientStrength}%</span>
+              </PropertyRow>
+            )}
             {fork?.photographyLighting && (
               <PropertyRow label="角色固定打光（单独高光）" htmlFor="ext-stage-fixed-actor-lighting"
                 description={fork.photographyLightingFollowsStage ? '跟随舞台调光已开启' : '在「舞台」页可调整光色、方向和强度'}>

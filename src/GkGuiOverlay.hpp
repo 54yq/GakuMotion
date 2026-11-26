@@ -310,6 +310,7 @@ namespace GakuMotion
     inline std::atomic<bool> externalStageGroundOverlay{false};
     inline std::atomic<float> externalStageShadowSize{1.0f};
     inline std::atomic<bool> externalStageActorAmbient{true};
+    inline std::atomic<float> externalStageActorAmbientStrength{1.0f};
     inline std::atomic<bool> externalStageLocate{}, externalStageMeasure{};
     inline std::atomic<float> externalStageActorHeight{0};
     inline std::atomic<int> externalStageLocateResult{0};
@@ -325,6 +326,12 @@ namespace GakuMotion
         if (ImGui::Checkbox("粉色调色", &grade)) externalStageGrade.store(grade);
         bool ambient = externalStageActorAmbient.load();
         if (ImGui::Checkbox("角色跟随舞台调光", &ambient)) externalStageActorAmbient.store(ambient);
+        if (ambient)
+        {
+            float strength = externalStageActorAmbientStrength.load() * 100.0f;
+            if (ImGui::SliderFloat("跟随调光强度", &strength, 0.0f, 200.0f, "%.0f%%"))
+                externalStageActorAmbientStrength.store(strength / 100.0f);
+        }
         float shadowSize = externalStageShadowSize.load();
         if (ImGui::SliderFloat("接触阴影大小", &shadowSize, 0.25f, 3.0f, "%.2f 倍")) externalStageShadowSize.store(shadowSize);
         const int status = externalStageStatus.load();
