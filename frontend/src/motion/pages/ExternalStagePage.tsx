@@ -79,6 +79,8 @@ export function ExternalStagePage({
   fork: ForkState | null
   command: ForkCommand
 }) {
+  const [strengthNotice, setStrengthNotice] = React.useState('')
+  const [savingStrengths, setSavingStrengths] = React.useState(false)
   const [importNotice, setImportNotice] = React.useState('')
   const [importing, setImporting] = React.useState(false)
   const presets: ExternalStagePreset[] = [
@@ -102,6 +104,17 @@ export function ExternalStagePage({
   const actorAmbientStrength = Math.round((fork?.externalStageActorAmbientStrength ?? 1) * 100)
   const applyGradeColor = (hex: string) =>
     void command('externalStage.gradeColor', { value: Number.parseInt(hex.slice(1), 16) })
+
+  const updateStrengths = async (action: 'externalStage.saveStrengths' | 'externalStage.resetStrengths') => {
+    setSavingStrengths(true)
+    setStrengthNotice('')
+    try {
+      if (await command(action) === false) return
+      setStrengthNotice(action === 'externalStage.saveStrengths' ? '强度已保存' : '已恢复为 100%，点击保存后记住')
+    } finally {
+      setSavingStrengths(false)
+    }
+  }
 
   const handleImport = async () => {
     const bridge = getMotionBridge()
@@ -406,6 +419,13 @@ export function ExternalStagePage({
                 <span className="w-10 text-right font-mono text-xs tabular-nums">{actorAmbientStrength}%</span>
               </PropertyRow>
             )}
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <span role="status" className="text-xs text-muted-foreground">{strengthNotice}</span>
+              <Button type="button" size="sm" variant="outline" disabled={!fork || savingStrengths}
+                onClick={() => void updateStrengths('externalStage.resetStrengths')}>重置</Button>
+              <Button type="button" size="sm" disabled={!fork || savingStrengths}
+                onClick={() => void updateStrengths('externalStage.saveStrengths')}>保存</Button>
+            </div>
             {fork?.photographyLighting && (
               <PropertyRow label="角色固定打光（单独高光）" htmlFor="ext-stage-fixed-actor-lighting"
                 description={fork.photographyLightingFollowsStage ? '跟随舞台调光已开启' : '在「舞台」页可调整光色、方向和强度'}>

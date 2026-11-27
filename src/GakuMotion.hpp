@@ -1361,6 +1361,7 @@ namespace GakuMotion
 			LoadInitialPosition();
 			LoadFacialWeights();
 			LoadMusicVolume();
+			LoadExternalStageStrengths();
 			LoadForearmAxisLock();
 			globalOverridePath = configRoot + "/bone_overrides.json";
 
@@ -2682,6 +2683,49 @@ namespace GakuMotion
 			std::filesystem::remove(MotionPathFromUtf8(temporary), ec);
 			soleNotice = "鞋底测量设置已保存";
 			return true;
+		}
+
+		bool LoadExternalStageStrengths()
+		{
+			jsonlite::Value root;
+			std::string error;
+			if (!jsonlite::ParseFile(configRoot + "/external_stage_strengths.json", root, error) ||
+				root.IntPath("version", 0) != 1) return false;
+			const auto* grade = root.Find("gradeStrength");
+			const auto* ambient = root.Find("actorAmbientStrength");
+			if (!grade || !grade->IsNumber() || !ambient || !ambient->IsNumber()) return false;
+			const float gradeValue = grade->AsFloat(-1.0f), ambientValue = ambient->AsFloat(-1.0f);
+			if (!std::isfinite(gradeValue) || gradeValue < 0 || gradeValue > 2 ||
+				!std::isfinite(ambientValue) || ambientValue < 0 || ambientValue > 2) return false;
+			externalStageGradeStrength.store(gradeValue);
+			externalStageActorAmbientStrength.store(ambientValue);
+			return true;
+		}
+
+		bool SaveExternalStageStrengths() const
+		{
+			const float grade = externalStageGradeStrength.load(), ambient = externalStageActorAmbientStrength.load();
+			if (!std::isfinite(grade) || grade < 0 || grade > 2 ||
+				!std::isfinite(ambient) || ambient < 0 || ambient > 2) return false;
+			std::error_code ec;
+			std::filesystem::create_directories(MotionPathFromUtf8(configRoot), ec);
+			if (ec) return false;
+			const auto path = MotionPathFromUtf8(configRoot + "/external_stage_strengths.json");
+			const auto temp = MotionPathFromUtf8(configRoot + "/external_stage_strengths.json.tmp");
+			std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+			out << "{\n  \"version\": 1,\n  \"gradeStrength\": " << jsonlite::FormatNumber(grade, 6)
+				<< ",\n  \"actorAmbientStrength\": " << jsonlite::FormatNumber(ambient, 6) << "\n}\n";
+			out.close();
+			if (out) {
+#ifdef _WIN32
+				if (MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+#else
+				std::filesystem::rename(temp, path, ec);
+				if (!ec) return true;
+#endif
+			}
+			std::filesystem::remove(temp, ec);
+			return false;
 		}
 
 		bool LoadMusicVolume()

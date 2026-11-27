@@ -241,6 +241,22 @@ int main()
         externalStageActorAmbientStrength.load() == 2 &&
         !ok(request("fork.command", R"({"action":"externalStage.actorAmbientStrength","session":12,"value":2.01})")),
         "Actor ambient defaults to 100 percent and accepts strength up to 200 percent");
+    const auto previousConfigRoot = core.configRoot;
+    const auto strengthsFixture = std::filesystem::temp_directory_path() /
+        ("gakumotion-strength-settings-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    core.configRoot = MotionPathToUtf8(strengthsFixture);
+    externalStageActorAmbientStrength.store(0.25f);
+    check(ok(request("fork.command", R"({"action":"externalStage.saveStrengths","session":12})")),
+        "Save persists both stage strengths");
+    check(ok(request("fork.command", R"({"action":"externalStage.resetStrengths","session":12})")) &&
+        externalStageGradeStrength.load() == 1 && externalStageActorAmbientStrength.load() == 1,
+        "Reset previews the default for both stage strengths");
+    check(core.LoadExternalStageStrengths() && externalStageGradeStrength.load() == 2 &&
+        externalStageActorAmbientStrength.load() == 0.25f,
+        "Reload restores the explicitly saved pair");
+    std::filesystem::remove(strengthsFixture / "external_stage_strengths.json");
+    std::filesystem::remove(strengthsFixture);
+    core.configRoot = previousConfigRoot;
     core.photographyLightingScene = 42;
     externalStageEnabled.store(true);
     externalStageActorAmbient.store(false);

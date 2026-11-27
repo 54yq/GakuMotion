@@ -200,6 +200,14 @@
                 ApplyPhotographyLightingPriority();
                 return CmdResult::Ok();
             }
+            if (action == "externalStage.saveStrengths")
+                return core_.SaveExternalStageStrengths() ? CmdResult::Ok() : CmdResult::Err("failed", "无法保存舞台调光强度");
+            if (action == "externalStage.resetStrengths")
+            {
+                externalStageGradeStrength.store(1.0f);
+                externalStageActorAmbientStrength.store(1.0f);
+                return CmdResult::Ok();
+            }
             if (action == "externalStage.gradeColor" || action == "externalStage.gradeStrength" ||
                 action == "externalStage.actorAmbientStrength")
             {
