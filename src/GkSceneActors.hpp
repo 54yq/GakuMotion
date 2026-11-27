@@ -58,6 +58,7 @@ namespace GakuMotion
 		bool timeline{};
 		int modelId{};
 		std::string modelName;
+		bool timelineLight{};
 	};
 	inline std::string ActorPropKey(const GuiActorProp& prop)
 	{

@@ -1,6 +1,6 @@
 #pragma once
 
-// Discover models driven by Live slots or Timeline tracks and mask their renderers.
+// Discover assets driven by Live slots or Timeline tracks. Only mesh assets use renderer masking.
 namespace LiveTimelineProps
 {
     struct Saved {
@@ -16,6 +16,7 @@ namespace LiveTimelineProps
         StageLoader::Handle object{};
         std::string director;
         std::vector<StageLoader::Handle> parts;
+        bool light{};
     };
     inline GakuMotion::injection::OwnerSnapshot knownOwner;
     inline int knownActiveScene{};
@@ -198,6 +199,24 @@ namespace LiveTimelineProps
         return klass && std::find(classes.begin(), classes.end(), klass) != classes.end();
     }
 
+    inline bool HasLightComponent(void* go, void* binding, void* lightClass)
+    {
+        if (!lightClass || !go) return false;
+        if (binding && g_faceRuntime.objectClass(binding) == lightClass) return true;
+        const auto& md = StageLoader::metadata;
+        static const auto* countMethod = md.Find(StageLoader::goClass, "GetComponentCount", false, {0x08}, {});
+        static const auto* at = md.Find(StageLoader::goClass, "GetComponentAtIndex", false,
+            {0x12, StageLoader::componentClass}, {{0x08}});
+        if (!countMethod || !at) return false;
+        const int count = StageLoader::ReadInt(countMethod, go);
+        for (int index = 0; index < count; ++index) {
+            void* args[]{&index};
+            void* component = StageLoader::Invoke(at, go, args);
+            if (component && g_faceRuntime.objectClass(component) == lightClass) return true;
+        }
+        return false;
+    }
+
     inline bool HasMesh(void* transform)
     {
         if (!il2cpp_class_get_type || !il2cpp_type_get_object) return false;
@@ -315,6 +334,73 @@ namespace LiveTimelineProps
         });
     }
 
+    // Equipment tracks address receiver entries by a seven-word equipment ID mask.
+    using EquipmentMask = std::array<uint64_t, 7>;
+
+    inline void* MergeEquipmentBinding(void* track, void* binding, EquipmentMask& ids)
+    {
+        if (!track || !binding || !StageLoader::valueSize || !g_faceRuntime.readField) return nullptr;
+        const auto equipment = [](const char* name) {
+            return FindClass("campus-submodule.Runtime.dll", "Campus.Live.Equipment", name);
+        };
+        const auto trackClass = [](const char* name) {
+            return FindClass("campus-submodule.Runtime.dll", "Campus.Live.Equipment.Timeline", name);
+        };
+        static const std::array<void*, 3> supported{
+            trackClass("LiveEquipmentLightTrack"), trackClass("LiveEquipmentLaserTrack"),
+            trackClass("LiveEquipmentDirectionalLightTrack")};
+        const auto klass = g_faceRuntime.objectClass(track);
+        if (!klass || std::find(supported.begin(), supported.end(), klass) == supported.end()) return nullptr;
+        static void* valueClass = equipment("EquipmentValue");
+        static void* idClass = equipment("EquipmentId");
+        static void* controllerClass = equipment("LiveEquipmentController");
+        static void* receiverClass = equipment("LiveEquipmentReceiver");
+        if (!valueClass || !idClass || !controllerClass || !receiverClass ||
+            g_faceRuntime.objectClass(binding) != valueClass) return nullptr;
+        uint32_t alignment{};
+        if (StageLoader::valueSize(idClass, &alignment) != sizeof(EquipmentMask) ||
+            alignment != alignof(uint64_t)) return nullptr;
+        void* field = g_faceRuntime.InstanceField(binding, "id", 0x11);
+        if (!field || !StageLoader::metadata.Matches(g_faceRuntime.fieldType(field), {0x11, idClass})) return nullptr;
+        const auto& md = StageLoader::metadata;
+        static const auto* getController = md.Find(valueClass, "get_EquipmentController", false, {0x12, controllerClass}, {});
+        static const auto* getReceiver = md.Find(controllerClass, "get_Receiver", false, {0x12, receiverClass}, {});
+        void* controller = StageLoader::Invoke(getController, binding);
+        void* receiver = controller ? StageLoader::Invoke(getReceiver, controller) : nullptr;
+        if (!receiver || g_faceRuntime.objectClass(receiver) != receiverClass) return nullptr;
+        EquipmentMask bindingIds{};
+        g_faceRuntime.readField(binding, field, &bindingIds);
+        for (size_t i = 0; i < ids.size(); ++i) ids[i] |= bindingIds[i];
+        return receiver;
+    }
+
+    template<class Visit>
+    inline void VisitBoundEquipment(void* receiver, const EquipmentMask& ids, Visit&& visit)
+    {
+        if (!receiver) return;
+        const auto component = [](const char* name) {
+            return FindClass("campus-submodule.Runtime.dll", "Campus.Live.Equipment.Environment", name);
+        };
+        static const std::array<void*, 4> lighting{
+            component("LiveLightBasic"), component("LiveLightComponent"),
+            component("LiveDirectionalLight"), component("LiveLaser")};
+        void* field = g_faceRuntime.InstanceField(receiver, "_equipments", 0x1d);
+        if (!field) field = g_faceRuntime.InstanceField(receiver, "_equipments", 0x15);
+        if (!field) return;
+        void* entries = nullptr;
+        g_faceRuntime.readField(receiver, field, &entries);
+        VisitList(entries, [&](void* item) {
+            const auto klass = g_faceRuntime.objectClass(item);
+            if (!klass || std::find(lighting.begin(), lighting.end(), klass) == lighting.end()) return;
+            void* idField = g_faceRuntime.InstanceField(item, "id", 0x08);
+            if (!idField) return;
+            int id = -1;
+            g_faceRuntime.readField(item, idField, &id);
+            if (id >= 0 && static_cast<size_t>(id / 64) < ids.size() &&
+                (ids[id / 64] & (uint64_t{1} << (id % 64)))) visit(item);
+        });
+    }
+
     inline void FindTrackModels(void* controller, const GakuMotion::live_takeover::RuntimeAccess& access,
         const std::vector<void*>& actors)
     {
@@ -360,7 +446,8 @@ namespace LiveTimelineProps
                 GakuMotion::StageManager::IsActorOrProtectedNode(name);
         };
         std::unordered_set<int> seen, seenDirectors;
-        unsigned directorCount = 0, trackCount = 0;
+        static void* lightClass = FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Light");
+        unsigned directorCount = 0, trackCount = 0, lightCount = 0;
         const auto visitDirector = [&](void* director) {
             if (!director || g_faceRuntime.objectClass(director) != g_playableDirectorKlass) return;
             void* go = GameObjectOf(director);
@@ -373,12 +460,14 @@ namespace LiveTimelineProps
             const auto label = Il2CppStringToUtf8(g_getNameNative(go));
             ++directorCount;
             if (protectedBranch(label)) return;
-            const auto remember = [&](void* value) {
+            const auto remember = [&](void* value, bool lightOnly = false, bool equipmentLight = false) {
                 void* model = GameObjectOf(value);
                 if (!model || !loaded(model)) return;
                 void* transform = StageLoader::Invoke(StageLoader::goTransform, model);
+                const bool light = equipmentLight || HasLightComponent(model, value, lightClass);
+                if (lightOnly && !light) return;
                 // Resolve a mesh binding to its prefab so sibling meshes share one mask.
-                if (transform && HelperGetTransformName(transform).starts_with("Geo_")) {
+                if (!light && transform && HelperGetTransformName(transform).starts_with("Geo_")) {
                     void* parent = g_getParentNative(transform);
                     for (int depth = 0; parent && depth < 16; ++depth, parent = g_getParentNative(parent)) {
                         const auto name = HelperGetTransformName(parent);
@@ -397,13 +486,24 @@ namespace LiveTimelineProps
                     return actor && (IsBelow(actor, transform) || IsBelow(transform, actor));
                 })) return;
                 const auto name = HelperGetTransformName(transform);
-                void* node = transform;
-                for (int depth = 0; node && depth < 64; ++depth, node = g_getParentNative(node))
-                    if (protectedBranch(node == transform ? name : HelperGetTransformName(node))) return;
-                if (node || !HasMesh(transform)) return;
+                if (!light) {
+                    void* node = transform;
+                    for (int depth = 0; node && depth < 64; ++depth, node = g_getParentNative(node))
+                        if (protectedBranch(node == transform ? name : HelperGetTransformName(node))) return;
+                    if (node || !HasMesh(transform)) return;
+                }
                 if (auto handle = StageLoader::newHandle(model, false)) {
                     seen.insert(modelId);
                     TrackModel entry{handle, label};
+                    entry.light = light;
+                    if (light) {
+                        ++lightCount;
+                        trackModels.push_back(std::move(entry));
+                        if (g_hostContext.logInfo)
+                            g_hostContext.logInfo("[GakuMotion][LiveTimelineProp] light director=%s target=%s id=%d",
+                                label.c_str(), name.c_str(), modelId);
+                        return;
+                    }
                     std::vector<ModelRendererMask::Entry> meshes;
                     const auto target = LiveActorProps::Target();
                     std::unordered_set<void*> parts;
@@ -425,22 +525,29 @@ namespace LiveTimelineProps
                             label.c_str(), name.c_str(), modelId);
                 }
             };
+            std::unordered_map<void*, EquipmentMask> equipmentReceivers;
             VisitList(StageLoader::Invoke(tracks, playable), [&](void* track) {
                 ++trackCount;
                 void* klass = g_faceRuntime.objectClass(track);
-                if (klass == animation || klass == activation) {
-                    void* bindingArgs[]{track};
-                    remember(StageLoader::Invoke(binding, director, bindingArgs));
+                void* bindingArgs[]{track};
+                void* bound = StageLoader::Invoke(binding, director, bindingArgs);
+                remember(bound, klass != animation && klass != activation);
+                EquipmentMask ids{};
+                if (void* receiver = MergeEquipmentBinding(track, bound, ids)) {
+                    auto& merged = equipmentReceivers[receiver];
+                    for (size_t i = 0; i < ids.size(); ++i) merged[i] |= ids[i];
                 }
                 if (klass == control) VisitControlTargets(director, track, remember);
             });
+            for (const auto& [receiver, ids] : equipmentReceivers)
+                VisitBoundEquipment(receiver, ids, [&](void* item) { remember(item, true, true); });
         };
         visitDirector(field("_master", 0x12));
         VisitList(field("_directors", 0x15), visitDirector);
         VisitList(field("_controlDirectorsCache", 0x1d), visitDirector);
         if (g_hostContext.logInfo)
-            g_hostContext.logInfo("[GakuMotion][LiveTimelineProp] directors=%u tracks=%u track_models=%zu discover_ms=%.2f",
-                directorCount, trackCount, trackModels.size(),
+            g_hostContext.logInfo("[GakuMotion][LiveTimelineProp] directors=%u tracks=%u track_models=%zu bound_lights=%u discover_ms=%.2f",
+                directorCount, trackCount, trackModels.size() - lightCount, lightCount,
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     }
 
@@ -521,14 +628,14 @@ namespace LiveTimelineProps
         std::vector<void*> modelRoots;
         unsigned readProps{}, readConstraints{};
         auto add = [&](void* item, const std::string& label, bool meshVerified = false, bool handheld = false,
-            int modelId = 0, const std::string& modelName = {}) {
+            int modelId = 0, const std::string& modelName = {}, bool light = false) {
             void* object = GameObjectOf(item);
             void* transform = object ? StageLoader::Invoke(StageLoader::goTransform, object) : nullptr;
             if (!transform || std::any_of(actors.begin(), actors.end(), [&](void* actor) {
                 return actor && (IsBelow(actor, transform) || (!handheld && IsBelow(transform, actor)));
-            }) || std::any_of(modelRoots.begin(), modelRoots.end(), [&](void* root) {
+            }) || (!light && std::any_of(modelRoots.begin(), modelRoots.end(), [&](void* root) {
                 return root == transform || (!modelId && (IsBelow(transform, root) || IsBelow(root, transform)));
-            })) return;
+            }))) return;
             int scene = StageLoader::SceneOfFreshGo(object);
             void* sceneArgs[]{&scene};
             if (!scene || !StageLoader::ReadBool(StageLoader::sceneLoaded, nullptr, false, sceneArgs)) return;
@@ -541,8 +648,10 @@ namespace LiveTimelineProps
             GakuMotion::GuiActorProp prop{0, "Timeline", name, label, id, active, canWrite, false, true};
             prop.modelId = modelId;
             prop.modelName = modelName;
-            if (canWrite) Hide(core, prop, object, transform, scene);
-            modelRoots.push_back(transform);
+            prop.timelineLight = light;
+            if (light) prop.controllable = false;
+            else if (canWrite) Hide(core, prop, object, transform, scene);
+            if (!light) modelRoots.push_back(transform);
             core.actorProps.push_back(std::move(prop));
         };
         if (target) for (auto handle : knownObjects)
@@ -558,6 +667,12 @@ namespace LiveTimelineProps
             VisitList(StageLoader::Invoke(constraints, controller, args), [&](void* item) { ++readConstraints; add(item, label); });
         }
         if (target) for (const auto& model : trackModels) {
+            if (!model.light) continue;
+            void* object = target(model.object);
+            if (CameraBridge::IsAlive(object)) add(object, model.director, true, false, 0, {}, true);
+        }
+        if (target) for (const auto& model : trackModels) {
+            if (model.light) continue;
             void* object = target(model.object);
             if (!CameraBridge::IsAlive(object)) continue;
             if (model.parts.empty()) {

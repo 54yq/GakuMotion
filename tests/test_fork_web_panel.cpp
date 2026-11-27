@@ -169,6 +169,11 @@ int main()
 	stageNodes[3].parentIndex = 0;
 	check(core.StagePropOwnership(stageNodes) == std::vector<unsigned char>{2, 1, 1, 0},
 		"Fixed assets exclude moving subtrees and protect their shared ancestors");
+	GuiActorProp boundLight{0, "Timeline", "Spot Light_C_1", "Light", 86, true, false, false, true};
+	check(!Core::IsMovingStageProp(boundLight), "An unverified Timeline object is not promoted by its name");
+	boundLight.timelineLight = true;
+	check(Core::IsMovingStageProp(boundLight) && !boundLight.controllable,
+		"A component-verified bound light is listed without a mesh visibility command");
 	const auto propsReply = request("fork.get");
 	const auto* result = propsReply.Find("result");
 	const auto* props = result ? result->Find("props") : nullptr;

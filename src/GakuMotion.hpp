@@ -433,7 +433,7 @@ namespace GakuMotion
 		std::vector<GuiActorProp> actorProps;
 		static bool IsMovingStageProp(const GuiActorProp& prop)
 		{
-			if (!prop.timeline) return true;
+			if (!prop.timeline || prop.timelineLight) return true;
 			auto name = prop.actorLabel + " " + prop.modelName + " " + prop.propName;
 			std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 			for (const auto* marker : {"手持", "移动", "轨道", "摇臂", "角色位", "灯柱", "penlight", "trolley",
