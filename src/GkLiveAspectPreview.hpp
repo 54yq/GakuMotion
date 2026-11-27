@@ -32,6 +32,7 @@ namespace LiveAspectPreview
     inline Projection writtenProjection{}, displacedProjection{};
     inline bool displacedWideProjection{}, projectionWritten{};
     inline bool projectionObserved{};
+    inline bool projectionRefreshLogged{}, projectionDisplacedLogged{};
     using SetupParaffin = void (*)(void*, void*, float, void*, const void*);
     using ValidParaffinAspect = bool (*)(void*, float, const void*);
     inline SetupParaffin setupParaffin{};
@@ -122,6 +123,18 @@ namespace LiveAspectPreview
 
     inline void AfterCamera(void* context, void* camera, void* method)
     {
+        if (projectedCamera && projectionWritten && !projectionDisplacedLogged &&
+            CameraBridge::OnUnityThread()) {
+            const auto target = LiveActorProps::Target();
+            Projection actual{};
+            if (target && target(projectedCamera) == camera &&
+                LiveLetterboxProbe::Read(getProjection, camera, actual) && actual != writtenProjection) {
+                projectionDisplacedLogged = true;
+                if (g_hostContext.logWarn)
+                    g_hostContext.logWarn("[GakuMotion][LiveAspectPreview] projection changed before render end: expected_x=%.5f actual_x=%.5f",
+                        writtenProjection[0], actual[0]);
+            }
+        }
         if (managerEnd) managerEnd(context, camera, method);
         ReleaseProjection(camera);
     }
@@ -129,7 +142,7 @@ namespace LiveAspectPreview
     inline void BeforeCamera(void* camera)
     {
         if (!lease.owner || lease.restoring || lease.owner != g_sceneOwner.presenterIdentity ||
-            lease.scene != g_sceneOwner.sceneHandle || projectedCamera || !CameraBridge::getMain ||
+            lease.scene != g_sceneOwner.sceneHandle || !CameraBridge::getMain ||
             camera != CameraBridge::getMain(nullptr) || !CameraBridge::IsAlive(camera) ||
             GakuMotion::Core::Instance().injectionPolicy.Read().captureDepth != 0 ||
             !GakuMotion::capture::LiveAutoPhotoIdle()) return;
@@ -139,6 +152,20 @@ namespace LiveAspectPreview
         if (!LiveLetterboxProbe::Read(getStereo, camera, stereo) || stereo ||
             !LiveLetterboxProbe::Read(getAspect, camera, aspect) || !Matches(aspect, previewRatio) ||
             !LiveLetterboxProbe::Read(getProjection, camera, native)) return;
+
+        // The pipeline and manager callbacks can both run for the same camera.
+        // Reuse our write if it survived, or follow the newer native lens.
+        if (projectedCamera) {
+            const auto target = LiveActorProps::Target();
+            if (!target || target(projectedCamera) != camera ||
+                (projectionWritten && native == writtenProjection)) return;
+            if (projectionWritten && !projectionRefreshLogged && g_hostContext.logInfo) {
+                projectionRefreshLogged = true;
+                g_hostContext.logInfo("[GakuMotion][LiveAspectPreview] refreshing projection after a render callback changed it: previous_x=%.5f native_x=%.5f",
+                    writtenProjection[0], native[0]);
+            }
+            if (!ReleaseProjection(camera)) return;
+        }
 
         using namespace GakuMotion::live_aspect;
         const auto leaseCamera = LiveActorProps::Target();
@@ -292,6 +319,8 @@ namespace LiveAspectPreview
             lease.nativeHorizontalScale = GakuMotion::live_aspect::HorizontalScaleAfterSwitch(
                 originalProjection, switchedProjection, originalCameraAspect, switchedAspect);
         projectionObserved = false;
+        projectionRefreshLogged = false;
+        projectionDisplacedLogged = false;
         flareAspectObserved = false;
         CameraBridge::projectionBegin = BeforeCamera;
         return true;
