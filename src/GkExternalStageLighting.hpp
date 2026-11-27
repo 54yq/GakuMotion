@@ -90,7 +90,7 @@ namespace ExternalStage
         };
         const auto now = std::chrono::steady_clock::now();
         if (now < retryAt) return;
-        if (!Resolve()) { defer("resolve lighting API"); return; }
+        if (!FixedActorLighting::Resolve()) { defer("resolve lighting API"); return; }
         if (!appliedScene || !volumeObject.handle || !lastFailure.empty() || now >= nextCameraCheck)
         {
             void* main = StageLoader::Invoke(StageLoader::cameraMain);
