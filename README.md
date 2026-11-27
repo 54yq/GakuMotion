@@ -8,7 +8,7 @@
 
 GakuMotion 是《学园偶像大师》的 GakuLoader 演出插件，用游戏原有角色、服装和渲染环境播放外部 MMD 动作、表情、镜头与音乐。此分支由[野生的空白（54yq）](https://github.com/54yq)维护，基于 [crested-ezios/GakuMotion](https://github.com/crested-ezios/GakuMotion)。
 
-**本地测试版为 v4.6.5-web。** 外部摄影舞台仍是实验功能，完整演出和多人操作尚未完成游戏内验证，暂缓发布对应的预编译实例。[分支更新记录](docs/CHANGELOG.md) · [Web 看板说明](docs/WEB_PANEL_BRIDGE.md)
+**本地测试版为 v4.6.6-web。** 外部摄影舞台仍是实验功能，完整演出和多人操作尚未完成游戏内验证，暂缓发布对应的预编译实例。[分支更新记录](docs/CHANGELOG.md) · [Web 看板说明](docs/WEB_PANEL_BRIDGE.md)
 
 [上游安装指南](https://github.com/crested-ezios/GakuMotion/blob/main/docs/INSTALLATION.md) · [上游使用指南](https://github.com/crested-ezios/GakuMotion/blob/main/docs/USAGE.md) · [上游常见问题](https://github.com/crested-ezios/GakuMotion/blob/main/docs/TROUBLESHOOTING.md)
 
@@ -17,7 +17,7 @@ GakuMotion 是《学园偶像大师》的 GakuLoader 演出插件，用游戏原
 | 项目 | 版本与范围 |
 | --- | --- |
 | 当前源码 | `main` 上的 v4.5.4-web 包含录制、截图和音频服务接入，以及摄影多人编排和外部舞台的后续开发。Meni 舞台支持按原动作分两段控制 07、08、10 号位显隐。摄影多人支持清理离场演员残留槽位，以及播放中按名称重新分配后从原进度续播。 |
-| 本地构建 | v4.6.5-web 修正摄影角色调光的托管类型查找。 |
+| 本地构建 | v4.6.6-web 从摄影相机已挂载的组件中查找光照数据。 |
 | 已有发布记录 | GitHub 上最近的记录是 [v4.3.88-web](https://github.com/54yq/GakuMotion/releases/tag/fork-v4.3.88-web)，该记录未附带二进制资产。查阅该版本时，以对应标签下的源码和更新记录为准。 |
 | 已有演示 | 下方视频展示各自录制时的多人演出和舞台接管。外部摄影舞台和多人重绑等近期改动的验证进度以本页及更新记录为准。 |
 
