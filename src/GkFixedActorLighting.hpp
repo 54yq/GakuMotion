@@ -41,7 +41,7 @@ namespace FixedActorLighting
 	inline void *actorClass{}, *volumeClass{}, *profileClass{}, *colorClass{}, *anglesClass{}, *cameraDataClass{};
 	inline void* (*objectNew)(void*){};
 	inline const void *ctor{}, *alive{}, *destroy{}, *addComponent{}, *getComponent{}, *setLayer{},
-		*createProfile{}, *addParameter{}, *setProfile{}, *setGlobal{}, *getVolumeMask{}, *getCameraComponent{}, *getCameraTransform{};
+		*createProfile{}, *addParameter{}, *setProfile{}, *setGlobal{}, *getVolumeMask{}, *getCameraComponent{}, *getCameraTransform{}, *getManagedType{};
 
 	inline bool Call(const void* method, void* object, void** args = nullptr, void** result = nullptr)
 	{
@@ -67,6 +67,7 @@ namespace FixedActorLighting
 			return StageLoader::metadata.Find(klass, name, stat, result, args);
 		};
 		void* typeClass = FindClass("mscorlib.dll", "System", "Type");
+		getManagedType = find(typeClass, "GetType", true, {0x12, typeClass}, {{0x0e}, {0x02}});
 		void* objectClass = unity("Object");
 		void* scriptable = unity("ScriptableObject");
 		void* maskClass = unity("LayerMask");
@@ -98,14 +99,24 @@ namespace FixedActorLighting
 		objectNew = reinterpret_cast<decltype(objectNew)>(GetProcAddress(g_gameAssembly, "il2cpp_object_new"));
 		ready = cameraDataClass && actorClass && volumeClass && profileClass && ctor && alive && destroy && addComponent && getComponent && setLayer &&
 			createProfile && addParameter && setProfile && setGlobal && getVolumeMask && objectNew &&
-			StageLoader::cameraMain && StageLoader::componentGo && il2cpp_type_get_object && il2cpp_class_get_type;
+			StageLoader::cameraMain && StageLoader::componentGo && getManagedType;
 		return ready;
 	}
-	inline void* ManagedType(void* klass)
+	inline constexpr char cameraVolumeType[] =
+		"UnityEngine.Rendering.Universal.UniversalAdditionalCameraData, Unity.RenderPipelines.Universal.Runtime";
+	inline constexpr char actorParameterType[] = "VL.Rendering.VLActorParameter, Unity.RenderPipelines.Universal.Runtime";
+	inline constexpr char volumeProfileType[] = "UnityEngine.Rendering.VolumeProfile, Unity.RenderPipelines.Core.Runtime";
+	inline constexpr char volumeComponentType[] = "UnityEngine.Rendering.Volume, Unity.RenderPipelines.Core.Runtime";
+
+	inline void* ManagedType(const char* qualifiedName)
 	{
-		if (!klass || !il2cpp_class_get_type || !il2cpp_type_get_object) return nullptr;
-		const auto type = il2cpp_class_get_type(klass);
-		return type ? il2cpp_type_get_object(type) : nullptr;
+		// Keep reflection in managed code. The raw IL2CPP type conversion can fault
+		// before it returns a null or reports a managed exception.
+		Root name;
+		if (!getManagedType || !name.Keep(StageLoader::stringNew(qualifiedName))) return nullptr;
+		bool throwOnError = false;
+		void* args[]{name.Get(), &throwOnError};
+		return StageLoader::Invoke(getManagedType, nullptr, args);
 	}
 	inline bool Destroy(Root& root, bool deactivate = false)
 	{
@@ -140,18 +151,12 @@ namespace FixedActorLighting
 			failure = "locate active camera";
 			return nullptr;
 		}
-		const auto type = il2cpp_class_get_type(cameraDataClass);
-		if (!type) {
-			failure = "resolve camera volume native type";
+		Root type;
+		if (!type.Keep(ManagedType(cameraVolumeType))) {
+			failure = "resolve camera volume managed type by name";
 			return nullptr;
 		}
-		// The type object is consumed immediately on Unity's thread, as in CameraFocusTrace.
-		void* managedType = il2cpp_type_get_object(type);
-		if (!managedType) {
-			failure = "resolve camera volume managed type";
-			return nullptr;
-		}
-		void* args[]{managedType};
+		void* args[]{type.Get()};
 		if (auto* data = StageLoader::Invoke(getCameraComponent, camera, args)) return data;
 		void* go = StageLoader::Invoke(StageLoader::componentGo, camera);
 		if (!go) {
@@ -258,7 +263,7 @@ namespace FixedActorLighting
 			if (go) customTrigger = StageLoader::Invoke(StageLoader::goTransform, go);
 		}
 		if (!trigger.Keep(customTrigger) ||
-			!manager.Keep(StageLoader::Invoke(instance)) || !actorType.Keep(ManagedType(actorClass))) return false;
+			!manager.Keep(StageLoader::Invoke(instance)) || !actorType.Keep(ManagedType(actorParameterType))) return false;
 		// Use an independent stack in this tick and exclude only our owned Volume.
 		void* own = volumeObject.Get();
 		bool disabled = false, enabled = true;
@@ -320,8 +325,8 @@ namespace FixedActorLighting
 	{
 		Root name, profileType, parameterType, volumeType;
 		if (!name.Keep(StageLoader::stringNew("GakuMotion Fixed Actor Lighting")) ||
-			!profileType.Keep(ManagedType(profileClass)) || !parameterType.Keep(ManagedType(actorClass)) ||
-			!volumeType.Keep(ManagedType(volumeClass))) return false;
+			!profileType.Keep(ManagedType(volumeProfileType)) || !parameterType.Keep(ManagedType(actorParameterType)) ||
+			!volumeType.Keep(ManagedType(volumeComponentType))) return false;
 		void* args[]{name.Get()};
 		if (!volumeObject.Keep(objectNew(StageLoader::goClass)) || !Call(ctor, volumeObject.Get(), args)) return false;
 		bool active = false;
