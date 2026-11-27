@@ -105,16 +105,25 @@ export function ExternalStagePage({
   const applyGradeColor = (hex: string) =>
     void command('externalStage.gradeColor', { value: Number.parseInt(hex.slice(1), 16) })
 
-  const updateStrengths = async (action: 'externalStage.saveStrengths' | 'externalStage.resetStrengths') => {
+  const updateStrengths = async (action: 'externalStage.saveStrengths' | 'externalStage.resetStrengths', target: 'grade' | 'ambient') => {
     setSavingStrengths(true)
     setStrengthNotice('')
     try {
-      if (await command(action) === false) return
+      if (await command(action, { target }) === false) return
       setStrengthNotice(action === 'externalStage.saveStrengths' ? '强度已保存' : '已恢复为 100%，点击保存后记住')
     } finally {
       setSavingStrengths(false)
     }
   }
+
+  const strengthButtons = (target: 'grade' | 'ambient', label: string) => (
+    <div className="flex w-32 shrink-0 items-center justify-end gap-2">
+      <Button type="button" size="sm" variant="outline" disabled={!fork || savingStrengths}
+        aria-label={`重置${label}`} onClick={() => void updateStrengths('externalStage.resetStrengths', target)}>重置</Button>
+      <Button type="button" size="sm" disabled={!fork || savingStrengths}
+        aria-label={`保存${label}`} onClick={() => void updateStrengths('externalStage.saveStrengths', target)}>保存</Button>
+    </div>
+  )
 
   const handleImport = async () => {
     const bridge = getMotionBridge()
@@ -375,7 +384,8 @@ export function ExternalStagePage({
                 <Label htmlFor="ext-stage-grade-strength" className="text-xs text-muted-foreground">
                   调色强度
                 </Label>
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center justify-end gap-2.5">
+                  {strengthButtons('grade', '调色强度')}
                   <input
                     id="ext-stage-grade-strength"
                     aria-label="调色强度"
@@ -410,6 +420,7 @@ export function ExternalStagePage({
             {isMeni && (
               <PropertyRow label="跟随调光强度" htmlFor="ext-stage-actor-ambient-strength"
                 description="0% 保留原生角色打光，100% 为默认，最高 200%">
+                {strengthButtons('ambient', '跟随调光强度')}
                 <input id="ext-stage-actor-ambient-strength" aria-label="跟随调光强度" type="range"
                   min={0} max={200} step={5} value={actorAmbientStrength} disabled={!fork || !actorAmbient}
                   className="w-36 cursor-pointer accent-primary disabled:cursor-not-allowed disabled:opacity-50"
@@ -419,13 +430,7 @@ export function ExternalStagePage({
                 <span className="w-10 text-right font-mono text-xs tabular-nums">{actorAmbientStrength}%</span>
               </PropertyRow>
             )}
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <span role="status" className="text-xs text-muted-foreground">{strengthNotice}</span>
-              <Button type="button" size="sm" variant="outline" disabled={!fork || savingStrengths}
-                onClick={() => void updateStrengths('externalStage.resetStrengths')}>重置</Button>
-              <Button type="button" size="sm" disabled={!fork || savingStrengths}
-                onClick={() => void updateStrengths('externalStage.saveStrengths')}>保存</Button>
-            </div>
+            <span role="status" className="sr-only">{strengthNotice}</span>
             {fork?.photographyLighting && (
               <PropertyRow label="角色固定打光（单独高光）" htmlFor="ext-stage-fixed-actor-lighting"
                 description={fork.photographyLightingFollowsStage ? '跟随舞台调光已开启' : '在「舞台」页可调整光色、方向和强度'}>

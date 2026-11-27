@@ -200,12 +200,17 @@
                 ApplyPhotographyLightingPriority();
                 return CmdResult::Ok();
             }
-            if (action == "externalStage.saveStrengths")
-                return core_.SaveExternalStageStrengths() ? CmdResult::Ok() : CmdResult::Err("failed", "无法保存舞台调光强度");
-            if (action == "externalStage.resetStrengths")
+            if (action == "externalStage.saveStrengths" || action == "externalStage.resetStrengths")
             {
-                externalStageGradeStrength.store(1.0f);
-                externalStageActorAmbientStrength.store(1.0f);
+                const auto* target = params.Find("target");
+                const bool grade = !target || (target->IsString() && target->AsString("") == "grade");
+                const bool ambient = !target || (target->IsString() && target->AsString("") == "ambient");
+                if (!grade && !ambient) return CmdResult::Err("invalid_params", "无效的强度选项");
+                if (action == "externalStage.saveStrengths")
+                    return core_.SaveExternalStageStrengths(grade, ambient) ? CmdResult::Ok() :
+                        CmdResult::Err("failed", "无法保存舞台调光强度");
+                if (grade) externalStageGradeStrength.store(1.0f);
+                if (ambient) externalStageActorAmbientStrength.store(1.0f);
                 return CmdResult::Ok();
             }
             if (action == "externalStage.gradeColor" || action == "externalStage.gradeStrength" ||

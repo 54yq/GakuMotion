@@ -146,7 +146,11 @@ export function useForkWorkspace(preview = false) {
       if (action === 'externalStage.play') setState({ ...current, externalStagePlaying: Boolean(fields.value) })
       if (action === 'externalStage.seek') setState({ ...current, externalStageTime: Number(fields.value) })
       if (action === 'externalStage.cueSeek') setState({ ...current, externalStageTime: Number(fields.frame) / 30 })
-      if (action === 'externalStage.resetStrengths') setState({ ...current, externalStageGradeStrength: 1, externalStageActorAmbientStrength: 1 })
+      if (action === 'externalStage.resetStrengths') setState({
+        ...current,
+        externalStageGradeStrength: fields.target === 'ambient' ? current.externalStageGradeStrength : 1,
+        externalStageActorAmbientStrength: fields.target === 'grade' ? current.externalStageActorAmbientStrength : 1,
+      })
       if (action === 'externalStage.gradeColor') setState({ ...current, externalStageGradeColor: Number(fields.value) })
       if (action === 'externalStage.gradeStrength') setState({ ...current, externalStageGradeStrength: Number(fields.value) })
       if (action === 'externalStage.grade') setState({ ...current, externalStageGrade: Boolean(fields.value) })

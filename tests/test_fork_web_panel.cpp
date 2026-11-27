@@ -254,6 +254,14 @@ int main()
     check(core.LoadExternalStageStrengths() && externalStageGradeStrength.load() == 2 &&
         externalStageActorAmbientStrength.load() == 0.25f,
         "Reload restores the explicitly saved pair");
+    externalStageActorAmbientStrength.store(1.75f);
+    check(ok(request("fork.command", R"({"action":"externalStage.resetStrengths","session":12,"target":"grade"})")) &&
+        externalStageGradeStrength.load() == 1 && externalStageActorAmbientStrength.load() == 1.75f,
+        "Reset only changes the selected strength");
+    check(ok(request("fork.command", R"({"action":"externalStage.saveStrengths","session":12,"target":"grade"})")) &&
+        core.LoadExternalStageStrengths() && externalStageGradeStrength.load() == 1 &&
+        externalStageActorAmbientStrength.load() == 0.25f,
+        "Saving one row preserves the other row's last saved strength");
     std::filesystem::remove(strengthsFixture / "external_stage_strengths.json");
     std::filesystem::remove(strengthsFixture);
     core.configRoot = previousConfigRoot;

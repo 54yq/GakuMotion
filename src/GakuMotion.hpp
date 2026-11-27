@@ -2685,7 +2685,7 @@ namespace GakuMotion
 			return true;
 		}
 
-		bool LoadExternalStageStrengths()
+		bool ReadExternalStageStrengths(float& savedGrade, float& savedAmbient) const
 		{
 			jsonlite::Value root;
 			std::string error;
@@ -2697,14 +2697,26 @@ namespace GakuMotion
 			const float gradeValue = grade->AsFloat(-1.0f), ambientValue = ambient->AsFloat(-1.0f);
 			if (!std::isfinite(gradeValue) || gradeValue < 0 || gradeValue > 2 ||
 				!std::isfinite(ambientValue) || ambientValue < 0 || ambientValue > 2) return false;
-			externalStageGradeStrength.store(gradeValue);
-			externalStageActorAmbientStrength.store(ambientValue);
+			savedGrade = gradeValue;
+			savedAmbient = ambientValue;
 			return true;
 		}
 
-		bool SaveExternalStageStrengths() const
+		bool LoadExternalStageStrengths()
 		{
-			const float grade = externalStageGradeStrength.load(), ambient = externalStageActorAmbientStrength.load();
+			float grade = 1, ambient = 1;
+			if (!ReadExternalStageStrengths(grade, ambient)) return false;
+			externalStageGradeStrength.store(grade);
+			externalStageActorAmbientStrength.store(ambient);
+			return true;
+		}
+
+		bool SaveExternalStageStrengths(bool saveGrade = true, bool saveAmbient = true) const
+		{
+			float grade = 1, ambient = 1;
+			if (!saveGrade || !saveAmbient) ReadExternalStageStrengths(grade, ambient);
+			if (saveGrade) grade = externalStageGradeStrength.load();
+			if (saveAmbient) ambient = externalStageActorAmbientStrength.load();
 			if (!std::isfinite(grade) || grade < 0 || grade > 2 ||
 				!std::isfinite(ambient) || ambient < 0 || ambient > 2) return false;
 			std::error_code ec;
