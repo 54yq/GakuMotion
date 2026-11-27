@@ -19,6 +19,25 @@ namespace ExternalStage
         return rgb;
     }
 
+    inline FixedActorLighting::Root ambientRenderCamera;
+    inline std::chrono::steady_clock::time_point ambientRenderSeen{};
+
+    inline void ObserveAmbientRenderCamera(void* camera)
+    {
+        if (!camera || !getCameraMask || !rangeCameraLease) return;
+        void* stageCamera = SceneOwnerRuntime::handleTarget(rangeCameraLease);
+        if (!stageCamera || camera == stageCamera || !CameraBridge::IsAlive(stageCamera)) return;
+        const int stageMask = StageLoader::ReadInt(getCameraMask, stageCamera);
+        if (!stageMask || StageLoader::ReadInt(getCameraMask, camera) != stageMask) return;
+        if (FixedActorLighting::CameraLayer(camera) < 0) return;
+        if (ambientRenderCamera.Get() != camera)
+        {
+            ambientRenderCamera.Reset();
+            if (!ambientRenderCamera.Keep(camera)) return;
+        }
+        ambientRenderSeen = std::chrono::steady_clock::now();
+    }
+
     inline void TickActorAmbient(GakuMotion::Core& core)
     {
         using namespace FixedActorLighting;
@@ -27,6 +46,7 @@ namespace ExternalStage
         static std::chrono::steady_clock::time_point retryAt{};
         static std::string_view lastFailure;
         static Sample original{};
+        static Root appliedCamera;
         static float previousFrame = -1;
         static unsigned previousGrade{};
         static float previousGradeStrength = -1;
@@ -43,6 +63,9 @@ namespace ExternalStage
         }
         if (!eligible)
         {
+            CameraBridge::stageLightingCamera = nullptr;
+            ambientRenderCamera.Reset();
+            appliedCamera.Reset();
             retryScene = 0;
             retryAt = {};
             lastFailure = {};
@@ -51,6 +74,8 @@ namespace ExternalStage
         }
         if (retryScene != mountedScene)
         {
+            ambientRenderCamera.Reset();
+            appliedCamera.Reset();
             retryScene = mountedScene;
             retryAt = {};
             lastFailure = {};
@@ -63,22 +88,53 @@ namespace ExternalStage
                     mountedScene, static_cast<int>(step.size()), step.data());
             lastFailure = step;
         };
-        if (std::chrono::steady_clock::now() < retryAt) return;
-        if (!appliedScene || !volumeObject.handle || !lastFailure.empty())
+        const auto now = std::chrono::steady_clock::now();
+        if (now < retryAt) return;
+        if (!Resolve()) { defer("resolve lighting API"); return; }
+        if (!appliedScene || !volumeObject.handle || !lastFailure.empty() || now >= nextCameraCheck)
         {
-            if (!Resolve()) { defer("resolve lighting API"); return; }
-            const int layer = CameraLayer();
-            if (layer < 0) { defer("read camera volume layer"); return; }
-            if (!Release()) { defer("release previous override"); return; }
-            if (!ReadNativeSample(original)) { defer("sample native actor lighting"); return; }
-            if (!Create(layer, core, true))
+            void* main = StageLoader::Invoke(StageLoader::cameraMain);
+            void* camera = main;
+            std::string_view failure;
+            int targetLayer = CameraLayer(camera, &failure);
+            if (targetLayer < 0)
             {
-                appliedScene = Release() ? 0 : mountedScene;
-                defer("create actor-lighting override");
+                CameraBridge::stageLightingCamera = ObserveAmbientRenderCamera;
+                camera = ambientRenderCamera.Get();
+                if (now - ambientRenderSeen < std::chrono::seconds(1)) targetLayer = CameraLayer(camera);
+            }
+            else
+            {
+                CameraBridge::stageLightingCamera = nullptr;
+                ambientRenderCamera.Reset();
+            }
+            if (targetLayer < 0)
+            {
+                if (volumeObject.handle && !Release()) { defer("release previous override"); return; }
+                defer(failure);
                 return;
             }
-            appliedScene = mountedScene;
-            previousFrame = -1;
+            if (volumeObject.handle && camera == appliedCamera.Get() && targetLayer == layer && lastFailure.empty())
+                nextCameraCheck = now + std::chrono::milliseconds(500);
+            else
+            {
+                if (!Release()) { defer("release previous override"); return; }
+                appliedCamera.Reset();
+                if (!appliedCamera.Keep(camera) || !ReadNativeSample(original, appliedCamera.Get()))
+                { defer("sample native actor lighting"); return; }
+                if (!Create(targetLayer, core, true))
+                {
+                    appliedScene = Release() ? 0 : mountedScene;
+                    defer("create actor-lighting override");
+                    return;
+                }
+                appliedScene = mountedScene;
+                layer = targetLayer;
+                nextCameraCheck = now + std::chrono::milliseconds(500);
+                previousFrame = -1;
+                if (camera != main)
+                    GakuMotion::host::Info("[GakuMotion][ExternalStage] actor ambient using rendering camera layer=%d", layer);
+            }
         }
         const float frame = GakuMotion::externalStageTime.load() * 30.0f;
         const auto grade = GakuMotion::externalStageGradeColor.load();

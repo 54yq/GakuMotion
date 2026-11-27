@@ -130,21 +130,29 @@ namespace FixedActorLighting
 		owner = 0; scene = 0; layer = -1; nextCameraCheck = {};
 		return true;
 	}
-	inline int CameraLayer()
+	inline int CameraLayer(void* camera, std::string_view* failure = nullptr)
 	{
-		if (!cameraDataClass || !getComponent || !getVolumeMask || !StageLoader::cameraMain ||
-			!StageLoader::componentGo || !g_safeBones.unbox) return -1;
-		void* camera = StageLoader::Invoke(StageLoader::cameraMain);
-		void* go = camera ? StageLoader::Invoke(StageLoader::componentGo, camera) : nullptr;
+		const auto reject = [&](std::string_view reason) {
+			if (failure) *failure = reason;
+			return -1;
+		};
+		if (!camera || !CameraBridge::IsAlive(camera)) return reject("locate active camera");
+		void* go = StageLoader::Invoke(StageLoader::componentGo, camera);
 		Root type;
-		if (!go || !type.Keep(ManagedType(cameraDataClass))) return -1;
+		if (!go || !type.Keep(ManagedType(cameraDataClass))) return reject("resolve camera volume component type");
 		void* args[]{type.Get()};
 		void* data = StageLoader::Invoke(getComponent, go, args);
-		void* boxed = data ? StageLoader::Invoke(getVolumeMask, data) : nullptr;
+		if (!data) return reject("find camera volume component");
+		void* boxed = StageLoader::Invoke(getVolumeMask, data);
 		const auto* mask = boxed ? static_cast<const uint32_t*>(g_safeBones.unbox(boxed)) : nullptr;
-		if (!mask || !*mask) return -1;
+		if (!mask) return reject("read camera volume mask");
+		if (!*mask) return reject("camera volume mask is empty");
 		for (int bit = 0; bit < 32; ++bit) if ((*mask & (uint32_t{1} << bit)) != 0) return bit;
 		return -1;
+	}
+	inline int CameraLayer()
+	{
+		return CameraLayer(StageLoader::Invoke(StageLoader::cameraMain));
 	}
 	inline bool Write(void* object, const char* name, Type type, const void* value)
 	{
@@ -184,7 +192,7 @@ namespace FixedActorLighting
 	{
 		return (std::max)({std::fabs(value.r), std::fabs(value.g), std::fabs(value.b)});
 	}
-	inline bool ReadNativeSample(Sample& sample)
+	inline bool ReadNativeSample(Sample& sample, void* sourceCamera = nullptr)
 	{
 		if (!Resolve()) return false;
 		const auto rendering = [](const char* name) {
@@ -207,7 +215,7 @@ namespace FixedActorLighting
 		const auto getTrigger = m.Find(cameraDataClass, "get_volumeTrigger", false, {0x12, transformClass}, {});
 		if (!instance || !create || !dispose || !update || !getActor || !getTrigger) return false;
 		Root camera, go, cameraType, data, trigger, manager, stack, actorType, actor;
-		if (!camera.Keep(StageLoader::Invoke(StageLoader::cameraMain)) ||
+		if (!camera.Keep(sourceCamera ? sourceCamera : StageLoader::Invoke(StageLoader::cameraMain)) ||
 			!go.Keep(StageLoader::Invoke(StageLoader::componentGo, camera.Get())) ||
 			!cameraType.Keep(ManagedType(cameraDataClass))) return false;
 		void* cameraArgs[]{cameraType.Get()};

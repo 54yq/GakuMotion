@@ -35,6 +35,7 @@ namespace CameraBridge
 	inline SetBool setOrthographic = nullptr;
 	inline Render render = nullptr, managerRender = nullptr;
 	inline void (*projectionBegin)(void*) = nullptr;
+	inline void (*stageLightingCamera)(void*) = nullptr;
 	inline void (*secondaryPoseBegin)(void*) = nullptr;
 	inline std::vector<void*> installed;
 	inline thread_local bool writing = false;
@@ -1124,6 +1125,7 @@ namespace CameraBridge
 		if (sharedBeginEnabled.load(std::memory_order_acquire) && OnUnityThread()) {
 			Controller().BeforeRender(camera);
 			if (projectionBegin) projectionBegin(camera);
+			if (stageLightingCamera) stageLightingCamera(camera);
 			if (secondaryPoseBegin) secondaryPoseBegin(camera);
 		}
 	}
@@ -1173,6 +1175,7 @@ namespace CameraBridge
 		if (OnUnityThread()) {
 			Controller().BeforeRender(camera);
 			if (projectionBegin) projectionBegin(camera);
+			if (stageLightingCamera) stageLightingCamera(camera);
 			if (secondaryPoseBegin) secondaryPoseBegin(camera);
 		}
 	}
@@ -1183,6 +1186,7 @@ namespace CameraBridge
 		if (OnUnityThread()) {
 			Controller().BeforeRender(camera);
 			if (projectionBegin) projectionBegin(camera);
+			if (stageLightingCamera) stageLightingCamera(camera);
 			if (secondaryPoseBegin) secondaryPoseBegin(camera);
 		}
 	}
@@ -1349,6 +1353,7 @@ namespace CameraBridge
 	inline void Shutdown()
 	{
 		projectionBegin = nullptr;
+		stageLightingCamera = nullptr;
 		secondaryPoseBegin = nullptr;
 		independentDofDisabled.store(false, std::memory_order_release);
 		sharedBeginEnabled.store(false, std::memory_order_release);
