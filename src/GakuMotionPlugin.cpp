@@ -1095,7 +1095,7 @@ namespace
 	std::string g_importPendingLine;
 	uint64_t g_fileDialogTicket{0};
 
-	constexpr char kPluginVersion[] = "0.2.2+fork.4.6.11-web";
+	constexpr char kPluginVersion[] = "0.2.2+fork.4.6.12-web";
 	GakuMotion::webpanel::Bridge* g_webPanelBridge = nullptr;
 	void ReleasePendingFileDialog()
 	{
@@ -4651,6 +4651,55 @@ namespace {
 // exists, so it must not call managed code.
 #include "GkWebPanelHost.inl"
 
+#include "../include/GakuStageMotionInput.h"
+
+static bool IsStagePhotography()
+{
+    return g_activeSceneVerified && g_verifiedOwnerSceneName == "Photography" &&
+        g_sceneOwner.AllowedContext() == GakuMotion::injection::Context::Photography &&
+        (g_verifiedActiveSceneHandle == g_sceneOwner.sceneHandle ||
+            SceneOwnerRuntime::cachedActiveScene.starts_with("env_3d_"));
+}
+
+static bool ReadStageMotionInput(GakuStageMotionInput* output)
+{
+    if (!output || !ProtectionOnUnityThread()) return false;
+    auto& core = GakuMotion::Core::Instance();
+    std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
+    const bool photography = IsStagePhotography() && !GakuMotion::visual_handoff::Requested();
+    void* actor = core.player.controller.targetActor;
+    if (!actor && !core.sceneActorRegistry.Entries().empty())
+        actor = core.sceneActorRegistry.Entries().front().actor;
+    *output = {
+        core.injectionSession, g_sceneOwner.sceneHandle,
+        photography && g_verifiedActiveSceneHandle != g_sceneOwner.sceneHandle ? g_verifiedActiveSceneHandle : 0,
+        photography, core.player.clip.total_frames != 0,
+        core.player.state == GakuMotion::PlaybackState::Playing,
+        core.camera.owned && core.camera.settings.mode == GakuMotion::CameraMode::Track,
+        core.player.currentTime,
+        core.player.meniSourceMotion ? core.player.AppliedMotionSourceTime() : core.player.currentTime,
+        actor,
+    };
+    return true;
+}
+
+static bool StageOwnsPhotographyBackground()
+{
+    const auto& host = GakuMotion::host::api;
+    GakuStageSceneOwnershipV1 service{};
+    return host.queryService(host.hostContext, kGakuStageSceneOwnershipService, 1,
+        sizeof(service), &service) == GAKU_OK && service.ownsPhotographyBackground &&
+        service.ownsPhotographyBackground();
+}
+
+static GakuStatus PublishStageMotionInput()
+{
+    const auto& host = GakuMotion::host::api;
+    const GakuStageMotionInputV1 service{
+        kGakuStageMotionInputVersion, sizeof(GakuStageMotionInputV1), ReadStageMotionInput};
+    return host.registerService(host.hostContext, kGakuStageMotionInputService, sizeof(service), &service);
+}
+
 GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 {
 	if (!pluginState) return GAKU_E_INVALID_ARGUMENT;
@@ -4686,6 +4735,8 @@ GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 	g_audioPlugin.BindHost(&GakuMotion::host::api);
 	if (!InitializeMotion()) return GAKU_E_INTERNAL;
 	const auto clockStatus = PublishRecordingClock();
+	if (PublishStageMotionInput() != GAKU_OK)
+		MotionLogWarn("[GakuMotion] Stage actor and playback input unavailable");
 	const auto stageStatus = PublishCaptureStageState();
 	if (stageStatus != GAKU_OK)
 		MotionLogWarn("[GakuMotion] Capture stage state unavailable (%d)", stageStatus);
@@ -4758,11 +4809,7 @@ void MotionTick(void*, float)
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
         if (ProtectionOnUnityThread())
         {
-            const bool photographyLightingContext = g_activeSceneVerified &&
-                g_verifiedOwnerSceneName == "Photography" &&
-                g_sceneOwner.AllowedContext() == GakuMotion::injection::Context::Photography &&
-                (g_verifiedActiveSceneHandle == g_sceneOwner.sceneHandle ||
-                    SceneOwnerRuntime::cachedActiveScene.starts_with("env_3d_"));
+            const bool photographyLightingContext = IsStagePhotography();
             const int photographyScene = photographyLightingContext ? g_sceneOwner.sceneHandle : 0;
             if (photographyScene != core.photographyLightingScene)
             {
@@ -4777,7 +4824,7 @@ void MotionTick(void*, float)
                 core.actorLightingSampleActor = 0;
             }
             const bool externalStageAdmitted = photographyLightingContext && GakuMotion::externalStageEnabled.load() &&
-                !GakuMotion::visual_handoff::Requested();
+                !GakuMotion::visual_handoff::Requested() && !StageOwnsPhotographyBackground();
             const int nativeBackground = externalStageAdmitted &&
                 SceneOwnerRuntime::cachedActiveScene.starts_with("env_3d_") &&
                 g_verifiedActiveSceneHandle != g_sceneOwner.sceneHandle ? g_verifiedActiveSceneHandle : 0;
