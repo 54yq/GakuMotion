@@ -41,7 +41,7 @@ namespace FixedActorLighting
 	inline void *actorClass{}, *volumeClass{}, *profileClass{}, *colorClass{}, *anglesClass{}, *cameraDataClass{};
 	inline void* (*objectNew)(void*){};
 	inline const void *ctor{}, *alive{}, *destroy{}, *addComponent{}, *getComponent{}, *setLayer{},
-		*createProfile{}, *addParameter{}, *setProfile{}, *setGlobal{}, *getVolumeMask{};
+		*createProfile{}, *addParameter{}, *setProfile{}, *setGlobal{}, *getVolumeMask{}, *getCameraComponent{}, *getCameraTransform{};
 
 	inline bool Call(const void* method, void* object, void** args = nullptr, void** result = nullptr)
 	{
@@ -85,6 +85,10 @@ namespace FixedActorLighting
 		destroy = find(objectClass, "Destroy", true, {0x01}, {{0x12, objectClass}});
 		addComponent = find(StageLoader::goClass, "AddComponent", false, {0x12, StageLoader::componentClass}, {{0x12, typeClass}});
 		getComponent = find(StageLoader::goClass, "GetComponent", false, {0x12, StageLoader::componentClass}, {{0x12, typeClass}});
+		getCameraComponent = find(StageLoader::componentClass, "GetComponent", false,
+			{0x12, StageLoader::componentClass}, {{0x12, typeClass}});
+		getCameraTransform = find(StageLoader::componentClass, "get_transform", false,
+			{0x12, StageLoader::transformClass}, {});
 		setLayer = find(StageLoader::goClass, "set_layer", false, {0x01}, {{0x08}});
 		createProfile = find(scriptable, "CreateInstance", true, {0x12, scriptable}, {{0x12, typeClass}});
 		addParameter = find(profileClass, "Add", false, {0x12, core("VolumeComponent")}, {{0x12, typeClass}, {0x02}});
@@ -130,19 +134,43 @@ namespace FixedActorLighting
 		owner = 0; scene = 0; layer = -1; nextCameraCheck = {};
 		return true;
 	}
+	inline void* CameraVolumeData(void* camera, std::string_view& failure)
+	{
+		if (!camera || !CameraBridge::IsAlive(camera)) {
+			failure = "locate active camera";
+			return nullptr;
+		}
+		const auto type = il2cpp_class_get_type(cameraDataClass);
+		if (!type) {
+			failure = "resolve camera volume native type";
+			return nullptr;
+		}
+		// The type object is consumed immediately on Unity's thread, as in CameraFocusTrace.
+		void* managedType = il2cpp_type_get_object(type);
+		if (!managedType) {
+			failure = "resolve camera volume managed type";
+			return nullptr;
+		}
+		void* args[]{managedType};
+		if (auto* data = StageLoader::Invoke(getCameraComponent, camera, args)) return data;
+		void* go = StageLoader::Invoke(StageLoader::componentGo, camera);
+		if (!go) {
+			failure = "direct camera volume lookup failed and camera GameObject unavailable";
+			return nullptr;
+		}
+		void* data = StageLoader::Invoke(getComponent, go, args);
+		if (!data) failure = "find camera volume component on camera and GameObject";
+		return data;
+	}
 	inline int CameraLayer(void* camera, std::string_view* failure = nullptr)
 	{
 		const auto reject = [&](std::string_view reason) {
 			if (failure) *failure = reason;
 			return -1;
 		};
-		if (!camera || !CameraBridge::IsAlive(camera)) return reject("locate active camera");
-		void* go = StageLoader::Invoke(StageLoader::componentGo, camera);
-		Root type;
-		if (!go || !type.Keep(ManagedType(cameraDataClass))) return reject("resolve camera volume component type");
-		void* args[]{type.Get()};
-		void* data = StageLoader::Invoke(getComponent, go, args);
-		if (!data) return reject("find camera volume component");
+		std::string_view lookupFailure;
+		void* data = CameraVolumeData(camera, lookupFailure);
+		if (!data) return reject(lookupFailure);
 		void* boxed = StageLoader::Invoke(getVolumeMask, data);
 		const auto* mask = boxed ? static_cast<const uint32_t*>(g_safeBones.unbox(boxed)) : nullptr;
 		if (!mask) return reject("read camera volume mask");
@@ -214,19 +242,22 @@ namespace FixedActorLighting
 		const auto getActor = m.Find(stackClass, "GetComponent", false, {0x12, componentClass}, {{0x12, typeClass}});
 		const auto getTrigger = m.Find(cameraDataClass, "get_volumeTrigger", false, {0x12, transformClass}, {});
 		if (!instance || !create || !dispose || !update || !getActor || !getTrigger) return false;
-		Root camera, go, cameraType, data, trigger, manager, stack, actorType, actor;
-		if (!camera.Keep(sourceCamera ? sourceCamera : StageLoader::Invoke(StageLoader::cameraMain)) ||
-			!go.Keep(StageLoader::Invoke(StageLoader::componentGo, camera.Get())) ||
-			!cameraType.Keep(ManagedType(cameraDataClass))) return false;
-		void* cameraArgs[]{cameraType.Get()};
-		if (!data.Keep(StageLoader::Invoke(getComponent, go.Get(), cameraArgs))) return false;
+		Root data, trigger, manager, stack, actorType, actor;
+		void* camera = sourceCamera ? sourceCamera : StageLoader::Invoke(StageLoader::cameraMain);
+		std::string_view lookupFailure;
+		if (!data.Keep(CameraVolumeData(camera, lookupFailure))) return false;
 		void* boxed = StageLoader::Invoke(getVolumeMask, data.Get());
 		const auto* maskBits = boxed ? static_cast<const uint32_t*>(g_safeBones.unbox(boxed)) : nullptr;
 		if (!maskBits || !*maskBits) return false;
 		uint32_t mask = *maskBits;
 		void* customTrigger = nullptr;
-		if (!Call(getTrigger, data.Get(), nullptr, &customTrigger) ||
-			!trigger.Keep(customTrigger ? customTrigger : StageLoader::Invoke(StageLoader::goTransform, go.Get())) ||
+		if (!Call(getTrigger, data.Get(), nullptr, &customTrigger)) return false;
+		if (!customTrigger) customTrigger = StageLoader::Invoke(getCameraTransform, camera);
+		if (!customTrigger) {
+			void* go = StageLoader::Invoke(StageLoader::componentGo, camera);
+			if (go) customTrigger = StageLoader::Invoke(StageLoader::goTransform, go);
+		}
+		if (!trigger.Keep(customTrigger) ||
 			!manager.Keep(StageLoader::Invoke(instance)) || !actorType.Keep(ManagedType(actorClass))) return false;
 		// Use an independent stack in this tick and exclude only our owned Volume.
 		void* own = volumeObject.Get();
