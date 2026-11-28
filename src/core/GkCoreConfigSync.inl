@@ -7,10 +7,11 @@ namespace GakuMotion
 		guiBeforeQuartzExperiment.store(config.beforeQuartzExperiment);
 		if (config.cameraDeclared && (!cameraConfigApplied || !(config.camera == appliedCamera)))
 		{
-			camera.settings = config.camera;
-			appliedCamera = config.camera;
-			cameraConfigApplied = true;
-			camera.Publish();
+			if (ApplyCameraSettings(config.camera, false))
+			{
+				appliedCamera = config.camera;
+				cameraConfigApplied = true;
+			}
 		}
 		// ---- 1. 选曲（只在「文件里的值发生变化」时动作，避免快捷键切歌被旧值拉回） ----
 		if (!config.selectedMotion.empty() &&

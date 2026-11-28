@@ -123,7 +123,7 @@ namespace GakuMotion
 		if (lost)
 		{
 			++injectionSession;
-			camera.Release(false);
+			camera.ReleaseIfOwned();
 			player.AbandonScene();
 			currentActor = nullptr;
 			ResetSoleObservation();

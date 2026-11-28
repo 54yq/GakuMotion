@@ -180,6 +180,40 @@ static void TestAutoToolsAdapter()
 		const auto statusRes = reg.CallWithSizeRetry("motion.status");
 		Check(statusRes.BoolPath("ok", false) && statusRes.Find("actor") && statusRes.Find("clock"),
 		      "motion.status returns actor and clock fields");
+		const auto* unavailableOutput = statusRes.FindPath("camera.output");
+		Check(!statusRes.BoolPath("camera.available", true) && unavailableOutput && unavailableOutput->IsNull(),
+		      "motion.status reports camera unavailable with a null output until the bridge is ready");
+		static int cameraReads = 0;
+		cameraReads = 0;
+		core.camera.settings.enabled = false;
+		core.camera.captureRestorePending = true;
+		core.camera.fnGetCamera = [] { return reinterpret_cast<void*>(0x10); };
+		core.camera.fnGetTransform = [](void*) { return reinterpret_cast<void*>(0x20); };
+		core.camera.fnAlive = [](void* object) { return object != nullptr; };
+		core.camera.fnWrite = [](void*, void*, const GakuMotion::CameraFrame&) {};
+		core.camera.fnActorPose = [](void*, GakuMotion::Vector3&, GakuMotion::Quaternion&, GakuMotion::Vector3&) { return false; };
+		core.camera.fnRead = [](void*, void*, GakuMotion::CameraFrame& output)
+		{
+			++cameraReads;
+			output.position = {2, -4, 8};
+			output.fov = 36;
+			output.flags = 1u;
+			return true;
+		};
+		core.camera.Publish();
+		const auto gameCamera = reg.Call("motion.status");
+		const auto* position = gameCamera.FindPath("camera.output.position");
+		Check(gameCamera.BoolPath("camera.available", false) && !gameCamera.BoolPath("camera.enabled", true) &&
+		      !gameCamera.BoolPath("camera.owned", true) && gameCamera.BoolPath("camera.restorePending", false) &&
+		      position && position->IsArray() && position->Size() == 3 && position->arrayItems[1].AsFloat(0) == -4 &&
+		      gameCamera.FloatPath("camera.output.fov", 0) == 36 && gameCamera.BoolPath("camera.output.orthographic", false) &&
+		      cameraReads == 1, "motion.status reads native output in Game mode and reports pending restoration independently");
+		core.captureSuspended = true;
+		const auto protectedCamera = reg.Call("motion.status");
+		const auto* protectedOutput = protectedCamera.FindPath("camera.output");
+		Check(protectedCamera.BoolPath("protectedContext", false) && protectedOutput && protectedOutput->IsNull() && cameraReads == 1,
+		      "motion.status skips reading camera output in a protected context");
+		core.captureSuspended = false;
 		const auto listRes = reg.CallWithSizeRetry("motion.list");
 		Check(listRes.BoolPath("ok", false) && listRes.IntPath("motionCount", -1) == 0,
 		      "motion.list succeeds with empty library");

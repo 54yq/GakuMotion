@@ -311,6 +311,8 @@ namespace GakuMotion
 		bool (*fnAlive)(void*){nullptr};
 		bool (*fnRead)(void*, void*, CameraFrame&){nullptr};
 		void (*fnWrite)(void*, void*, const CameraFrame&){nullptr};
+		// Restore the Unity output without applying any new rig or focus overrides.
+		void (*fnRestore)(void*, void*, const CameraFrame&){nullptr};
 		bool (*fnActorPose)(void*, Vector3&, Quaternion&, Vector3&){nullptr};
 		// Read only on the Unity-thread tick; Hips already comes from fnActorPose.
 		bool (*fnFollowTarget)(void*, CameraFollowTarget, Vector3&){nullptr};
@@ -349,13 +351,15 @@ namespace GakuMotion
 		void Release(bool restore = true)
 		{
 			if (restore && captureCheckEnforced) { ReleaseForCapture(); return; }
-			// Destroyed cameras are never written during a scene transition.
-			if (owned && restore && fnAlive && fnAlive(camera) && fnAlive(transform) && fnWrite)
-				fnWrite(camera, transform, saved);
-			if (fnReleaseVcam) fnReleaseVcam(restore);
+			const bool wasOwned = owned;
 			owned = false;
+			const auto restoreOutput = fnRestore ? fnRestore : fnWrite;
+			// Destroyed cameras are never written during a scene transition.
+			if (wasOwned && restore && fnAlive && fnAlive(camera) && fnAlive(transform) && restoreOutput)
+				restoreOutput(camera, transform, saved);
+			if (fnReleaseVcam) fnReleaseVcam(restore);
 			ownedGroupMode_ = false;
-			captureRestorePending = false;
+			captureRestorePending = outputRestorePending_ = false;
 			camera = transform = actor = nullptr;
 			followCaptured = false;
 			followLocal_ = {};
@@ -364,18 +368,27 @@ namespace GakuMotion
 			Publish();
 		}
 
+		void ReleaseIfOwned()
+		{
+			// Idle ticks cannot reclaim a camera that has already been handed back.
+			if (owned) Release();
+		}
+
 		CaptureRestoreStatus ReleaseForCapture()
 		{
 			CaptureRestoreStatus result{owned || captureRestorePending, true};
+			outputRestorePending_ |= owned;
+			owned = false;
+			const auto restoreOutput = fnRestore ? fnRestore : fnWrite;
 			try
 			{
-				if (owned || captureRestorePending)
+				if (outputRestorePending_)
 				{
-					if (!fnAlive || !fnAlive(camera) || !fnAlive(transform) || !fnRead || !fnWrite)
+					if (!fnAlive || !camera || !transform || !fnRead || !restoreOutput)
 						result.confirmed = false;
-					else
+					else if (fnAlive(camera) && fnAlive(transform))
 					{
-						fnWrite(camera, transform, saved);
+						restoreOutput(camera, transform, saved);
 						CameraFrame after;
 						const auto closeValue = [](float a, float b) { return std::isfinite(a) && std::isfinite(b) && std::fabs(a-b) <= 1e-4f; };
 						const auto unit = [](const Quaternion& q) {
@@ -388,17 +401,21 @@ namespace GakuMotion
 							!unit(after.rotation) || !unit(saved.rotation) ||
 							std::fabs(Quaternion::Dot(after.rotation, saved.rotation)) < 1.0f-1e-4f) result.confirmed=false;
 					}
+					outputRestorePending_ = !result.confirmed;
 				}
+			}
+			catch (...) { result.confirmed = false; }
+			try
+			{
 				if (fnReleaseVcamForCapture)
 				{
 					const auto extra = fnReleaseVcamForCapture();
 					result.modified |= extra.modified;
 					result.confirmed &= extra.confirmed;
 				}
-				else if ((owned || captureRestorePending) && fnReleaseVcam) { fnReleaseVcam(true); result.confirmed = false; }
+				else if (result.modified && fnReleaseVcam) { fnReleaseVcam(true); result.confirmed = false; }
 			}
 			catch (...) { result.confirmed = false; }
-			owned = false;
 			ownedGroupMode_ = false;
 			captureRestorePending = !result.confirmed;
 			if (result.confirmed) camera = transform = actor = nullptr;
@@ -434,7 +451,7 @@ namespace GakuMotion
 		}
 		void InstallTrack(const std::string& directory, CameraTrack next)
 		{
-			if (loadedDirectory != directory) Release();
+			if (loadedDirectory != directory) ReleaseIfOwned();
 			loadedDirectory = directory;
 			trackDirty_ = false;
 			track = std::move(next);
@@ -444,7 +461,7 @@ namespace GakuMotion
 		void LoadTrack(const std::string& directory, const MotionClip& clip, bool forceReload = false)
 		{
 			if (loadedDirectory == directory && !trackDirty_ && !forceReload) return;
-			if (loadedDirectory != directory) Release();
+			if (loadedDirectory != directory) ReleaseIfOwned();
 			loadedDirectory = directory;
 			trackDirty_ = false;
 			track.frames.clear();
@@ -470,7 +487,7 @@ namespace GakuMotion
 		{
 			if (!targetActor)
 			{
-				Release();
+				ReleaseIfOwned();
 				return;
 			}
 			std::vector<void*> single{targetActor};
@@ -482,14 +499,14 @@ namespace GakuMotion
 		{
 			if (!active || !settings.enabled || !settings.IsValid() || targetActors.empty())
 			{
-				Release();
+				ReleaseIfOwned();
 				return;
 			}
 			if (!fnGetCamera || !fnGetTransform || !fnAlive || !fnRead || !fnWrite || !fnActorPose) return;
 			void* next = fnGetCamera();
 			if (!next || !fnAlive(next))
 			{
-				Release(false);
+				ReleaseIfOwned();
 				return;
 			}
 			std::vector<void*> aliveActors;
@@ -500,7 +517,7 @@ namespace GakuMotion
 			}
 			if (aliveActors.empty())
 			{
-				Release(false);
+				ReleaseIfOwned();
 				return;
 			}
 			const bool isGroupMode = aliveActors.size() > 1;
@@ -510,6 +527,7 @@ namespace GakuMotion
 			{
 				Release();
 			}
+			if (captureRestorePending) return;
 			Vector3 sumOrigin{}, sumHips{};
 			int validPoses = 0;
 			Vector3 firstOrigin{}, firstHips{};
@@ -534,7 +552,7 @@ namespace GakuMotion
 			}
 			if (validPoses == 0)
 			{
-				Release();
+				ReleaseIfOwned();
 				return;
 			}
 			const float invPoseCount = 1.0f / static_cast<float>(validPoses);
@@ -704,9 +722,10 @@ namespace GakuMotion
 		// Called at the render boundary after all actor/Cinemachine updates.
 		void BeforeRender(void* renderingCamera)
 		{
+			if (!settings.enabled) return;
 			if (owned && fnAlive && (!fnAlive(camera) || !fnAlive(transform) || (!ownedGroupMode_ && !fnAlive(actor))))
 			{
-				Release(false);
+				Release();
 				return;
 			}
 			if (owned && renderingCamera == camera && fnAlive && fnAlive(camera) && fnAlive(transform))
@@ -719,8 +738,8 @@ namespace GakuMotion
 			}
 		}
 
-		bool BlocksTransform(void* tr) const { return owned && tr == transform; }
-		bool BlocksCamera(void* c) const { return owned && c == camera; }
+		bool BlocksTransform(void* tr) const { return settings.enabled && owned && tr == transform; }
+		bool BlocksCamera(void* c) const { return settings.enabled && owned && c == camera; }
 
 	private:
 		Vector3 followLocal_{}; // filtered displacement in the captured camera basis
@@ -728,6 +747,7 @@ namespace GakuMotion
 		std::string followTargetError_;
 		bool trackDirty_{false};
 		bool ownedGroupMode_{false};
+		bool outputRestorePending_{false};
 		mutable std::mutex snapshotMutex_;
 		Snapshot snapshot_;
 	};

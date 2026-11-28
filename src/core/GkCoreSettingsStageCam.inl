@@ -123,8 +123,7 @@ namespace GakuMotion
 			cameraNotice = "镜头设置载入失败: " + savedConfig.lastError;
 			return false;
 		}
-		camera.settings = savedConfig.camera;
-		camera.Publish();
+		ApplyCameraSettings(savedConfig.camera, false);
 		cameraNotice = "已载入保存的镜头设置";
 		return true;
 	}

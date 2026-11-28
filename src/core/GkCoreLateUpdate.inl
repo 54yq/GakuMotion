@@ -117,7 +117,7 @@ namespace GakuMotion
 
 			if (player.state == PlaybackState::Stopped)
 			{
-				camera.Release();
+				camera.ReleaseIfOwned();
 			}
 			else
 			{
@@ -214,7 +214,7 @@ namespace GakuMotion
 			}
 		}
 		if (!cameraActor) cameraActor = actor;
-		if (player.state == PlaybackState::Stopped) camera.Release();
+		if (player.state == PlaybackState::Stopped) camera.ReleaseIfOwned();
 		else if (actor == cameraActor)
 		{
 			camera.LoadTrack(player.currentMotionDir, player.clip);

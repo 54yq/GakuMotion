@@ -158,7 +158,7 @@ namespace GakuMotion
 		// Actor replacement in the SAME scene must retain stage ownership.
 		// The stage manager restores/rescans independently before this call.
 		captureSuspended = false;
-		camera.Release(false);
+		camera.ReleaseIfOwned();
 		player.AbandonScene();
 		ResetSoleObservation();
 		sceneActors.clear();

@@ -11,22 +11,8 @@ namespace CameraBridge
 		{
 			if (t.vcamPtr == vcam) return;
 		}
-		TrackedVcam item;
-		item.vcamPtr = vcam;
-		if (vcamLensOffset >= 0)
-		{
-			float* pFov = reinterpret_cast<float*>(reinterpret_cast<char*>(vcam) + vcamLensOffset + unboxedLensFovOffset);
-			if (std::isfinite(*pFov) && *pFov > 1.0f && *pFov < 179.0f)
-			{
-				item.originalFov = *pFov;
-				item.originalFovSaved = true;
-			}
-		}
-		item.originalStateFovSaved = ReadNativeFov(vcam,
-			vcamStateOffset >= 0 ? vcamStateOffset + unboxedCameraStateLensOffset + unboxedLensFovOffset : -1,
-			item.originalStateFov);
-		trackedVcams.push_back(item);
-		GM_DEBUG("[GakuMotion][Cinemachine] Tracked virtual camera %p (saved FOV=%.2f)", vcam, item.originalFov);
+		trackedVcams.push_back({vcam});
+		GM_DEBUG("[GakuMotion][Cinemachine] Tracked virtual camera %p", vcam);
 	}
 
 	inline void ResolveAllVirtualCameras(void* camera)

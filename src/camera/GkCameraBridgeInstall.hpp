@@ -20,7 +20,6 @@ namespace CameraBridge
 		sharedWritesSubscribed = false;
 		sharedWrites = {};
 		for (auto& target : sharedWriteTargets) target = nullptr;
-		ReleaseVirtualCameras(OnUnityThread());
 		Controller().Release(OnUnityThread());
 		ready = false;
 		// Never disable/uninitialize another module's hooks.
@@ -336,6 +335,7 @@ namespace CameraBridge
 		{
 			modelSetFocalPointMethod = g_faceRuntime.findMethod(modelKlass, "SetFocalPoint", 1);
 		}
+		modelGetFocalPointMethod = ResolveFocalPointGetter();
 
 		if (g_hostContext.logInfo)
 		{
@@ -352,6 +352,7 @@ namespace CameraBridge
 		c.fnGetTransform = HelperGetComponentTransform;
 		c.fnAlive = IsAlive;
 		c.fnWrite = Write;
+		c.fnRestore = RestoreOutput;
 		c.fnRead = Read;
 		c.fnReleaseVcam = ReleaseVirtualCameras;
 		c.fnReleaseVcamForCapture = ReleaseVirtualCamerasForCapture;

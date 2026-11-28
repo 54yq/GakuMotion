@@ -18,29 +18,18 @@ namespace CameraBridge
 			void* v = item.vcamPtr;
 			if (!v || !IsAlive(v)) continue;
 
-			// Write m_Lens.FieldOfView
-			if (vcamLensOffset >= 0)
+			// Touch each lens only after capturing a restorable value. Inactive
+			// virtual cameras can have an uninitialized CameraState lens.
+			if (vcamLensOffset >= 0 && (item.lensModified || ReadNativeFov(v,
+				vcamLensOffset + unboxedLensFovOffset, item.originalFov)))
 			{
 				item.lensModified = true;
 				float* pFov = reinterpret_cast<float*>(reinterpret_cast<char*>(v) + vcamLensOffset + unboxedLensFovOffset);
-				if (!item.originalFovSaved && std::isfinite(*pFov) && *pFov > 1.0f && *pFov < 179.0f)
-				{
-					item.originalFov = *pFov;
-					item.originalFovSaved = true;
-				}
 				*pFov = fov;
-
-				if (vcamLensField && g_faceRuntime.readField && g_faceRuntime.writeField)
-				{
-					char lensBuffer[128]{};
-					g_faceRuntime.readField(v, vcamLensField, lensBuffer);
-					*reinterpret_cast<float*>(lensBuffer + unboxedLensFovOffset) = fov;
-					g_faceRuntime.writeField(v, vcamLensField, lensBuffer);
-				}
 			}
 
-			// Write m_State.Lens.FieldOfView
-			if (vcamStateOffset >= 0)
+			if (vcamStateOffset >= 0 && (item.stateModified || ReadNativeFov(v,
+				vcamStateOffset + unboxedCameraStateLensOffset + unboxedLensFovOffset, item.originalStateFov)))
 			{
 				item.stateModified = true;
 				float* pStateFov = reinterpret_cast<float*>(
@@ -55,34 +44,36 @@ namespace CameraBridge
 			void* brain = g_getComponentNative(camera, brainTypeObj);
 			if (brain && IsAlive(brain))
 			{
+				const int fovOffset = brainCurrentStateOffset + unboxedCameraStateLensOffset + unboxedLensFovOffset;
 				auto found = std::find_if(trackedBrains.begin(),trackedBrains.end(),[&](const TrackedBrain& item) { return item.object==brain; });
 				if (found==trackedBrains.end())
 				{
-					TrackedBrain item; item.object=brain;
-					item.saved=ReadNativeFov(brain,brainCurrentStateOffset + unboxedCameraStateLensOffset + unboxedLensFovOffset,item.fov);
-					trackedBrains.push_back(item); found=std::prev(trackedBrains.end());
+					TrackedBrain item{brain};
+					if (!ReadNativeFov(brain, fovOffset, item.fov)) return;
+					trackedBrains.push_back(item);
+					found = std::prev(trackedBrains.end());
 				}
-				found->modified=true;
-				float* pBrainFov = reinterpret_cast<float*>(
-					reinterpret_cast<char*>(brain) + brainCurrentStateOffset + unboxedCameraStateLensOffset + unboxedLensFovOffset);
-				*pBrainFov = fov;
+				found->modified = true;
+				*reinterpret_cast<float*>(static_cast<char*>(brain) + fovOffset) = fov;
 			}
 		}
 	}
 
+	inline const void* ResolveFocalPointGetter()
+	{
+		if (!modelKlass || !g_faceRuntime.findMethod || !g_faceRuntime.returnType || !g_faceRuntime.typeCode ||
+			!g_faceRuntime.methodFlags || !g_faceRuntime.invoke || !g_safeBones.unbox) return nullptr;
+		const void* getter = g_faceRuntime.findMethod(modelKlass, "get_FocalPoint", 0);
+		uint32_t implementation = 0;
+		void* returns = getter ? g_faceRuntime.returnType(getter) : nullptr;
+		if (!returns || (g_faceRuntime.methodFlags(getter, &implementation) & 0x10) ||
+			g_faceRuntime.typeCode(returns) != 0x0c) return nullptr;
+		return getter;
+	}
+
 	inline bool ReadFocalPoint(void* model, float& value)
 	{
-		if (!model || !modelKlass || !g_faceRuntime.findMethod || !g_faceRuntime.returnType ||
-			!g_faceRuntime.typeCode || !g_faceRuntime.methodFlags || !g_faceRuntime.invoke || !g_safeBones.unbox) return false;
-		if (!modelGetFocalPointMethod)
-		{
-			const void* getter=g_faceRuntime.findMethod(modelKlass,"get_FocalPoint",0);
-			uint32_t impl=0;
-			void* returns=getter ? g_faceRuntime.returnType(getter):nullptr;
-			if (!getter || !returns || (g_faceRuntime.methodFlags(getter,&impl)&0x10) ||
-				g_faceRuntime.typeCode(returns)!=0x0c) return false;
-			modelGetFocalPointMethod=getter;
-		}
+		if (!model || !modelGetFocalPointMethod) return false;
 		void* exception=nullptr;
 		void* boxed=g_faceRuntime.invoke(modelGetFocalPointMethod,model,nullptr,&exception);
 		void* raw=boxed && !exception ? g_safeBones.unbox(boxed):nullptr;
@@ -94,43 +85,50 @@ namespace CameraBridge
 	inline GakuMotion::CaptureRestoreStatus ReleaseVirtualCamerasForCapture()
 	{
 		GakuMotion::CaptureRestoreStatus result;
-		for (const auto& item:trackedVcams)
+		for (auto& item : trackedVcams)
 		{
 			if (!item.lensModified && !item.stateModified) continue;
 			result.modified=true;
-			if (!IsAlive(item.vcamPtr)) { result.confirmed=false; continue; }
-			if (item.lensModified && (!item.originalFovSaved || !RestoreNativeFov(item.vcamPtr,
-				vcamLensOffset + unboxedLensFovOffset,item.originalFov))) result.confirmed=false;
-			if (item.stateModified && (!item.originalStateFovSaved || !RestoreNativeFov(item.vcamPtr,
-				vcamStateOffset + unboxedCameraStateLensOffset + unboxedLensFovOffset,item.originalStateFov))) result.confirmed=false;
+			if (!IsAlive(item.vcamPtr)) { item.lensModified = item.stateModified = false; continue; }
+			if (item.lensModified) item.lensModified = !RestoreNativeFov(item.vcamPtr,
+				vcamLensOffset + unboxedLensFovOffset, item.originalFov);
+			if (item.stateModified) item.stateModified = !RestoreNativeFov(item.vcamPtr,
+				vcamStateOffset + unboxedCameraStateLensOffset + unboxedLensFovOffset, item.originalStateFov);
+			result.confirmed &= !item.lensModified && !item.stateModified;
 		}
-		for (const auto& item:trackedBrains)
+		for (auto& item : trackedBrains)
 		{
 			if (!item.modified) continue;
 			result.modified=true;
-			if (!item.saved || !IsAlive(item.object) || !RestoreNativeFov(item.object,
-				brainCurrentStateOffset + unboxedCameraStateLensOffset + unboxedLensFovOffset,item.fov)) result.confirmed=false;
+			item.modified = IsAlive(item.object) && !RestoreNativeFov(item.object,
+				brainCurrentStateOffset + unboxedCameraStateLensOffset + unboxedLensFovOffset, item.fov);
+			result.confirmed &= !item.modified;
 		}
 		if (focalPointModified)
 		{
 			result.modified=true;
-			void* currentModel=nullptr;
-			if (IsAlive(focalOwner) && actCtrlModelField && g_faceRuntime.readField)
-				g_faceRuntime.readField(focalOwner,actCtrlModelField,&currentModel);
-			if (!originalFocalPointSaved || currentModel!=focalModel || !modelSetFocalPointMethod || !g_faceRuntime.invoke)
-				result.confirmed=false;
-			else
+			if (!IsAlive(focalOwner)) focalPointModified = false;
+			else if (actCtrlModelField && g_faceRuntime.readField && modelSetFocalPointMethod && g_faceRuntime.invoke)
 			{
-				void* args[]{&originalFocalPoint}; void* exception=nullptr;
-				g_faceRuntime.invoke(modelSetFocalPointMethod,focalModel,args,&exception);
-				float actual=0;
-				if (exception || !ReadFocalPoint(focalModel,actual) || std::fabs(actual-originalFocalPoint)>1e-4f) result.confirmed=false;
+				void* currentModel = nullptr;
+				g_faceRuntime.readField(focalOwner, actCtrlModelField, &currentModel);
+				if (currentModel != focalModel) focalPointModified = false;
+				else
+				{
+					void* args[]{&originalFocalPoint};
+					void* exception = nullptr;
+					g_faceRuntime.invoke(modelSetFocalPointMethod, focalModel, args, &exception);
+					float actual = 0;
+					focalPointModified = exception || !ReadFocalPoint(focalModel, actual) ||
+						std::fabs(actual - originalFocalPoint) > 1e-4f;
+				}
 			}
+			result.confirmed &= !focalPointModified;
 		}
 		if (result.confirmed)
 		{
 			trackedVcams.clear(); trackedBrains.clear(); focalOwner=focalModel=nullptr;
-			originalFocalPointSaved=focalPointModified=false;
+			focalPointModified=false;
 			trackedActCtrl=nullptr; trackedModel=nullptr;
 		}
 		return result;
@@ -140,24 +138,25 @@ namespace CameraBridge
 	{
 		if (restore) { ReleaseVirtualCamerasForCapture(); return; }
 		trackedVcams.clear(); trackedBrains.clear(); focalOwner=focalModel=nullptr;
-		originalFocalPointSaved=focalPointModified=false;
+		focalPointModified=false;
 		trackedActCtrl=nullptr; trackedModel=nullptr;
 	}
 
 	inline void WritePhotographyDoFFocalPoint(float focalDistance)
 	{
-		if (!std::isfinite(focalDistance) || focalDistance <= 0.05f) return;
+		if (!modelGetFocalPointMethod || !modelSetFocalPointMethod || !std::isfinite(focalDistance) || focalDistance <= 0.05f)
+			return;
 		ResolvePhotographyFocusController();
 
-		if (trackedModel && modelSetFocalPointMethod && g_faceRuntime.invoke)
+		if (trackedModel)
 		{
 			// Do not extend ownership to a replacement model while the old focus
 			// mutation still needs restoration.
 			if (focalPointModified && trackedModel!=focalModel) return;
 			if (!focalPointModified)
 			{
+				if (!ReadFocalPoint(trackedModel, originalFocalPoint)) return;
 				focalOwner=trackedActCtrl; focalModel=trackedModel;
-				originalFocalPointSaved=ReadFocalPoint(focalModel,originalFocalPoint);
 			}
 			focalPointModified=true;
 			void* args[1] = { &focalDistance };
@@ -166,15 +165,18 @@ namespace CameraBridge
 		}
 	}
 
-	inline void Write(void* camera, void* transform, const GakuMotion::CameraFrame& frame)
+	inline void ApplyPhotographyFocus(const GakuMotion::CameraFrame& frame);
+
+	inline void WriteFrame(void* camera, void* transform, const GakuMotion::CameraFrame& frame, bool applyOverrides)
 	{
-		if (!OnUnityThread() || !ready || !IsAlive(camera) || !IsAlive(transform)) return;
+		if (!OnUnityThread() || !ready || writing || !IsAlive(camera) || !IsAlive(transform)) return;
 		void* cameraSelf = Self(camera);
 		void* transformSelf = Self(transform);
 		if (!cameraSelf || !transformSelf) return;
-		ownedNativeCamera = cameraSelf;
-		ownedNativeTransform = transformSelf;
+		ownedNativeCamera = applyOverrides ? cameraSelf : nullptr;
+		ownedNativeTransform = applyOverrides ? transformSelf : nullptr;
 		writing = true;
+		struct ResetWriting { ~ResetWriting() { writing = false; } } resetWriting;
 		UnityVector3 position{frame.position.x, frame.position.y, frame.position.z};
 		auto q = frame.rotation;
 		// The host already hooks world setters. Its free-camera detour can replace
@@ -184,11 +186,7 @@ namespace CameraBridge
 		{
 			UnityVector3 local{};
 			void* parentSelf = Self(parent);
-			if (!parentSelf)
-			{
-				writing = false;
-				return;
-			}
+			if (!parentSelf) return;
 			inversePoint(parentSelf, &position, &local);
 			position = local;
 			UnityQuaternion p = g_getWorldRotNative(parent);
@@ -196,9 +194,29 @@ namespace CameraBridge
 		}
 		UnityQuaternion rotation{q.x, q.y, q.z, q.w};
 		localPose(transformSelf, &position, &rotation);
-		// Drive active Cinemachine Virtual Camera Lens with VMD FOV
-		WriteVirtualCamerasFov(camera, frame.fov);
+		if (applyOverrides)
+		{
+			WriteVirtualCamerasFov(camera, frame.fov);
+			ApplyPhotographyFocus(frame);
+		}
+		// Use icalls rather than the host's managed FOV detour.
+		setOrthographic(cameraSelf, (frame.flags & 1u) != 0);
+		setSize(cameraSelf, frame.orthographicSize);
+		setFov(cameraSelf, frame.fov);
+	}
 
+	inline void Write(void* camera, void* transform, const GakuMotion::CameraFrame& frame)
+	{
+		WriteFrame(camera, transform, frame, true);
+	}
+
+	inline void RestoreOutput(void* camera, void* transform, const GakuMotion::CameraFrame& frame)
+	{
+		WriteFrame(camera, transform, frame, false);
+	}
+
+	inline void ApplyPhotographyFocus(const GakuMotion::CameraFrame& frame)
+	{
 		// Drive Photography DoF Focal Point from VMD camera distance
 		float focalDistance = 0.0f;
 		if ((frame.flags & 1u) == 0 && std::isfinite(frame.fov) && frame.fov > 1.0f && frame.fov < 179.0f)
@@ -231,12 +249,6 @@ namespace CameraBridge
 		{
 			WritePhotographyDoFFocalPoint(focalDistance);
 		}
-
-		// Use icalls rather than the host's managed FOV detour.
-		setOrthographic(cameraSelf, (frame.flags & 1u) != 0);
-		setSize(cameraSelf, frame.orthographicSize);
-		setFov(cameraSelf, frame.fov);
-		writing = false;
 	}
 
 	inline bool Read(void* camera, void* transform, GakuMotion::CameraFrame& frame)

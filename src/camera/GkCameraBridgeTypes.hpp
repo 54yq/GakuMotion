@@ -87,18 +87,17 @@ namespace CameraBridge
 	{
 		void* vcamPtr{nullptr};
 		float originalFov{0.0f};
-		bool originalFovSaved{false};
 		float originalStateFov{0.0f};
-		bool originalStateFovSaved{false}, lensModified{false}, stateModified{false};
+		bool lensModified{false}, stateModified{false};
 	};
 	inline std::vector<TrackedVcam> trackedVcams;
-	struct TrackedBrain { void* object{}; float fov{}; bool saved{}, modified{}; };
+	struct TrackedBrain { void* object{}; float fov{}; bool modified{}; };
 	inline std::vector<TrackedBrain> trackedBrains;
 	inline const void* modelGetFocalPointMethod = nullptr;
 	inline void* focalOwner = nullptr;
 	inline void* focalModel = nullptr;
 	inline float originalFocalPoint = 0.0f;
-	inline bool originalFocalPointSaved = false, focalPointModified = false;
+	inline bool focalPointModified = false;
 
 	inline bool ReadNativeFov(void* object, int offset, float& value)
 	{

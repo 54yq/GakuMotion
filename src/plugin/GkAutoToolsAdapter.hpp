@@ -404,7 +404,7 @@ namespace GakuMotion::autotools
 					sizeof(GakuAutoToolsToolDescV1),
 					kOwnerPluginId,
 					"motion.status",
-					"Read current GakuMotion playback, timeline, actor, formation, and clock status.",
+					"Read current GakuMotion playback, timeline, actor, formation, clock, and camera status.",
 					R"({"type":"object","properties":{}})",
 					GAKU_AUTOTOOLS_THREAD_MAIN,
 					0u,
@@ -562,6 +562,18 @@ namespace GakuMotion::autotools
 			clockSnap.abiVersion = GAKU_MOTION_CLOCK_VERSION;
 			clockSnap.structSize = sizeof(clockSnap);
 			const bool hasClock = core_.ReadClockSnapshot(&clockSnap) == GAKU_OK;
+			const auto& camera = core_.camera;
+			CameraFrame output;
+			bool hasOutput = false;
+			if (st.cameraAvailable && !st.protectedContext)
+			{
+				void* current = camera.fnGetCamera();
+				if (current && camera.fnAlive(current))
+				{
+					void* transform = camera.fnGetTransform(current);
+					hasOutput = transform && camera.fnRead(current, transform, output);
+				}
+			}
 
 			const bool ready = (stErr == control::v0::Error::Ok) && (st.available != 0);
 			return std::string("{\"ok\":true,\"available\":") + JBool(core_.initialized) +
@@ -575,6 +587,13 @@ namespace GakuMotion::autotools
 				",\"speed\":" + JNum(st.speed) +
 				",\"motionCount\":" + JUInt(st.motionCount) +
 				",\"loadedMotionKey\":" + JStr(st.loadedMotionKey) +
+				",\"camera\":{\"available\":" + JBool(st.cameraAvailable != 0) +
+				",\"enabled\":" + JBool(st.camera.enabled != 0) +
+				",\"owned\":" + JBool(st.cameraOwned != 0) +
+				",\"restorePending\":" + JBool(st.cameraRestorePending != 0) +
+				",\"output\":" + (hasOutput ? std::string("{\"position\":[") +
+					JNum(output.position.x) + "," + JNum(output.position.y) + "," + JNum(output.position.z) +
+					"],\"fov\":" + JNum(output.fov) + ",\"orthographic\":" + JBool((output.flags & 1u) != 0) + "}" : "null") + "}" +
 				",\"actor\":{\"available\":" + JBool(hasActor) +
 				",\"actorToken\":" + JUInt(actorSnap.actorToken) +
 				",\"character\":" + JStr(actorSnap.character) +
