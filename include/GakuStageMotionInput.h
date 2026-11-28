@@ -31,3 +31,19 @@ struct GakuStageSceneOwnershipV1 {
     uint32_t structSize;
     bool (*ownsPhotographyBackground)();
 };
+
+inline constexpr char kGakuStageMotionRigService[] = "gakumotion.stage-rig/v1";
+
+struct GakuStageRigPose {
+    float position[3];
+    float rotation[4];
+};
+
+// Motion owns the animation data and actor handles. The caller owns all
+// placement and effects. These calls are available only on the Unity thread.
+struct GakuStageMotionRigV1 {
+    uint32_t abiVersion;
+    uint32_t structSize;
+    bool (*readBoneWorldPose)(void* actor, int32_t bone, GakuStageRigPose* output);
+    bool (*readSourceHandAttachment)(void* actor, bool left, float seconds, GakuStageRigPose* output);
+};

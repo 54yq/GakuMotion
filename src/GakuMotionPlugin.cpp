@@ -1095,7 +1095,7 @@ namespace
 	std::string g_importPendingLine;
 	uint64_t g_fileDialogTicket{0};
 
-	constexpr char kPluginVersion[] = "0.2.2+fork.4.6.12-web";
+	constexpr char kPluginVersion[] = "0.2.2+fork.4.6.13-web";
 	GakuMotion::webpanel::Bridge* g_webPanelBridge = nullptr;
 	void ReleasePendingFileDialog()
 	{
@@ -4692,12 +4692,57 @@ static bool StageOwnsPhotographyBackground()
         service.ownsPhotographyBackground();
 }
 
+static const GakuMotion::MotionPlayer* FindStageActorPlayer(GakuMotion::Core& core, void* actor)
+{
+    if (core.player.controller.targetActor == actor) return &core.player;
+    for (const auto& follower : core.ensemble.Followers())
+        if (follower.active && follower.player && follower.player->controller.targetActor == actor)
+            return follower.player.get();
+    return nullptr;
+}
+
+static bool ReadStageBoneWorldPose(void* actor, int32_t bone, GakuStageRigPose* output)
+{
+    if (!output || !actor || bone < 0 || bone > 54 || !ProtectionOnUnityThread() ||
+        !g_getWorldPosNative || !g_getWorldRotNative) return false;
+    auto& core = GakuMotion::Core::Instance();
+    std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
+    const auto* player = FindStageActorPlayer(core, actor);
+    if (!player) return false;
+    const auto getBone = player->controller.fnGetBoneTransform;
+    void* transform = getBone ? getBone(actor, bone) : nullptr;
+    if (!transform) return false;
+    const auto p = g_getWorldPosNative(transform);
+    const auto q = g_getWorldRotNative(transform);
+    *output = {{p.x, p.y, p.z}, {q.x, q.y, q.z, q.w}};
+    return true;
+}
+
+static bool ReadStageSourceHandAttachment(void* actor, bool left, float seconds, GakuStageRigPose* output)
+{
+    if (!output || !actor || !std::isfinite(seconds) || seconds < 0.0f || !ProtectionOnUnityThread()) return false;
+    auto& core = GakuMotion::Core::Instance();
+    std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
+    const auto* player = FindStageActorPlayer(core, actor);
+    if (!player) return false;
+    const auto& track = player->sourceHandAttachments[left ? 0 : 1];
+    if (track.empty()) return false;
+    const auto key = GakuMotion::source_vmd::Sample(track, seconds * 30.0f);
+    *output = {{key.position.x, key.position.y, key.position.z},
+               {key.rotation.x, key.rotation.y, key.rotation.z, key.rotation.w}};
+    return true;
+}
+
 static GakuStatus PublishStageMotionInput()
 {
     const auto& host = GakuMotion::host::api;
     const GakuStageMotionInputV1 service{
         kGakuStageMotionInputVersion, sizeof(GakuStageMotionInputV1), ReadStageMotionInput};
-    return host.registerService(host.hostContext, kGakuStageMotionInputService, sizeof(service), &service);
+    const auto status = host.registerService(host.hostContext, kGakuStageMotionInputService, sizeof(service), &service);
+    if (status != GAKU_OK) return status;
+    const GakuStageMotionRigV1 rig{1, sizeof(GakuStageMotionRigV1),
+        ReadStageBoneWorldPose, ReadStageSourceHandAttachment};
+    return host.registerService(host.hostContext, kGakuStageMotionRigService, sizeof(rig), &rig);
 }
 
 GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
