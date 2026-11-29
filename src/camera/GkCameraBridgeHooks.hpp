@@ -171,7 +171,7 @@ namespace CameraBridge
 	inline void SharedCameraBegin(void*, void* camera)
 	{
 		if (sharedBeginEnabled.load(std::memory_order_acquire) && OnUnityThread())
-			Controller().BeforeRender(camera);
+			ApplyBeforeCameraRender(camera);
 	}
 	// selected=false keeps independent leases. A present but invalid provider
 	// fails visibly rather than requesting the same exclusive leases.
@@ -231,13 +231,13 @@ namespace CameraBridge
 	{
 		if (render) render(context, camera, method);
 		// Event handlers and the host run first, then the MMD pose wins at render.
-		if (OnUnityThread()) Controller().BeforeRender(camera);
+		if (OnUnityThread()) ApplyBeforeCameraRender(camera);
 	}
 
 	inline void BeforeCameraRenderingManager(void* context, void* camera, void* method)
 	{
 		if (managerRender) managerRender(context, camera, method);
-		if (OnUnityThread()) Controller().BeforeRender(camera);
+		if (OnUnityThread()) ApplyBeforeCameraRender(camera);
 	}
 
 	using AddRenderPassesFn = void (*)(void*, void*, void*, void*);

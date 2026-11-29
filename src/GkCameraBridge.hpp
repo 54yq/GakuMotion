@@ -9,6 +9,8 @@
 // No game ABI offsets are used. All methods/icalls are resolved on Unity's thread.
 #include "camera/GkCameraBridgeTypes.hpp"
 #include "camera/GkCameraBridgeFinder.hpp"
+#include "camera/GkCameraBridgeProjection.hpp"
+#include "camera/GkCameraBridgeStudioFocus.hpp"
 #include "camera/GkCameraBridgeApply.hpp"
 #include "camera/GkCameraBridgeHooks.hpp"
 #include "camera/GkCameraBridgeInstall.hpp"

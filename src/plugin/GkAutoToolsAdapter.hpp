@@ -565,6 +565,10 @@ namespace GakuMotion::autotools
 			const auto& camera = core_.camera;
 			CameraFrame output;
 			bool hasOutput = false;
+			CameraProjectionSample projection;
+			bool hasProjection = false;
+			CameraFocusSample focus;
+			bool hasFocus = false;
 			if (st.cameraAvailable && !st.protectedContext)
 			{
 				void* current = camera.fnGetCamera();
@@ -572,6 +576,8 @@ namespace GakuMotion::autotools
 				{
 					void* transform = camera.fnGetTransform(current);
 					hasOutput = transform && camera.fnRead(current, transform, output);
+					hasProjection = hasOutput && camera.fnReadProjection && camera.fnReadProjection(current, projection);
+					hasFocus = hasOutput && camera.fnReadFocus && camera.fnReadFocus(current, focus);
 				}
 			}
 
@@ -593,7 +599,16 @@ namespace GakuMotion::autotools
 				",\"restorePending\":" + JBool(st.cameraRestorePending != 0) +
 				",\"output\":" + (hasOutput ? std::string("{\"position\":[") +
 					JNum(output.position.x) + "," + JNum(output.position.y) + "," + JNum(output.position.z) +
-					"],\"fov\":" + JNum(output.fov) + ",\"orthographic\":" + JBool((output.flags & 1u) != 0) + "}" : "null") + "}" +
+					"],\"fov\":" + JNum(output.fov) + ",\"orthographic\":" + JBool((output.flags & 1u) != 0) + "}" : "null") +
+				",\"projection\":" + (hasProjection ? std::string("{\"physical\":") + JBool(projection.physical) +
+					",\"focalLengthMm\":" + JNum(projection.focalLengthMm) + ",\"sensorSizeMm\":[" +
+					JNum(projection.sensorWidthMm) + "," + JNum(projection.sensorHeightMm) +
+					"],\"gateFittedFov\":" + JNum(projection.gateFittedFov) + ",\"matrixFov\":" +
+					(projection.projectionFov > 0 ? JNum(projection.projectionFov) : "null") + "}" : "null") +
+				",\"focus\":" + (hasFocus ? std::string("{\"locked\":") + JBool(focus.locked) +
+					",\"overrideState\":" + JBool(focus.overrideState) + ",\"targetDepth\":" +
+					(focus.targetDepth > 0 ? JNum(focus.targetDepth) : "null") + ",\"profileDepth\":" + JNum(focus.profileDepth) +
+					",\"aperture\":" + (focus.aperture > 0 ? JNum(focus.aperture) : "null") + "}" : "null") + "}" +
 				",\"actor\":{\"available\":" + JBool(hasActor) +
 				",\"actorToken\":" + JUInt(actorSnap.actorToken) +
 				",\"character\":" + JStr(actorSnap.character) +

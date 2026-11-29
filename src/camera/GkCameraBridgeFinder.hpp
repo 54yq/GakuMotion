@@ -65,30 +65,6 @@ namespace CameraBridge
 		}
 	}
 
-	inline void ResolvePhotographyFocusController()
-	{
-		if (!OnUnityThread()) return;
-		if (trackedActCtrl && IsAlive(trackedActCtrl) && trackedModel) return;
-		trackedActCtrl = nullptr;
-		trackedModel = nullptr;
-
-		if (findObjectOfTypeMethod && actCtrlTypeObj && g_faceRuntime.invoke)
-		{
-			void* args[1] = { actCtrlTypeObj };
-			void* ex = nullptr;
-			void* ctrl = g_faceRuntime.invoke(findObjectOfTypeMethod, nullptr, args, &ex);
-			if (!ex && ctrl && IsAlive(ctrl))
-			{
-				trackedActCtrl = ctrl;
-				if (actCtrlModelOffset >= 0)
-				{
-					trackedModel = *reinterpret_cast<void**>(reinterpret_cast<char*>(ctrl) + actCtrlModelOffset);
-				}
-				GM_DEBUG("[GakuMotion][DoF] Tracked PhotographyActivityController %p, Model %p", trackedActCtrl, trackedModel);
-			}
-		}
-	}
-
 	inline void* ResolveCameraIcall(ResolveIcall resolver, const char* signature)
 	{
 		if (!resolver || !signature) return nullptr;

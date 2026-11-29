@@ -72,11 +72,7 @@ namespace CameraBridge
 	inline void* actCtrlKlass = nullptr;
 	inline void* actCtrlTypeObj = nullptr;
 	inline void* actCtrlModelField = nullptr;
-	inline int actCtrlModelOffset = -1;
 	inline void* modelKlass = nullptr;
-	inline const void* modelSetFocalPointMethod = nullptr;
-	inline void* trackedActCtrl = nullptr;
-	inline void* trackedModel = nullptr;
 
 	inline void* findObjectOfTypeMethod = nullptr;
 	inline void* findObjectsOfTypeMethod = nullptr;
@@ -93,11 +89,6 @@ namespace CameraBridge
 	inline std::vector<TrackedVcam> trackedVcams;
 	struct TrackedBrain { void* object{}; float fov{}; bool modified{}; };
 	inline std::vector<TrackedBrain> trackedBrains;
-	inline const void* modelGetFocalPointMethod = nullptr;
-	inline void* focalOwner = nullptr;
-	inline void* focalModel = nullptr;
-	inline float originalFocalPoint = 0.0f;
-	inline bool focalPointModified = false;
 
 	inline bool ReadNativeFov(void* object, int offset, float& value)
 	{

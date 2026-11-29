@@ -78,6 +78,49 @@ namespace GakuMotion
 
 	static_assert(sizeof(CameraFrame) == 40);
 
+	struct CameraProjectionSample
+	{
+		bool physical{false};
+		float focalLengthMm{0}, sensorWidthMm{0}, sensorHeightMm{0};
+		float gateFittedFov{0}, projectionFov{0};
+	};
+
+	struct CameraFocusSample
+	{
+		float targetDepth{0}, profileDepth{0}, aperture{0};
+		bool locked{false}, overrideState{false};
+	};
+
+	inline float CameraSubjectDepth(const CameraFrame& frame, Vector3 subject)
+	{
+		if (!CameraFinite(frame.position) || !CameraFinite(subject)) return 0;
+		const float norm = Quaternion::Dot(frame.rotation, frame.rotation);
+		if (!std::isfinite(norm) || norm < 1e-8f) return 0;
+		const Vector3 forward = frame.rotation.Normalized().Rotate({0, 0, 1});
+		const Vector3 delta = subject - frame.position;
+		const float depth = delta.x * forward.x + delta.y * forward.y + delta.z * forward.z;
+		return std::isfinite(depth) && depth > 0.05f ? depth : 0;
+	}
+
+	inline constexpr float kCameraDegreesPerRadian = 57.29577951308232f;
+
+	inline float CameraFocalLengthMm(float verticalFov, float gateHeightMm)
+	{
+		if (!(verticalFov > 0 && verticalFov < 180 && std::isfinite(gateHeightMm) && gateHeightMm > 0)) return 0;
+		return gateHeightMm / (2 * std::tan(verticalFov / (2 * kCameraDegreesPerRadian)));
+	}
+
+	inline float CameraGateHeightMm(float verticalFov, float focalLengthMm)
+	{
+		if (!(verticalFov > 0 && verticalFov < 180 && std::isfinite(focalLengthMm) && focalLengthMm > 0)) return 0;
+		return focalLengthMm * (2 * std::tan(verticalFov / (2 * kCameraDegreesPerRadian)));
+	}
+
+	inline float CameraVerticalFovFromScale(float m11)
+	{
+		return std::isfinite(m11) && m11 > 0 ? 2 * std::atan(1 / m11) * kCameraDegreesPerRadian : 0;
+	}
+
 	class CameraTrack
 	{
 	public:
@@ -310,6 +353,8 @@ namespace GakuMotion
 		void* (*fnGetTransform)(void*){nullptr};
 		bool (*fnAlive)(void*){nullptr};
 		bool (*fnRead)(void*, void*, CameraFrame&){nullptr};
+		bool (*fnReadProjection)(void*, CameraProjectionSample&){nullptr};
+		bool (*fnReadFocus)(void*, CameraFocusSample&){nullptr};
 		void (*fnWrite)(void*, void*, const CameraFrame&){nullptr};
 		// Restore the Unity output without applying any new rig or focus overrides.
 		void (*fnRestore)(void*, void*, const CameraFrame&){nullptr};

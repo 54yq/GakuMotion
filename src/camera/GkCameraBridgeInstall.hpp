@@ -327,22 +327,15 @@ namespace CameraBridge
 				actCtrlTypeObj = il2cpp_type_get_object(il2cpp_class_get_type(actCtrlKlass));
 			if (g_faceRuntime.findField)
 				actCtrlModelField = g_faceRuntime.findField(actCtrlKlass, "_model");
-			if (actCtrlModelField && il2cpp_field_get_offset)
-				actCtrlModelOffset = il2cpp_field_get_offset(actCtrlModelField);
 		}
 		modelKlass = FindPhotographyClass("PhotographyActivityControllerModel");
-		if (modelKlass && g_faceRuntime.findMethod)
-		{
-			modelSetFocalPointMethod = g_faceRuntime.findMethod(modelKlass, "SetFocalPoint", 1);
-		}
-		modelGetFocalPointMethod = ResolveFocalPointGetter();
+		ResolveStudioFocusAccess();
+		ResolveProjectionAccess(klass, resolve);
 
 		if (g_hostContext.logInfo)
 		{
 			g_hostContext.logInfo("[GakuMotion][Cinemachine] vcamKlass=%p lensOffset=%d unboxedFovOffset=%d brain=%p activeMethod=%p",
 			                      vcamKlass, vcamLensOffset, unboxedLensFovOffset, brainKlass, brainGetActiveVcamMethod);
-			g_hostContext.logInfo("[GakuMotion][DoF] actCtrlKlass=%p modelField=%p modelOffset=%d modelKlass=%p setFocalPoint=%p",
-			                      actCtrlKlass, actCtrlModelField, actCtrlModelOffset, modelKlass, modelSetFocalPointMethod);
 		}
 
 		ready = true;
@@ -354,6 +347,8 @@ namespace CameraBridge
 		c.fnWrite = Write;
 		c.fnRestore = RestoreOutput;
 		c.fnRead = Read;
+		c.fnReadProjection = ReadProjection;
+		c.fnReadFocus = ReadStudioFocus;
 		c.fnReleaseVcam = ReleaseVirtualCameras;
 		c.fnReleaseVcamForCapture = ReleaseVirtualCamerasForCapture;
 		c.fnWriteFovFallback = [](void* camera, float fov)
@@ -361,7 +356,11 @@ namespace CameraBridge
 			if (setFov && camera)
 			{
 				void* cameraSelf = Self(camera);
-				if (cameraSelf) setFov(cameraSelf, fov);
+				if (!cameraSelf) return;
+				if (!getOrthographic(cameraSelf) && OwnsSoloPhotographyCamera(camera))
+					WriteStudioProjection(camera, cameraSelf, fov);
+				else
+					setFov(cameraSelf, fov);
 			}
 		};
 		c.fnActorPose = [](void* actor, GakuMotion::Vector3& origin, GakuMotion::Quaternion& rotation,

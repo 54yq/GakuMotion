@@ -59,32 +59,12 @@ namespace CameraBridge
 		}
 	}
 
-	inline const void* ResolveFocalPointGetter()
-	{
-		if (!modelKlass || !g_faceRuntime.findMethod || !g_faceRuntime.returnType || !g_faceRuntime.typeCode ||
-			!g_faceRuntime.methodFlags || !g_faceRuntime.invoke || !g_safeBones.unbox) return nullptr;
-		const void* getter = g_faceRuntime.findMethod(modelKlass, "get_FocalPoint", 0);
-		uint32_t implementation = 0;
-		void* returns = getter ? g_faceRuntime.returnType(getter) : nullptr;
-		if (!returns || (g_faceRuntime.methodFlags(getter, &implementation) & 0x10) ||
-			g_faceRuntime.typeCode(returns) != 0x0c) return nullptr;
-		return getter;
-	}
-
-	inline bool ReadFocalPoint(void* model, float& value)
-	{
-		if (!model || !modelGetFocalPointMethod) return false;
-		void* exception=nullptr;
-		void* boxed=g_faceRuntime.invoke(modelGetFocalPointMethod,model,nullptr,&exception);
-		void* raw=boxed && !exception ? g_safeBones.unbox(boxed):nullptr;
-		if (!raw) return false;
-		value=*static_cast<float*>(raw);
-		return std::isfinite(value);
-	}
-
 	inline GakuMotion::CaptureRestoreStatus ReleaseVirtualCamerasForCapture()
 	{
-		GakuMotion::CaptureRestoreStatus result;
+		auto result = ReleaseStudioProjectionForCapture();
+		const auto focus = ReleaseStudioFocusForCapture();
+		result.modified |= focus.modified;
+		result.confirmed &= focus.confirmed;
 		for (auto& item : trackedVcams)
 		{
 			if (!item.lensModified && !item.stateModified) continue;
@@ -104,32 +84,10 @@ namespace CameraBridge
 				brainCurrentStateOffset + unboxedCameraStateLensOffset + unboxedLensFovOffset, item.fov);
 			result.confirmed &= !item.modified;
 		}
-		if (focalPointModified)
-		{
-			result.modified=true;
-			if (!IsAlive(focalOwner)) focalPointModified = false;
-			else if (actCtrlModelField && g_faceRuntime.readField && modelSetFocalPointMethod && g_faceRuntime.invoke)
-			{
-				void* currentModel = nullptr;
-				g_faceRuntime.readField(focalOwner, actCtrlModelField, &currentModel);
-				if (currentModel != focalModel) focalPointModified = false;
-				else
-				{
-					void* args[]{&originalFocalPoint};
-					void* exception = nullptr;
-					g_faceRuntime.invoke(modelSetFocalPointMethod, focalModel, args, &exception);
-					float actual = 0;
-					focalPointModified = exception || !ReadFocalPoint(focalModel, actual) ||
-						std::fabs(actual - originalFocalPoint) > 1e-4f;
-				}
-			}
-			result.confirmed &= !focalPointModified;
-		}
 		if (result.confirmed)
 		{
-			trackedVcams.clear(); trackedBrains.clear(); focalOwner=focalModel=nullptr;
-			focalPointModified=false;
-			trackedActCtrl=nullptr; trackedModel=nullptr;
+			trackedVcams.clear();
+			trackedBrains.clear();
 		}
 		return result;
 	}
@@ -137,35 +95,30 @@ namespace CameraBridge
 	inline void ReleaseVirtualCameras(bool restore)
 	{
 		if (restore) { ReleaseVirtualCamerasForCapture(); return; }
-		trackedVcams.clear(); trackedBrains.clear(); focalOwner=focalModel=nullptr;
-		focalPointModified=false;
-		trackedActCtrl=nullptr; trackedModel=nullptr;
+		studioProjection = {};
+		ClearStudioFocus();
+		trackedVcams.clear();
+		trackedBrains.clear();
 	}
 
-	inline void WritePhotographyDoFFocalPoint(float focalDistance)
+	inline float PhotographySubjectDepth(const GakuMotion::CameraFrame& frame)
 	{
-		if (!modelGetFocalPointMethod || !modelSetFocalPointMethod || !std::isfinite(focalDistance) || focalDistance <= 0.05f)
-			return;
-		ResolvePhotographyFocusController();
-
-		if (trackedModel)
+		void* actor = Controller().actor;
+		if (!IsAlive(actor)) return 0;
+		auto readBone = [actor](int id, GakuMotion::Vector3& position)
 		{
-			// Do not extend ownership to a replacement model while the old focus
-			// mutation still needs restoration.
-			if (focalPointModified && trackedModel!=focalModel) return;
-			if (!focalPointModified)
-			{
-				if (!ReadFocalPoint(trackedModel, originalFocalPoint)) return;
-				focalOwner=trackedActCtrl; focalModel=trackedModel;
-			}
-			focalPointModified=true;
-			void* args[1] = { &focalDistance };
-			void* ex = nullptr;
-			g_faceRuntime.invoke(modelSetFocalPointMethod, trackedModel, args, &ex);
-		}
+			void* bone = HelperGetBoneTransform(actor, id);
+			if (!IsAlive(bone)) return false;
+			const auto p = g_getWorldPosNative(bone);
+			position = {p.x, p.y, p.z};
+			return GakuMotion::CameraFinite(position);
+		};
+		GakuMotion::Vector3 left, right, head;
+		if (readBone(21, left) && readBone(22, right))
+			return GakuMotion::CameraSubjectDepth(frame, GakuMotion::Vector3::Lerp(left, right, 0.5f));
+		return readBone(GakuMotion::CameraFollowTargetBoneId(GakuMotion::CameraFollowTarget::Head), head) ?
+			GakuMotion::CameraSubjectDepth(frame, head) : 0;
 	}
-
-	inline void ApplyPhotographyFocus(const GakuMotion::CameraFrame& frame);
 
 	inline void WriteFrame(void* camera, void* transform, const GakuMotion::CameraFrame& frame, bool applyOverrides)
 	{
@@ -194,15 +147,27 @@ namespace CameraBridge
 		}
 		UnityQuaternion rotation{q.x, q.y, q.z, q.w};
 		localPose(transformSelf, &position, &rotation);
-		if (applyOverrides)
-		{
-			WriteVirtualCamerasFov(camera, frame.fov);
-			ApplyPhotographyFocus(frame);
-		}
+		if (applyOverrides) WriteVirtualCamerasFov(camera, frame.fov);
 		// Use icalls rather than the host's managed FOV detour.
 		setOrthographic(cameraSelf, (frame.flags & 1u) != 0);
 		setSize(cameraSelf, frame.orthographicSize);
-		setFov(cameraSelf, frame.fov);
+		const bool soloPerspective = applyOverrides && (frame.flags & 1u) == 0 && OwnsSoloPhotographyCamera(camera);
+		if (soloPerspective)
+			WriteStudioProjection(camera, cameraSelf, frame.fov);
+		else
+			setFov(cameraSelf, frame.fov);
+	}
+
+	inline void ApplyBeforeCameraRender(void* camera)
+	{
+		auto& ctrl = Controller();
+		ctrl.BeforeRender(camera);
+		if (!ctrl.settings.enabled || !ctrl.owned || ctrl.camera != camera) return;
+		if (OwnsSoloPhotographyCamera(camera) && (ctrl.desired.flags & 1u) == 0 &&
+			ctrl.settings.mode == GakuMotion::CameraMode::Track && !ctrl.track.frames.empty())
+			ApplyStudioFocus(PhotographySubjectDepth(ctrl.desired));
+		else
+			ReleaseStudioFocusForCapture();
 	}
 
 	inline void Write(void* camera, void* transform, const GakuMotion::CameraFrame& frame)
@@ -213,42 +178,6 @@ namespace CameraBridge
 	inline void RestoreOutput(void* camera, void* transform, const GakuMotion::CameraFrame& frame)
 	{
 		WriteFrame(camera, transform, frame, false);
-	}
-
-	inline void ApplyPhotographyFocus(const GakuMotion::CameraFrame& frame)
-	{
-		// Drive Photography DoF Focal Point from VMD camera distance
-		float focalDistance = 0.0f;
-		if ((frame.flags & 1u) == 0 && std::isfinite(frame.fov) && frame.fov > 1.0f && frame.fov < 179.0f)
-		{
-			constexpr float kPi = 3.14159265358979323846f;
-			float tanHalfFov = std::tan(frame.fov * (kPi / 360.0f));
-			if (tanHalfFov > 1e-4f && frame.orthographicSize > 0.0015f)
-			{
-				focalDistance = frame.orthographicSize / tanHalfFov;
-			}
-		}
-
-		// Fallback to Euclidean distance to actor if distance is ~0.0 or unavailable (e.g. SOS camera)
-		if (focalDistance < 0.2f)
-		{
-			auto& ctrl = Controller();
-			if (ctrl.actor && ctrl.fnActorPose)
-			{
-				GakuMotion::Vector3 actorPos, hips;
-				GakuMotion::Quaternion actorRot;
-				if (ctrl.fnActorPose(ctrl.actor, actorPos, actorRot, hips))
-				{
-					GakuMotion::Vector3 delta = frame.position - actorPos;
-					focalDistance = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
-				}
-			}
-		}
-
-		if (focalDistance >= 0.2f && focalDistance <= 50.0f)
-		{
-			WritePhotographyDoFFocalPoint(focalDistance);
-		}
 	}
 
 	inline bool Read(void* camera, void* transform, GakuMotion::CameraFrame& frame)

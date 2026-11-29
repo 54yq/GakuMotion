@@ -3,6 +3,44 @@
 
 static void TestCameraController(const std::string& repoRoot)
 {
+	BeginTest("physical camera focal length and effective gate projection");
+	{
+		const float narrowLens = CameraFocalLengthMm(25.0f, 24.0f);
+		const float wideLens = CameraFocalLengthMm(55.0f, 24.0f);
+		Check(std::fabs(narrowLens - 54.1285f) < 0.001f && std::fabs(wideLens - 23.0518f) < 0.001f,
+		      "narrowing the vertical field of view increases the lens focal length at a fixed gate height");
+		const float fittedGateHeight = CameraGateHeightMm(90.0f, 18.0f);
+		Check(std::fabs(fittedGateHeight - 36.0f) < 0.001f &&
+		      std::fabs(CameraFocalLengthMm(60.0f, fittedGateHeight) - 31.1769f) < 0.001f,
+		      "an observed gate-fit angle recovers the effective height independently of sensor height");
+		Check(std::fabs(CameraVerticalFovFromScale(4.51071f) - 25.0f) < 0.001f &&
+		      std::fabs(CameraVerticalFovFromScale(1.92098f) - 55.0f) < 0.001f,
+		      "vertical projection scale recovers each fixed-pose optical zoom sample");
+		const float nan = std::numeric_limits<float>::quiet_NaN();
+		const float inf = std::numeric_limits<float>::infinity();
+		Check(CameraFocalLengthMm(0, 24) == 0 && CameraFocalLengthMm(180, 24) == 0 &&
+		      CameraFocalLengthMm(nan, 24) == 0 && CameraFocalLengthMm(25, -24) == 0 && CameraFocalLengthMm(25, inf) == 0,
+		      "invalid angles and gate heights cannot provide focal length");
+		Check(CameraGateHeightMm(-1, 18) == 0 && CameraGateHeightMm(180, 18) == 0 &&
+		      CameraGateHeightMm(90, 0) == 0 && CameraGateHeightMm(90, inf) == 0,
+		      "invalid fitted angles and focal lengths cannot provide gate height");
+		Check(CameraVerticalFovFromScale(0) == 0 && CameraVerticalFovFromScale(-1) == 0 &&
+		      CameraVerticalFovFromScale(nan) == 0 && CameraVerticalFovFromScale(inf) == 0,
+		      "an invalid projection scale has no readable vertical field of view");
+	}
+	BeginTest("subject focus depth along the optical axis");
+	{
+		CameraFrame camera;
+		camera.position = {3, 1, -7};
+		camera.rotation = Quaternion::Identity();
+		Check(std::fabs(CameraSubjectDepth(camera, {7, 6, -2}) - 5.0f) < 1e-5f,
+		      "an off-axis subject uses camera-space depth instead of Euclidean distance");
+		camera.rotation = Quaternion::FromEulerDegreesXYZ(0, 90, 0);
+		Check(std::fabs(CameraSubjectDepth(camera, {6, 4, -17}) - 3.0f) < 1e-5f &&
+		      CameraSubjectDepth(camera, {2, 4, -17}) == 0,
+		      "subject depth follows the camera rotation and excludes targets behind the lens");
+	}
+
 	BeginTest("camera ownership / follow / bounds / restore");
 	static CameraFrame actual;
 	static Vector3 hips;

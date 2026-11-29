@@ -181,10 +181,14 @@ static void TestAutoToolsAdapter()
 		Check(statusRes.BoolPath("ok", false) && statusRes.Find("actor") && statusRes.Find("clock"),
 		      "motion.status returns actor and clock fields");
 		const auto* unavailableOutput = statusRes.FindPath("camera.output");
-		Check(!statusRes.BoolPath("camera.available", true) && unavailableOutput && unavailableOutput->IsNull(),
-		      "motion.status reports camera unavailable with a null output until the bridge is ready");
+		const auto* unavailableProjection = statusRes.FindPath("camera.projection");
+		Check(!statusRes.BoolPath("camera.available", true) && unavailableOutput && unavailableOutput->IsNull() &&
+		      unavailableProjection && unavailableProjection->IsNull(),
+		      "motion.status reports null output and projection until the camera bridge is ready");
 		static int cameraReads = 0;
+		static bool orthographic = true;
 		cameraReads = 0;
+		orthographic = true;
 		core.camera.settings.enabled = false;
 		core.camera.captureRestorePending = true;
 		core.camera.fnGetCamera = [] { return reinterpret_cast<void*>(0x10); };
@@ -197,7 +201,7 @@ static void TestAutoToolsAdapter()
 			++cameraReads;
 			output.position = {2, -4, 8};
 			output.fov = 36;
-			output.flags = 1u;
+			output.flags = orthographic ? 1u : 0u;
 			return true;
 		};
 		core.camera.Publish();
@@ -208,11 +212,69 @@ static void TestAutoToolsAdapter()
 		      position && position->IsArray() && position->Size() == 3 && position->arrayItems[1].AsFloat(0) == -4 &&
 		      gameCamera.FloatPath("camera.output.fov", 0) == 36 && gameCamera.BoolPath("camera.output.orthographic", false) &&
 		      cameraReads == 1, "motion.status reads native output in Game mode and reports pending restoration independently");
+		const auto* missingProjectionReader = gameCamera.FindPath("camera.projection");
+		const auto* missingFocusReader = gameCamera.FindPath("camera.focus");
+		Check(missingProjectionReader && missingProjectionReader->IsNull() && missingFocusReader && missingFocusReader->IsNull(),
+		      "motion.status supports a ready camera with unavailable projection and focus access");
+		static GakuMotion::CameraProjectionSample projectionSample;
+		static bool projectionReadable = true;
+		static int projectionReads = 0;
+		orthographic = false;
+		projectionReadable = true;
+		projectionReads = 0;
+		projectionSample = {true, 48.5f, 36.0f, 24.0f, 25.0f, 24.75f};
+		core.camera.fnReadProjection = [](void* target, GakuMotion::CameraProjectionSample& sample)
+		{
+			++projectionReads;
+			sample = projectionSample;
+			return target == reinterpret_cast<void*>(0x10) && projectionReadable;
+		};
+		static int focusReads = 0;
+		focusReads = 0;
+		core.camera.fnReadFocus = [](void* target, GakuMotion::CameraFocusSample& sample)
+		{
+			++focusReads;
+			sample = {4.25f, 4.25f, 1.2f, true, true};
+			return target == reinterpret_cast<void*>(0x10);
+		};
+		const auto physicalCamera = reg.Call("motion.status");
+		const auto* sensor = physicalCamera.FindPath("camera.projection.sensorSizeMm");
+		Check(physicalCamera.BoolPath("camera.projection.physical", false) &&
+		      physicalCamera.FloatPath("camera.projection.focalLengthMm", 0) == 48.5f &&
+		      sensor && sensor->IsArray() && sensor->Size() == 2 &&
+		      sensor->arrayItems[0].AsFloat(0) == 36.0f && sensor->arrayItems[1].AsFloat(0) == 24.0f &&
+		      physicalCamera.FloatPath("camera.projection.gateFittedFov", 0) == 25.0f &&
+		      physicalCamera.FloatPath("camera.projection.matrixFov", 0) == 24.75f && projectionReads == 1,
+		      "motion.status reports focal length, sensor size, fitted FOV, and matrix FOV for the output camera");
+		Check(physicalCamera.BoolPath("camera.focus.locked", false) && physicalCamera.BoolPath("camera.focus.overrideState", false) &&
+		      physicalCamera.FloatPath("camera.focus.targetDepth", 0) == 4.25f &&
+		      physicalCamera.FloatPath("camera.focus.profileDepth", 0) == 4.25f &&
+		      std::fabs(physicalCamera.FloatPath("camera.focus.aperture", 0) - 1.2f) < 1e-5f &&
+		      focusReads == 1, "motion.status reports the native aperture and focus profile");
+		projectionSample.projectionFov = 0;
+		const auto noMatrix = reg.Call("motion.status");
+		const auto* matrixFov = noMatrix.FindPath("camera.projection.matrixFov");
+		Check(matrixFov && matrixFov->IsNull() && noMatrix.FloatPath("camera.projection.gateFittedFov", 0) == 25.0f,
+		      "motion.status preserves optical data when matrix FOV is unavailable");
+		projectionReadable = false;
+		const auto noProjection = reg.Call("motion.status");
+		const auto* failedProjection = noProjection.FindPath("camera.projection");
+		Check(failedProjection && failedProjection->IsNull() && noProjection.FloatPath("camera.output.fov", 0) == 36.0f,
+		      "motion.status preserves output when the projection sample could not be read");
+		projectionReadable = true;
+		const int outputReadsBeforeProtection = cameraReads;
+		const int projectionReadsBeforeProtection = projectionReads;
+		const int focusReadsBeforeProtection = focusReads;
 		core.captureSuspended = true;
 		const auto protectedCamera = reg.Call("motion.status");
 		const auto* protectedOutput = protectedCamera.FindPath("camera.output");
-		Check(protectedCamera.BoolPath("protectedContext", false) && protectedOutput && protectedOutput->IsNull() && cameraReads == 1,
-		      "motion.status skips reading camera output in a protected context");
+		const auto* protectedProjection = protectedCamera.FindPath("camera.projection");
+		const auto* protectedFocus = protectedCamera.FindPath("camera.focus");
+		Check(protectedCamera.BoolPath("protectedContext", false) && protectedOutput && protectedOutput->IsNull() &&
+		      protectedProjection && protectedProjection->IsNull() && protectedFocus && protectedFocus->IsNull() &&
+		      cameraReads == outputReadsBeforeProtection && projectionReads == projectionReadsBeforeProtection &&
+		      focusReads == focusReadsBeforeProtection,
+		      "motion.status skips reading camera output, projection, and focus in a protected context");
 		core.captureSuspended = false;
 		const auto listRes = reg.CallWithSizeRetry("motion.list");
 		Check(listRes.BoolPath("ok", false) && listRes.IntPath("motionCount", -1) == 0,
