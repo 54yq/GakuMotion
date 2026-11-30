@@ -67,7 +67,16 @@ internal static partial class ImportPipeline
         IReadOnlyList<EditTreeEntry> original)
     {
         EnsureEditUnchanged(target, original);
-        Directory.Move(target, backup);
+        try
+        {
+            Directory.Move(target, backup);
+        }
+        catch (IOException ex)
+        {
+            throw new InvalidDataException(
+                "无法替换曲目目录，可能正在播放该曲目或目录内文件被其他程序占用。请停止播放或解除占用后重试；原曲目文件未受影响。",
+                ex);
+        }
         try
         {
             // Check the moved original again before publishing, so changes

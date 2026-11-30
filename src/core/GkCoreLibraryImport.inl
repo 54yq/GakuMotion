@@ -123,6 +123,23 @@ namespace GakuMotion
 				return;
 			}
 			request.editDir = motions[idx].dir;
+			const bool editingActiveTrack =
+				(loadedMotionKey == request.editKey ||
+				 (!player.currentMotionDir.empty() && DataLayout::SamePath(player.currentMotionDir, request.editDir))) &&
+				(player.state == PlaybackState::Playing || player.state == PlaybackState::Paused);
+			if (editingActiveTrack)
+			{
+				importProgress.active = false;
+				importProgress.finished = true;
+				importProgress.succeeded = false;
+				importProgress.statusText = "当前曲目正在播放";
+				importProgress.errorDetail = "当前曲目正在播放，无法替换其资源文件。请停止播放后重试。你的修改尚未丢失。";
+				playlistNotice = importProgress.errorDetail;
+				pendingImportEditKey.clear();
+				pendingImportExistingKeys.clear();
+				pendingImportCover = {};
+				return;
+			}
 			activeImportEditDir = request.editDir;
 		}
 		else

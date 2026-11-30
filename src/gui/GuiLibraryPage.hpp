@@ -342,9 +342,8 @@ namespace GakuMotion
 		ReceiveLibraryDrop(overlay, ctx, dropMinimum, dropMaximum);
 		DrawLibraryDropVisual(tableMinimum, tableMaximum, dropVisual);
 
-		// 模态弹窗与导入动画渲染
+		// 模态弹窗渲染（导入进度/错误弹窗已提升至 GuiOverlayShell 顶层绘制）
 		DrawAddEditModal(overlay, ctx);
-		DrawImportProgressModal(overlay, ctx);
 	}
 } // namespace GakuMotion
 #endif

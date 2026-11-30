@@ -247,7 +247,12 @@ internal static unsafe class Program
                 string track = Track();
                 var before = Snapshot(track);
                 using (var held = new FileStream(Path.Combine(track, "motion.gkclip"), FileMode.Open, FileAccess.Read, FileShare.Read))
-                    Require(!Edit(track, ("title", "Must not commit")).Ok, "locked track unexpectedly committed");
+                {
+                    Result result = Edit(track, ("title", "Must not commit"));
+                    Require(!result.Ok, "locked track unexpectedly committed");
+                    Require(!result.Error.StartsWith("IOException:", StringComparison.Ordinal) && result.Error.Contains("停止播放"),
+                        "locked track should return friendly error instead of raw IOException: " + result.Error);
+                }
                 Same(before, Snapshot(track));
             });
             Case("add rejects existing normalized names before parsing and preserves track", () =>

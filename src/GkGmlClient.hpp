@@ -7,6 +7,7 @@
 #include "GakuMotionServices.h"
 #include "GkRinhaFacialFit.hpp"
 #include <cstdarg>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <atomic>
@@ -118,6 +119,16 @@ inline GakuUiTheme GetCurrentTheme() {
         }
     }
     return GAKU_UI_THEME_DARK;
+}
+inline float GetCurrentUiScale() {
+    if (appearance.getAppearance) {
+        GakuUiAppearanceV1 data{};
+        if (appearance.getAppearance(sizeof(data), &data) == GAKU_OK &&
+            std::isfinite(data.uiScale) && data.uiScale > 0.0f) {
+            return data.uiScale;
+        }
+    }
+    return 1.0f;
 }
 inline void Write(GakuLogLevel level, const char* format, va_list args) {
     if (!log.write) return;

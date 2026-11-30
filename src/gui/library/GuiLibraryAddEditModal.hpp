@@ -291,8 +291,36 @@ namespace GakuMotion
 				}
 			}
 
+			const bool isEditingActiveTrack = g_libraryModal.isEditMode &&
+				!g_libraryModal.editTargetKey.empty() &&
+				ctx.loadedMotionKey == g_libraryModal.editTargetKey &&
+				ctx.player != nullptr &&
+				(ctx.player->state == PlaybackState::Playing || ctx.player->state == PlaybackState::Paused);
+			if (!isEditingActiveTrack && !g_libraryModal.activeTrackWarning.empty() && !g_libraryModal.pendingStopAndSave)
+				g_libraryModal.activeTrackWarning.clear();
+
 			ImGui::Spacing();
-			if (!validationError.empty())
+			if (!g_libraryModal.activeTrackWarning.empty())
+			{
+				ImGui::PushStyleColor(ImGuiCol_Text, GuiTheme::WarningColor());
+				ImGui::TextWrapped("%s", g_libraryModal.activeTrackWarning.c_str());
+				ImGui::PopStyleColor();
+				if (isEditingActiveTrack && ctx.fnStop)
+				{
+					ImGui::Spacing();
+					const char* stopBtnLabel = g_libraryModal.pendingStopAndSave
+						? "正在停止播放..." : "停止播放并保存";
+					const float stopBtnW = (std::max)(130.0f, ImGui::CalcTextSize(stopBtnLabel).x + 2.0f * style.FramePadding.x);
+					ImGui::BeginDisabled(g_libraryModal.pendingStopAndSave);
+					if (ImGui::Button(stopBtnLabel, ImVec2(stopBtnW, buttonHeight)))
+					{
+						ctx.fnStop(ctx.self);
+						g_libraryModal.pendingStopAndSave = true;
+					}
+					ImGui::EndDisabled();
+				}
+			}
+			else if (!validationError.empty())
 			{
 				ImGui::PushStyleColor(ImGuiCol_Text, GuiTheme::WarningColor());
 				ImGui::TextWrapped("%s", validationError.c_str());
@@ -309,20 +337,7 @@ namespace GakuMotion
 			ImGui::EndChild();
 			ImGui::Separator();
 
-			// 底部按钮 [取消] [添加 / 保存修改]
-			const float actionWidth = (std::max)(90.0f, ImGui::CalcTextSize("保存修改").x + 2.0f * style.FramePadding.x);
-			if (ImGui::Button("取消", ImVec2(actionWidth, buttonHeight)))
-			{
-				g_libraryModal.isOpen = false;
-				ImGui::CloseCurrentPopup();
-			}
-
-			ImGui::SameLine((std::max)(actionWidth + style.ItemSpacing.x,
-				ImGui::GetWindowWidth() - style.WindowPadding.x - actionWidth));
-
-			const char* confirmBtnText = g_libraryModal.isEditMode ? "保存修改" : "添加";
-			ImGui::BeginDisabled(!canConfirm);
-			if (ImGui::Button(confirmBtnText, ImVec2(actionWidth, buttonHeight)))
+			auto submitModalImport = [&]()
 			{
 				MotionImportRequest req{};
 				req.title = g_libraryModal.titleInput[0] ? g_libraryModal.titleInput : "未命名演出";
@@ -381,12 +396,51 @@ namespace GakuMotion
 				}
 
 				overlay.isImporting = true;
+				overlay.awaitingImportStart = true;
 				overlay.importProgress = 0.0f;
 				overlay.importStartTime = ImGui::GetTime();
+				overlay.importMinDisplayUntil = overlay.importStartTime + 0.55;
 				overlay.importStatusText = "正在启动导入流程...";
+				overlay.importErrorModalOpen = false;
+				overlay.importErrorDetail.clear();
 
+				g_libraryModal.activeTrackWarning.clear();
+				g_libraryModal.pendingStopAndSave = false;
 				g_libraryModal.isOpen = false;
 				ImGui::CloseCurrentPopup();
+			};
+
+			if (g_libraryModal.pendingStopAndSave && !isEditingActiveTrack && canConfirm)
+			{
+				submitModalImport();
+			}
+
+			// 底部按钮 [取消] [添加 / 保存修改]
+			const float actionWidth = (std::max)(90.0f, ImGui::CalcTextSize("保存修改").x + 2.0f * style.FramePadding.x);
+			if (ImGui::Button("取消", ImVec2(actionWidth, buttonHeight)))
+			{
+				g_libraryModal.activeTrackWarning.clear();
+				g_libraryModal.pendingStopAndSave = false;
+				g_libraryModal.isOpen = false;
+				ImGui::CloseCurrentPopup();
+			}
+
+			ImGui::SameLine((std::max)(actionWidth + style.ItemSpacing.x,
+				ImGui::GetWindowWidth() - style.WindowPadding.x - actionWidth));
+
+			const char* confirmBtnText = g_libraryModal.isEditMode ? "保存修改" : "添加";
+			ImGui::BeginDisabled(!canConfirm);
+			if (ImGui::Button(confirmBtnText, ImVec2(actionWidth, buttonHeight)))
+			{
+				if (isEditingActiveTrack)
+				{
+					g_libraryModal.activeTrackWarning =
+						"当前曲目正在播放，无法替换其资源文件。请停止播放后重试。你的修改尚未丢失。";
+				}
+				else
+				{
+					submitModalImport();
+				}
 			}
 			ImGui::EndDisabled();
 

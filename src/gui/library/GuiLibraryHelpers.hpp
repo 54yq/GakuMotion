@@ -157,6 +157,8 @@ namespace GakuMotion
 		int audioSelection{0};
 		// 本次挑文件中被忽略的非 WAV 音频数量（导入链只接受 PCM WAV）。
 		int unsupportedAudio{0};
+		std::string activeTrackWarning;
+		bool pendingStopAndSave{false};
 
 		std::unordered_map<std::string, VmdProbeInfo> probeCache;
 
@@ -192,6 +194,8 @@ namespace GakuMotion
 			cameraSelection = 0;
 			audioSelection = 0;
 			unsupportedAudio = 0;
+			activeTrackWarning.clear();
+			pendingStopAndSave = false;
 			probeCache.clear();
 		}
 

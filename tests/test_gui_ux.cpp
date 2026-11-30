@@ -1215,6 +1215,73 @@ int main(int argc, char** argv)
         context.fnPlaylistAction(context.self, static_cast<int>(GuiPlaylistAction::DeleteFiles), secondKey.c_str(), 1);
         Check(preview.motions.size() == 2, "standalone mock deletes after import is no longer busy");
     }
+
+    // Issue #5: 播放中编辑曲目拦截、草稿保留、停止播放并保存、顶层进度/独立错误弹窗与缩放
+    {
+        Harness app(root);
+        app.core.player.state = PlaybackState::Playing;
+        app.contextPatch = [&](GuiContext& context)
+        {
+            context.fnImportMotion = [](void* self, const MotionImportRequest& req)
+            {
+                (void)self;
+                (void)req;
+            };
+        };
+        app.Settle();
+        app.Click("管理选中");
+        app.Settle();
+        std::snprintf(g_libraryModal.titleInput, sizeof(g_libraryModal.titleInput), "%s", "Edited While Playing");
+        app.Settle();
+        app.Click("保存修改");
+        app.Settle();
+        Check(g_libraryModal.isOpen && std::string(g_libraryModal.titleInput) == "Edited While Playing" &&
+            g_libraryModal.activeTrackWarning.find("尚未丢失") != std::string::npos,
+            "saving an actively playing track keeps manage modal open and preserves unsaved edits");
+
+        ImRect stopSaveBtn;
+        Check(app.Find("停止播放并保存", stopSaveBtn),
+            "manage modal exposes one-click stop-and-save action when blocked by active playback");
+        app.contextPatch = [&](GuiContext& context)
+        {
+            context.fnImportMotion = CaptureTimingGuiImport;
+        };
+        timingGuiSubmitCount = 0;
+        app.Click("停止播放并保存");
+        app.Settle();
+        app.Settle();
+        Check(timingGuiSubmitCount == 1 && timingGuiSubmittedRequest.editKey == "A" &&
+            timingGuiSubmittedRequest.title == "Edited While Playing" && !g_libraryModal.isOpen,
+            "stop-and-save stops playback and submits preserved edits");
+
+        // 即使前一次 importProgress 残留 finished=true & succeeded=true，新提交也应在最短展示窗口内保持可见
+        app.core.importProgress = {};
+        app.core.importProgress.finished = true;
+        app.core.importProgress.succeeded = true;
+        app.core.gui.isImporting = true;
+        app.core.gui.awaitingImportStart = true;
+        app.core.gui.importStartTime = ImGui::GetTime();
+        app.core.gui.importMinDisplayUntil = app.core.gui.importStartTime + 0.55;
+        app.core.gui.activePage = GuiPage::Settings; // 切离曲库页也应可见并置顶
+        app.Settle();
+        const auto* progressWin = ImGui::FindWindowByName("导入曲目中##import_progress_modal");
+        Check(progressWin && progressWin->Active && app.core.gui.isImporting,
+            "import progress modal renders top-level across tabs and stays visible during short import window");
+
+        // 导入失败应切换到独立更大的错误弹窗
+        app.core.importProgress.finished = true;
+        app.core.importProgress.succeeded = false;
+        app.core.importProgress.errorDetail = "测试错误信息：资源替换失败，请停止播放后重试。";
+        app.core.gui.awaitingImportStart = false;
+        app.Settle();
+        const auto* errorWin = ImGui::FindWindowByName("导入失败##import_error_modal");
+        Check(!app.core.gui.isImporting && app.core.gui.importErrorModalOpen &&
+            errorWin && errorWin->Active && errorWin->Size.x >= 500.0f && errorWin->Size.y >= 280.0f,
+            "import failure opens independent larger error modal");
+        app.Click("关闭");
+        app.Settle();
+        Check(!app.core.gui.importErrorModalOpen, "closing error modal clears error modal state");
+    }
 	ImGui::DestroyContext();
 	std::printf("GUI UX interaction checks: %d passed, %d failed\n", passed, failed);
 	return failed ? EXIT_FAILURE : EXIT_SUCCESS;

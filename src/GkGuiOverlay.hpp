@@ -193,6 +193,7 @@ namespace GakuMotion
 	class GuiOverlay;
 	void DrawShell(GuiOverlay& overlay, const GuiContext& ctx);
 	void DrawLibraryPage(GuiOverlay& overlay, const GuiContext& ctx);
+	void DrawImportProgressModal(GuiOverlay& overlay, const GuiContext& ctx);
 	void DrawStagePage(GuiOverlay& overlay, const GuiContext& ctx);
 	void DrawStageLoadReplacementControl(const GuiContext& ctx);
 	void DrawStageStudio(GuiOverlay& overlay, const GuiContext& ctx);
@@ -219,9 +220,13 @@ namespace GakuMotion
 		bool environmentShadowEnabled{true};
 		bool customNodeControl{false};
 		bool isImporting{false};
+		bool awaitingImportStart{false};
 		float importProgress{0.0f};
 		double importStartTime{0.0};
+		double importMinDisplayUntil{0.0};
 		std::string importStatusText;
+		bool importErrorModalOpen{false};
+		std::string importErrorDetail;
 		LibraryEntry pendingImportEntry;
 		int selectedActorChoice{0};
 #ifdef GKMOTION_GUI_ACTIVE
