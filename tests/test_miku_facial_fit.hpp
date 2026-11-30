@@ -1,8 +1,24 @@
 #pragma once
+#include "GkFaceIdentity.hpp"
 
 static void TestMikuMouthFit()
 {
     g_current = "Miku raw-source character mouth fit";
+    Check(face_identity::FacePrefab("mdl_chr_krnh-base-0000_face (Clone)") == "mdl_chr_krnh-base-0000_face" &&
+          face_identity::FacePrefab("prefix_mdl_chr_krnh-base-0000_face").empty() &&
+          face_identity::FacePrefab("Root_Face").empty(),
+          "only the authored prefab or its Unity clone establishes face identity");
+    const auto rinhaFace = face_identity::FaceColorTexture("t_chr_krnh-base-0000_fce_col");
+    const auto temariFace = face_identity::FaceColorTexture("t_chr_ttmr-base-0000_fce_col");
+    Check(rinhaFace == "mdl_chr_krnh-base-0000_face" && temariFace == "mdl_chr_ttmr-base-0000_face" &&
+          face_identity::FaceColorTexture("t_chr_krnh-base-0001_fce_col") == "mdl_chr_krnh-base-0001_face" &&
+          face_identity::FaceColorTexture("t_chr_krnh-base-0000_fce_col_override").empty() &&
+          face_identity::FaceColorTexture("t_chr_krnh-base-0000_eye_col_alp").empty(),
+          "a live face color texture identifies only its exact authored face");
+    std::string materialFace;
+    Check(face_identity::Merge(materialFace, {}) && face_identity::Merge(materialFace, rinhaFace) &&
+          face_identity::Merge(materialFace, rinhaFace) && !face_identity::Merge(materialFace, temariFace),
+          "unrelated or duplicate materials preserve evidence while conflicting face colors are refused");
     Check(kMikuMouthFits.size() == 4, "four independent fitted profiles are generated");
     if (kMikuMouthFits.empty()) return;
     for (const auto& profile : kMikuMouthFits)
