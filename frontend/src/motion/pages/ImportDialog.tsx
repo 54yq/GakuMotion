@@ -1,18 +1,6 @@
 import * as React from 'react'
-import {
-  RiAlertFill,
-  RiCameraFill,
-  RiDeleteBinLine,
-  RiEmotionHappyFill,
-  RiFolderAddFill,
-  RiImageEditFill,
-  RiInformationFill,
-  RiMusic2Fill,
-  RiSparkling2Fill,
-  type RemixiconComponentType,
-} from '@remixicon/react'
+import { RiAddFill, RiAlertFill, RiFolderAddFill, RiInformationFill } from '@remixicon/react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -25,32 +13,12 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { cn } from '@/lib/utils'
-import { IMPORT_SLOT, isSlotPlaceholder, vmdBadgeText } from '../protocol'
-import { motionStore, useMotionStore, type ImportSlotKey } from '../store'
-import { isSupportedImageExtension } from '../validation'
-import { AlbumCover } from '../components/AlbumCover'
+import { motionStore, useMotionStore } from '../store'
 import { CoverEditorModal } from '../components/CoverEditorModal'
-import { DragFloat } from '../components/DragFloat'
 import { PendingBadge } from '../components/Unsupported'
-
-const SLOT_ORDER: ImportSlotKey[] = ['motion', 'facial', 'camera', 'audio']
-const SLOT_META: Record<ImportSlotKey, { label: string; hint: string; icon: RemixiconComponentType }> = {
-  motion: { label: '动作', hint: '身体骨骼动作 (.vmd)', icon: RiSparkling2Fill },
-  facial: { label: '表情', hint: '口型与眼眉表情 (.vmd)', icon: RiEmotionHappyFill },
-  camera: { label: '镜头', hint: 'VMD 镜头或烘焙 .gkcamera', icon: RiCameraFill },
-  audio: { label: '音频', hint: '本地音频 (.mp3 / .flac / .wav / .ogg / .m4a / .aac / .opus)', icon: RiMusic2Fill },
-}
-
-function CandidateBadge({ path }: { path: string }) {
-  const probe = useMotionStore((state) => (isSlotPlaceholder(path) ? null : state.importForm.probes[path] ?? null))
-  if (!probe) return null
-  return (
-    <Badge variant="outline" className="rounded-[4px] border-border bg-muted/60 px-1.5 py-0 text-micro font-medium text-muted-foreground">
-      {vmdBadgeText(probe)}
-    </Badge>
-  )
-}
+import { ImportCoverSlot } from './import/ImportCoverSlot'
+import { ImportPlacementModal, ImportPositionCards, type PlacementDraft } from './import/ImportPositionCards'
+import { ImportTrackRow } from './import/ImportTrackRow'
 
 export function ImportDialog() {
   const open = useMotionStore((state) => state.importForm.open)
@@ -61,39 +29,55 @@ export function ImportDialog() {
   const supports = (method: string) => capabilities.includes(method)
   const importSupported = supports('library.import')
   const dialogSupported = supports('dialog.pickFile')
-  const picks = motionStore.importFormPicks()
   const formError = motionStore.importFormError()
   const editing = form.mode === 'edit'
-  const [coverDragOver, setCoverDragOver] = React.useState(false)
 
-  const resolvedCoverPreview =
-    form.coverMode === 'clear'
-      ? ''
-      : form.coverMode === 'custom'
-        ? form.coverDataUri
-        : form.audioProbe?.hasCover && form.audioProbe.coverDataUri
-          ? form.audioProbe.coverDataUri
-          : form.coverDataUri
+  const [placementModalIndex, setPlacementModalIndex] = React.useState<number | null>(null)
+  const [placementDraft, setPlacementDraft] = React.useState<PlacementDraft>({ x: '0', y: '0', z: '0', yawDegrees: '0' })
 
-  const handleCoverDrop = (event: React.DragEvent<HTMLDivElement>) => {
-    event.preventDefault()
-    setCoverDragOver(false)
-    const file = event.dataTransfer.files?.[0]
-    if (!file) return
-    if (!file.type.startsWith('image/') && !isSupportedImageExtension(file.name)) return
-    const reader = new FileReader()
-    reader.onload = () => {
-      if (typeof reader.result === 'string' && reader.result.startsWith('data:image/')) {
-        motionStore.openCoverEditorForImport()
-        motionStore.setCoverEditorImageUri(reader.result)
-      }
+  React.useEffect(() => {
+    if (!open) setPlacementModalIndex(null)
+  }, [open])
+
+  const openPlacementModal = (posIndex: number) => {
+    const pos = form.positions[posIndex]
+    if (!pos) return
+    setPlacementDraft({
+      x: String(pos.x),
+      y: String(pos.y),
+      z: String(pos.z),
+      yawDegrees: String(pos.yawDegrees),
+    })
+    setPlacementModalIndex(posIndex)
+  }
+
+  const commitPlacementModal = () => {
+    if (placementModalIndex === null) return
+    const parseNum = (raw: string) => {
+      const val = Number.parseFloat(raw)
+      return Number.isFinite(val) ? val : 0
     }
-    reader.readAsDataURL(file)
+    motionStore.setImportPositionPlacement(placementModalIndex, {
+      x: parseNum(placementDraft.x),
+      y: parseNum(placementDraft.y),
+      z: parseNum(placementDraft.z),
+      yawDegrees: parseNum(placementDraft.yawDegrees),
+    })
+    setPlacementModalIndex(null)
   }
 
   return (
     <>
-      <Dialog open={open} onOpenChange={(next) => { if (!next) motionStore.closeImportForm() }}>
+      <Dialog
+        open={open}
+        onOpenChange={(next, eventDetails) => {
+          if (!next && placementModalIndex !== null) {
+            eventDetails?.cancel?.()
+            return
+          }
+          if (!next) motionStore.closeImportForm()
+        }}
+      >
         <DialogContent
           className="flex max-h-[85vh] w-[calc(100vw-2rem)] max-w-3xl flex-col gap-0 overflow-hidden p-0"
           data-testid="import-dialog"
@@ -101,7 +85,7 @@ export function ImportDialog() {
           <DialogHeader className="shrink-0 border-b border-border/60 px-5 pt-5 pb-3 pr-10">
             <DialogTitle>{editing ? '管理选中曲目' : '添加到曲库'}</DialogTitle>
             <DialogDescription>
-              为每个轨道分配源文件并设置独立播放速率（0 = 停走）与初始偏移秒；轨道速率会与全局倍速相乘。
+              支持单人曲与多机位团曲导入：可追加位置并配置相对 1 号位的初始偏移与朝向；共用同一镜头与音频轨道。
             </DialogDescription>
           </DialogHeader>
 
@@ -115,9 +99,7 @@ export function ImportDialog() {
             {motionStore.isEditingActiveTrack() && (
               <Alert variant="warning">
                 <RiAlertFill className="size-4" />
-                <AlertDescription>
-                  正在编辑当前播放曲目；替换资源前需先停止播放。
-                </AlertDescription>
+                <AlertDescription>正在编辑当前播放曲目；替换资源前需先停止播放。</AlertDescription>
               </Alert>
             )}
 
@@ -142,75 +124,11 @@ export function ImportDialog() {
               </div>
             </div>
 
-            {/* Cover Image Slot */}
-            <div
-              onDragOver={(event) => {
-                event.preventDefault()
-                setCoverDragOver(true)
-              }}
-              onDragLeave={() => setCoverDragOver(false)}
-              onDrop={handleCoverDrop}
-              data-testid="import-cover-slot"
-              className={cn(
-                'flex flex-wrap items-center gap-3 rounded-lg border bg-card p-3 transition-colors',
-                coverDragOver ? 'border-primary bg-primary/5' : 'border-border',
-              )}
-            >
-              <button
-                type="button"
-                onClick={() => motionStore.openCoverEditorForImport()}
-                className="relative size-14 shrink-0 overflow-hidden rounded-md border border-border/70 bg-muted/40 transition-opacity hover:opacity-90"
-                title="点击裁剪或更换 1:1 封面"
-              >
-                <AlbumCover
-                  src={resolvedCoverPreview}
-                  imgTestId="import-slot-cover-img"
-                  defaultTestId="import-slot-default-cover"
-                />
-              </button>
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="text-base font-medium text-foreground">曲目封面 (1:1)</div>
-                <p className="text-xs text-muted-foreground">
-                  {form.coverMode === 'custom'
-                    ? '已配置自定义裁切封面；导入时将写入 cover.png。'
-                    : form.coverMode === 'clear'
-                      ? '已选择清除封面（将使用默认封面）。'
-                      : resolvedCoverPreview
-                        ? '已自动读取曲目/音频内嵌封面，可点击右侧按钮进入 1:1 裁切或重拍。'
-                        : '可选：拖入图片（.png/.jpg/.webp/.bmp）、选择文件，或从 ScreenshotManager 拍照。'}
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-8 text-xs"
-                  onClick={() => motionStore.openCoverEditorForImport()}
-                  data-testid="import-edit-cover-btn"
-                >
-                  <RiImageEditFill className="size-3.5" />
-                  编辑封面 / 拍照…
-                </Button>
-                {(resolvedCoverPreview || form.coverMode === 'custom') && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-8 px-2 text-xs text-muted-foreground hover:text-destructive"
-                    onClick={() => motionStore.setImportCover('clear', '')}
-                    title="移除封面"
-                  >
-                    <RiDeleteBinLine className="size-3.5" />
-                    清除
-                  </Button>
-                )}
-              </div>
-            </div>
+            <ImportCoverSlot form={form} />
 
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-base font-medium">演出轨道与同步参数</p>
+                <p className="text-base font-medium">演出轨道与位置成员</p>
                 <div className="flex items-center gap-2">
                   <Button
                     variant="outline"
@@ -221,109 +139,56 @@ export function ImportDialog() {
                     <RiFolderAddFill className="size-3.5" />
                     追加文件…
                   </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => motionStore.addImportPosition()}
+                  >
+                    <RiAddFill className="size-3.5" />
+                    追加位置
+                  </Button>
                   {!dialogSupported && <PendingBadge />}
                 </div>
               </div>
 
-              <div className="divide-y divide-border/60 rounded-lg border bg-card">
-                {SLOT_ORDER.map((slot) => {
-                  const slotState = form.slots[slot]
-                  const pick = picks[slot]
-                  const timing = form.timing[slot]
-                  const meta = SLOT_META[slot]
-                  const SlotIcon = meta.icon
-                  const hasDiskPath = !isSlotPlaceholder(pick)
-                  return (
-                    <div
-                      key={slot}
-                      className="grid gap-2.5 p-3 sm:grid-cols-[150px_minmax(0,1fr)_196px] sm:items-center"
-                    >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <SlotIcon className="size-3.5 shrink-0 text-primary" />
-                          <span className="text-base font-medium">{meta.label}</span>
-                          <CandidateBadge path={pick} />
-                        </div>
-                        <p className="text-xs text-muted-foreground">{meta.hint}</p>
-                      </div>
+              <ImportPositionCards
+                form={form}
+                busy={busy}
+                dialogSupported={dialogSupported}
+                onOpenPlacementModal={openPlacementModal}
+              />
 
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex min-w-0 gap-1.5">
-                          <Select
-                            value={String(slotState.selection)}
-                            onValueChange={(value) => motionStore.setImportSelection(slot, Number(value))}
-                          >
-                            <SelectTrigger
-                              className="h-8 min-w-0 flex-1 overflow-hidden text-xs [&>span]:min-w-0 [&>span]:truncate"
-                              aria-label={`${meta.label}槽位`}
-                            >
-                              <SelectValue placeholder={IMPORT_SLOT.empty} />
-                            </SelectTrigger>
-                            <SelectContent className="max-w-[min(36rem,calc(100vw-2rem))]">
-                              {slotState.candidates.map((candidate, candidateIndex) => (
-                                <SelectItem
-                                  key={candidate}
-                                  value={String(candidateIndex)}
-                                  className="break-all [overflow-wrap:anywhere]"
-                                >
-                                  {candidate}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-8 shrink-0 px-2.5 text-xs"
-                            disabled={busy || !dialogSupported}
-                            onClick={() => void motionStore.browseFiles(slot)}
-                          >
-                            浏览…
-                          </Button>
-                        </div>
-                        {hasDiskPath && (
-                          <p
-                            className="min-w-0 break-all [overflow-wrap:anywhere] text-xs leading-snug text-muted-foreground"
-                            title={pick}
-                          >
-                            {pick}
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <div className="space-y-0.5 text-xs text-muted-foreground">
-                          <span>速率 (倍)</span>
-                          <DragFloat
-                            ariaLabel={`${meta.label}速率`}
-                            inputClassName="h-8 w-full px-2 text-xs"
-                            value={timing.speed}
-                            min={0}
-                            max={10}
-                            step={0.01}
-                            decimals={2}
-                            onChange={(next) => motionStore.setImportTiming(slot, { speed: next })}
-                            onCommit={(next) => motionStore.setImportTiming(slot, { speed: next })}
-                          />
-                        </div>
-                        <div className="space-y-0.5 text-xs text-muted-foreground">
-                          <span>偏移 (秒)</span>
-                          <DragFloat
-                            ariaLabel={`${meta.label}偏移`}
-                            inputClassName="h-8 w-full px-2 text-xs"
-                            value={timing.offsetSeconds}
-                            min={-3600}
-                            max={3600}
-                            step={0.01}
-                            decimals={2}
-                            onChange={(next) => motionStore.setImportTiming(slot, { offsetSeconds: next })}
-                            onCommit={(next) => motionStore.setImportTiming(slot, { offsetSeconds: next })}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })}
+              {/* Shared Camera & Audio card */}
+              <div className="overflow-hidden rounded-lg border bg-card" data-testid="import-shared-camera-audio">
+                <div className="border-b border-border/60 bg-muted/25 px-3 py-2 text-sm font-semibold text-foreground">
+                  共享镜头与音频
+                </div>
+                <div className="divide-y divide-border/60">
+                  <ImportTrackRow
+                    slotKey="camera"
+                    slotState={form.slots.camera}
+                    slotAriaLabel="镜头槽位"
+                    timing={form.timing.camera}
+                    showTiming
+                    busy={busy}
+                    dialogSupported={dialogSupported}
+                    onSelectChange={(sel) => motionStore.setImportSelection('camera', sel)}
+                    onBrowse={() => void motionStore.browseFiles('camera')}
+                  />
+                  <ImportTrackRow
+                    slotKey="audio"
+                    slotState={form.slots.audio}
+                    slotAriaLabel="音频槽位"
+                    timing={form.timing.audio}
+                    showTiming
+                    busy={busy}
+                    dialogSupported={dialogSupported}
+                    onSelectChange={(sel) => motionStore.setImportSelection('audio', sel)}
+                    onBrowse={() => void motionStore.browseFiles('audio')}
+                  />
+                </div>
               </div>
 
               {form.audioProbe?.valid && (
@@ -364,6 +229,12 @@ export function ImportDialog() {
                 <div className="space-y-1.5">
                   <Label htmlFor="import-source-fps" className="text-xs">源动作帧率</Label>
                   <Select
+                    items={{
+                      '0': '自动检测',
+                      '25': '25 fps',
+                      '30': '30 fps',
+                      '60': '60 fps',
+                    }}
                     value={String(form.sourceFps)}
                     onValueChange={(value) => motionStore.setImportSourceFps(Number(value))}
                   >
@@ -381,6 +252,11 @@ export function ImportDialog() {
                 <div className="space-y-1.5">
                   <Label htmlFor="import-output-fps" className="text-xs">输出采样帧率</Label>
                   <Select
+                    items={{
+                      '0': '自动（保持原有）',
+                      '30': '30 fps',
+                      '60': '60 fps',
+                    }}
                     value={String(form.fps)}
                     onValueChange={(value) => motionStore.setImportOutputFps(Number(value))}
                   >
@@ -427,6 +303,14 @@ export function ImportDialog() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ImportPlacementModal
+        posIndex={placementModalIndex}
+        draft={placementDraft}
+        onChange={setPlacementDraft}
+        onCancel={() => setPlacementModalIndex(null)}
+        onCommit={commitPlacementModal}
+      />
 
       <CoverEditorModal owner="import" />
     </>

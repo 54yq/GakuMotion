@@ -41,16 +41,41 @@ internal static unsafe class NativeExports
 
     [UnmanagedCallersOnly(EntryPoint = "GkMouthSource_Read")]
     public static int ReadMouthSource(byte* sourceUtf8, float sourceFps, float clipFps,
-        int frames, float* outputFrameMajor, int outputFloats)
+        int frames, float* outputFrameMajor, int outputFloats) =>
+        ReadMouthSourceChannels(sourceUtf8, sourceFps, clipFps, frames, outputFrameMajor, outputFloats,
+            MouthSourceReader.Layout.Legacy);
+
+    [UnmanagedCallersOnly(EntryPoint = "GkMouthSourceExtra_AbiVersion")]
+    public static int MouthSourceExtraAbiVersion() => 1;
+
+    /// <summary>Returns present, にやり2, 口角下げ and residual unsupported values in frame-major order.</summary>
+    [UnmanagedCallersOnly(EntryPoint = "GkMouthSourceExtra_Read")]
+    public static int ReadMouthSourceExtra(byte* sourceUtf8, float sourceFps, float clipFps,
+        int frames, float* outputFrameMajor, int outputFloats) =>
+        ReadMouthSourceChannels(sourceUtf8, sourceFps, clipFps, frames, outputFrameMajor, outputFloats,
+            MouthSourceReader.Layout.Extra);
+
+    [UnmanagedCallersOnly(EntryPoint = "GkMouthSourceV2_AbiVersion")]
+    public static int MouthSourceV2AbiVersion() => 2;
+
+    /// <summary>Returns the eleven v2 inputs followed by the present, unsupported, and native authored markers.</summary>
+    [UnmanagedCallersOnly(EntryPoint = "GkMouthSourceV2_Read")]
+    public static int ReadMouthSourceV2(byte* sourceUtf8, float sourceFps, float clipFps,
+        int frames, float* outputFrameMajor, int outputFloats) =>
+        ReadMouthSourceChannels(sourceUtf8, sourceFps, clipFps, frames, outputFrameMajor, outputFloats,
+            MouthSourceReader.Layout.V2);
+
+    private static int ReadMouthSourceChannels(byte* sourceUtf8, float sourceFps, float clipFps,
+        int frames, float* outputFrameMajor, int outputFloats, MouthSourceReader.Layout layout)
     {
         if (sourceUtf8 == null || outputFrameMajor == null ||
             !MouthSourceReader.ValidDimensions(sourceFps, clipFps, frames)) return InvalidArgument;
-        if (outputFloats < frames * MouthSourceReader.ChannelCount) return BufferTooSmall;
+        if (outputFloats < frames * MouthSourceReader.Count(layout)) return BufferTooSmall;
         try
         {
             string? sourcePath = Marshal.PtrToStringUTF8((nint)sourceUtf8);
             if (string.IsNullOrWhiteSpace(sourcePath)) return InvalidArgument;
-            float[] values = MouthSourceReader.Read(sourcePath, sourceFps, clipFps, frames);
+            float[] values = MouthSourceReader.Read(sourcePath, sourceFps, clipFps, frames, layout);
             values.AsSpan().CopyTo(new Span<float>(outputFrameMajor, outputFloats));
             return Ok;
         }
@@ -84,8 +109,9 @@ internal static unsafe class NativeExports
         }
         catch (Exception ex)
         {
-            WriteResponse(responseUtf8Json, responseCapacity, false, null,
-                ex.GetType().Name + ": " + ex.Message, "bad_request", 0);
+            if (WriteResponse(responseUtf8Json, responseCapacity, false, null,
+                ex.GetType().Name + ": " + ex.Message, "bad_request", 0) != 0)
+                return BufferTooSmall;
             return Failed;
         }
         finally
@@ -115,8 +141,9 @@ internal static unsafe class NativeExports
             }
             catch (Exception ex)
             {
-                WriteResponse(responseUtf8Json, responseCapacity, ok: false, null,
-                    "导入请求解析失败: " + ex.Message, "bad_request", 0);
+                if (WriteResponse(responseUtf8Json, responseCapacity, ok: false, null,
+                    "导入请求解析失败: " + ex.Message, "bad_request", 0) != 0)
+                    return BufferTooSmall;
                 return Failed;
             }
 
@@ -129,8 +156,9 @@ internal static unsafe class NativeExports
         }
         catch (Exception ex)
         {
-            WriteResponse(responseUtf8Json, responseCapacity, ok: false, null,
-                ex.GetType().Name + ": " + ex.Message, "internal", 0);
+            if (WriteResponse(responseUtf8Json, responseCapacity, ok: false, null,
+                ex.GetType().Name + ": " + ex.Message, "internal", 0) != 0)
+                return BufferTooSmall;
             return Failed;
         }
         finally

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -69,8 +69,8 @@ describe('TransportBar', () => {
     await motionStore.selectMotion('hikari-no-saki', false)
     await motionStore.play()
     await motionStore.seekRelative(5)
-    const spy = vi.spyOn(bridge, 'request')
     renderBar()
+    const spy = vi.spyOn(bridge, 'request')
     await userEvent.setup().click(screen.getByRole('button', { name: '预览第一帧' }))
     await waitFor(() => expect(motionStore.getState().player).toMatchObject({ state: 'paused', time: 0 }))
     expect(spy.mock.calls).toEqual([['player.seekFrame', { frame: 0 }]])
@@ -143,16 +143,16 @@ describe('TransportBar', () => {
     await waitFor(() => expect(motionStore.getState().camera.settings.mode).toBe(2))
   })
 
-  it('disables prev/next inside precision panel while ensemble is active', async () => {
+  it('keeps prev/next enabled inside precision panel with multi-actor stage formation', async () => {
     await motionStore.selectMotion('hikari-no-saki', false)
     const user = userEvent.setup()
     renderBar()
     await user.click(screen.getByTestId('precision-control-trigger'))
 
     expect(screen.getByRole('button', { name: '上一曲' })).toBeEnabled()
-    bridge.push('ensemble.changed', { ...motionStore.getState().ensemble, active: true })
-    await waitFor(() => expect(screen.getByRole('button', { name: '上一曲' })).toBeDisabled())
-    expect(screen.getByRole('button', { name: '下一曲' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '下一曲' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: '下一曲' }))
+    await waitFor(() => expect(motionStore.getState().loaded.motionKey).not.toBe('hikari-no-saki'))
   })
 
   it('opens vertical volume popover and saves volume on slider commit', async () => {
@@ -218,5 +218,30 @@ describe('TransportBar', () => {
     // Switching back restores cover image
     await motionStore.selectMotion('hikari-no-saki', false)
     await waitFor(() => expect(screen.getByTestId('transport-cover-img')).toBeInTheDocument())
+  })
+
+  it('isolates 10Hz player.time and clock.changed updates to TransportScrubber without re-rendering TransportBar', async () => {
+    await motionStore.selectMotion('hikari-no-saki', false)
+    const rightSpy = vi.fn()
+    const origChild = await import('@/motion/components/transport/TransportRightControls')
+    vi.spyOn(origChild, 'TransportRightControls').mockImplementation((props) => {
+      rightSpy()
+      return <div data-testid="mock-right-controls" data-speed={props.speed} />
+    })
+
+    renderBar()
+    const initialRenders = rightSpy.mock.calls.length
+    const basePlayer = motionStore.getState().player
+    const baseClock = motionStore.getState().clock
+
+    act(() => {
+      for (let i = 1; i <= 5; i += 1) {
+        bridge.push('player.stateChanged', { ...basePlayer, time: i * 0.5 })
+        bridge.push('clock.changed', { ...baseClock, evaluatedFrameSerial: 100 + i })
+      }
+    })
+
+    expect(rightSpy.mock.calls.length).toBe(initialRenders)
+    expect(screen.getByRole('slider', { name: '播放进度' })).toHaveAttribute('aria-valuenow', '2.5')
   })
 })

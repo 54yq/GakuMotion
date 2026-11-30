@@ -18,6 +18,8 @@ static void TestCameraCoreWorkflow(const std::string& repoRoot)
 	settings.followTarget = CameraFollowTarget::Head;
 	settings.followFov = 51;
 	settings.vmdRangeScale = 0.75f;
+	settings.studioFocusMode = StudioFocusMode::FixedDistance;
+	settings.studioFocusDistance = 3.25f;
 	core.QueueCameraSettings(settings);
 	core.QueueGui({Core::GuiAction::SaveCameraSettings});
 	Check(core.camera.settings.mode == CameraMode::Track,
@@ -35,15 +37,55 @@ static void TestCameraCoreWorkflow(const std::string& repoRoot)
 	      "selected camera follow body part survives camera.json round-trip");
 	Check(reopened.camera.settings.vmdRangeScale == 0.75f,
 	      "VMD range scale survives camera.json round-trip");
+	Check(reopened.camera.settings.studioFocusMode == StudioFocusMode::FixedDistance &&
+	      reopened.camera.settings.studioFocusDistance == 3.25f,
+	      "single-actor focus settings survive camera.json round-trip");
 	settings.boundsMin.x = 4;
 	core.QueueCameraSettings(settings);
 	core.ProcessPendingGuiCommands();
 	Check(core.camera.settings.boundsMin.x == -2, "invalid queued scene bounds cannot reach clamp");
+
+	static int liveCameraWrites = 0;
+	static CameraFrame liveCameraPose;
+	liveCameraWrites = 0;
+	liveCameraPose = {};
+	liveCameraPose.position = {0, 1, 4};
+	core.camera.fnGetCamera = [] { return reinterpret_cast<void*>(0x10); };
+	core.camera.fnGetTransform = [](void*) { return reinterpret_cast<void*>(0x20); };
+	core.camera.fnAlive = [](void* object) { return object != nullptr; };
+	core.camera.fnRead = [](void*, void*, CameraFrame& out) { out = liveCameraPose; return true; };
+	core.camera.fnWrite = [](void*, void*, const CameraFrame& frame) { liveCameraPose = frame; ++liveCameraWrites; };
+	core.camera.fnActorPose = [](void*, Vector3& origin, Quaternion& rotation, Vector3& hips)
+	{
+		origin = {};
+		rotation = Quaternion::Identity();
+		hips = {0, 1, 0};
+		return true;
+	};
+	core.camera.fnFollowTarget = [](void*, CameraFollowTarget, Vector3& target)
+	{
+		target = {0, 1.5f, 0};
+		return true;
+	};
+	const auto actor = reinterpret_cast<void*>(0x30);
+	core.NoteActor(actor);
+	core.player.state = PlaybackState::Paused;
+	core.OnLateUpdate(actor, nullptr, nullptr, .016f, false);
+	Check(core.camera.owned && liveCameraWrites == 1, "active Motion session can take over the camera before selecting Game mode");
+	const int beforeHandoff = liveCameraWrites;
 	settings = core.camera.settings;
 	settings.enabled = false;
 	core.QueueCameraSettings(settings);
 	core.ProcessPendingGuiCommands();
-	Check(!core.camera.settings.enabled && !core.camera.owned, "disable releases camera ownership");
+	Check(!core.camera.settings.enabled && !core.camera.owned && liveCameraWrites == beforeHandoff + 1 &&
+	      liveCameraPose.position.z == 4 && core.player.state == PlaybackState::Paused,
+	      "selecting Game mode restores the camera while Motion remains active");
+	liveCameraPose.position.x = 20;
+	core.OnLateUpdate(actor, nullptr, nullptr, .016f, false);
+	core.camera.BeforeRender(reinterpret_cast<void*>(0x10));
+	Check(liveCameraWrites == beforeHandoff + 1 && liveCameraPose.position.x == 20,
+	      "active Motion ticks and render hooks leave the camera with the game after handoff");
+	core.player.state = PlaybackState::Stopped;
 	Core gameCameraReopened;
 	gameCameraReopened.configRoot = core.configRoot;
 	Check(gameCameraReopened.LoadCameraSettings() && !gameCameraReopened.camera.settings.enabled,
@@ -57,8 +99,16 @@ static void TestCameraCoreWorkflow(const std::string& repoRoot)
 	legacyHold.path = core.configRoot + "/legacy-hold.json";
 	WriteTextFile(legacyHold.path, R"({"camera":{"mode":1,"enabled":true,"follow_fov":51}})");
 	Check(legacyHold.Reload() && legacyHold.camera.mode == CameraMode::Track && legacyHold.camera.enabled &&
-	      legacyHold.camera.followFov == 51,
+	      legacyHold.camera.followFov == 51 && legacyHold.camera.studioFocusMode == StudioFocusMode::Eyes,
 	      "retired fixed-camera files migrate to VMD without changing other camera parameters");
+	for (const char* invalidFocus : {R"({"camera":{"studio_focus_mode":2.5}})",
+		R"({"camera":{"studio_focus_mode":4}})", R"({"camera":{"studio_focus_distance":0.05}})",
+		R"({"camera":{"studio_focus_distance":"3.25"}})"})
+	{
+		WriteTextFile(legacyHold.path, invalidFocus);
+		Check(!legacyHold.Reload() && legacyHold.camera.studioFocusMode == StudioFocusMode::Eyes,
+		      "rejecting malformed focus settings preserves the last applied camera settings");
+	}
 
 	static CameraImportRequest received;
 	core.fnStartCameraImport = [](const CameraImportRequest& r, std::string&)-> bool

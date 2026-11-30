@@ -7,6 +7,7 @@
 
 #include "GkWebPanelBridge.hpp"
 #include "GkAudioPluginClient.hpp"
+#include "GkCoverCache.hpp"
 
 #include <cstdio>
 #include <fstream>
@@ -175,9 +176,6 @@ static void TestWireFraming()
 	const auto* id = unknown.Find("id");
 	Check(id && id->numberValue == 7, "response id correlates with request");
 
-	const auto missingEnsembleParams = f.ReqJson("ensemble.set");
-	Check(f.ErrorCode(f.Req("ensemble.set")) == "invalid_params",
-		"implemented domain validates params instead of returning not_implemented");
 	Check(f.ErrorCode(f.Req("gaze.setMode")) == "invalid_params",
 		"gaze domain validates params instead of returning not_implemented");
 
@@ -210,8 +208,11 @@ static void TestHelloCapabilities()
 		hasMethod("camera.set") && hasMethod("stage.set"), "core methods advertised");
 	Check(hasMethod("dialog.pickFile") && hasMethod("dialog.poll") && hasMethod("drop.setTarget") &&
 		hasMethod("drop.poll") && hasMethod("drop.peek") && hasMethod("library.import") &&
-		hasMethod("library.probeFiles") && hasMethod("library.startEdit") && hasMethod("ensemble.set") &&
-		hasMethod("ensemble.presetSave") && hasMethod("ensemble.presetLoad") && hasMethod("ensemble.probe") &&
+		hasMethod("library.probeFiles") && hasMethod("library.startEdit") &&
+		hasMethod("actors.getPortrait") && hasMethod("formation.selectSlot") &&
+		hasMethod("formation.swapSlots") && hasMethod("formation.setSlotOffset") &&
+		hasMethod("formation.resetSlotOffset") && hasMethod("formation.saveSlotOffset") &&
+		hasMethod("formation.setSlotSource") &&
 		hasMethod("stage.scan") && hasMethod("stage.toggleNode") && hasMethod("stage.setLoadReplacement") &&
 		hasMethod("bone.get") && hasMethod("bone.set") && hasMethod("bone.reset") &&
 		hasMethod("bone.resetAll") && hasMethod("bone.setMaster") && hasMethod("bone.reload") &&
@@ -222,6 +223,9 @@ static void TestHelloCapabilities()
 		hasMethod("studio.get") && hasMethod("studio.set") && hasMethod("studio.reset") &&
 		hasMethod("experiments.get") && hasMethod("experiments.set") && hasMethod("telemetry.get"),
 		"phase-2 protocol methods advertised");
+	Check(!hasMethod("ensemble.set") && !hasMethod("ensemble.probe") &&
+		!hasMethod("ensemble.presetSave") && !hasMethod("ensemble.presetLoad"),
+		"legacy ensemble methods removed");
 	const auto* events = motionHello.Find("result")->Find("supportedEvents");
 	const auto hasEvent = [&](const char* name) {
 		for (size_t i = 0; i < events->Size(); ++i)
@@ -229,7 +233,7 @@ static void TestHelloCapabilities()
 		return false;
 	};
 	Check(hasEvent("player.stateChanged") && hasEvent("bridge.closed") && hasEvent("library.changed") &&
-		hasEvent("stage.nodesChanged"),
+		hasEvent("stage.nodesChanged") && hasEvent("formation.changed") && !hasEvent("ensemble.changed"),
 		"events advertised");
 	Check(motionHello.Find("result")->Find("pluginVersion")->stringValue == "0.1.1-test",
 		"pluginVersion forwarded from hooks");
@@ -243,8 +247,8 @@ static void TestStateSnapshot()
 	const auto snapshot = f.ReqJson("state.get");
 	Check(f.Ok(f.Req("state.get")), "state.get ok");
 	const auto* result = snapshot.Find("result");
-	for (const char* key : {"permission", "player", "library", "loaded", "playlist", "actors", "camera",
-		"stage", "facial", "position", "ensemble", "physicsBackend", "musicVolumeSupport",
+	for (const char* key : {"permission", "player", "library", "loaded", "playlist", "actors", "formation", "camera",
+		"stage", "facial", "position", "physicsBackend", "musicVolumeSupport",
 		"musicVolumeNotice", "importProgress", "motionsRoot", "gaze", "bone", "sole", "solePitch",
 		"studio", "experiments"})
 		Check(result && result->Find(key), std::string("snapshot carries ") + key);
@@ -256,6 +260,8 @@ static void TestStateSnapshot()
 	Check(result->Find("importProgress")->IsNull(), "no import -> null progress");
 	Check(result->Find("motionsRoot")->stringValue == "synthetic/motions", "motionsRoot exposed");
 	Check(result->Find("permission")->Find("injectionAllowed")->boolValue, "permission allowed");
+	Check(result->IntPath("camera.settings.studioFocusMode", -1) == 1 &&
+		result->FloatPath("camera.settings.studioFocusDistance", 0) == 2.0f, "camera snapshot publishes solo focus defaults");
 }
 
 static void TestTransportQueue()
@@ -378,15 +384,19 @@ static void TestCameraStage()
 {
 	BeginTest("camera_stage");
 	Fixture f;
-	Check(f.Ok(f.Req("camera.set", "{\"settings\":{\"mode\":2,\"followActor\":true,\"followFov\":50}}")),
+	Check(f.Ok(f.Req("camera.set", R"({"settings":{"mode":2,"followActor":true,"followFov":50,"studioFocusMode":3,"studioFocusDistance":4.25}})")),
 		"camera.set accepted");
 	const auto* camera = f.FindCommand(Core::GuiAction::CameraSettings);
 	Check(camera && camera->cameraSettings.mode == CameraMode::Follow && camera->cameraSettings.followActor &&
-		camera->cameraSettings.followFov == 50.0f, "camera patch applied over current settings");
+		camera->cameraSettings.followFov == 50.0f && camera->cameraSettings.studioFocusMode == StudioFocusMode::FixedDistance &&
+		camera->cameraSettings.studioFocusDistance == 4.25f, "camera patch applied over current settings");
 	Check(f.ErrorCode(f.Req("camera.set", "{\"settings\":{\"mode\":9}}")) == "invalid_params",
 		"camera mode out of range rejected");
 	Check(f.ErrorCode(f.Req("camera.set", "{\"settings\":{\"followRate\":{\"x\":2,\"y\":0,\"z\":0}}")) ==
 		"invalid_params", "camera rate out of range rejected");
+	Check(f.ErrorCode(f.Req("camera.set", R"({"settings":{"studioFocusMode":-1}})")) == "invalid_params" &&
+		f.ErrorCode(f.Req("camera.set", R"({"settings":{"studioFocusDistance":51}})")) == "invalid_params",
+		"invalid solo focus options rejected by the WebView bridge");
 	Check(f.Ok(f.Req("camera.save")), "camera.save accepted");
 	Check(f.FindCommand(Core::GuiAction::SaveCameraSettings) != nullptr, "camera.save queued");
 
@@ -761,19 +771,6 @@ static void WriteSyntheticVmd(const std::filesystem::path& path, uint32_t bodyFr
 	}
 }
 
-static std::string EnsembleSettingsJson(bool enabled)
-{
-	std::string slots;
-	for (int i = 0; i < 3; ++i)
-	{
-		if (i) slots += ",";
-		slots += "{\"enabled\":false,\"actorToken\":0,\"actorHint\":\"\",\"motionKey\":\"\","
-			"\"offset\":{\"x\":0,\"y\":0,\"z\":0},\"yawDegrees\":0}";
-	}
-	return std::string("{\"enabled\":") + (enabled ? "true" : "false") +
-		",\"masterSlot\":0,\"cameraSlot\":0,\"slots\":[" + slots + "]}";
-}
-
 static void TestLibraryImportProbe()
 {
 	BeginTest("library_import_probe");
@@ -877,54 +874,6 @@ static void TestLibraryImportProbe()
 	Check(fpsCommand && fpsCommand->import.sourceFps == 60.0f && fpsCommand->import.fps == 30.0f &&
 		fpsCommand->import.rebakeOutput,
 		"sourceFps, output fps and edit rebakeOutput forwarded");
-
-	std::error_code ec;
-	fs::remove_all(root, ec);
-}
-
-static void TestEnsembleContracts()
-{
-	BeginTest("ensemble_contracts");
-	namespace fs = std::filesystem;
-	const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-	const fs::path root = fs::temp_directory_path() / ("gaku_webpanel_ensemble_" + std::to_string(stamp));
-	fs::create_directories(root);
-
-	Fixture f;
-	f.core.configRoot = MotionPathToUtf8(root);
-	f.core.ensembleSnapshot.revision = 4;
-	const uint64_t epoch = f.core.sceneActorRegistry.Epoch();
-	const std::string settings = EnsembleSettingsJson(false);
-	const std::string params = "{\"settings\":" + settings + ",\"revision\":4,\"actorEpoch\":" +
-		std::to_string(epoch) + "}";
-	Check(f.Ok(f.Req("ensemble.set", params)), "ensemble.set accepted");
-	const auto* command = f.FindCommand(Core::GuiAction::EnsembleSettings);
-	Check(command && command->loadedGeneration == 4 && command->actorEpoch == epoch,
-		"ensemble revision and epoch queued");
-	Check(f.ErrorCode(f.Req("ensemble.set", "{\"settings\":" + settings + ",\"revision\":5,\"actorEpoch\":" +
-		std::to_string(epoch) + "}")) == "stale_revision", "ensemble stale revision");
-	Check(f.ErrorCode(f.Req("ensemble.set", "{\"settings\":" + settings + ",\"revision\":4,\"actorEpoch\":99}")) ==
-		"stale_token", "ensemble stale epoch");
-	f.core.ensembleSnapshot.active = true;
-	f.core.player.state = PlaybackState::Playing;
-	Check(f.ErrorCode(f.Req("ensemble.set", params)) == "protected", "ensemble editing while playing protected");
-	f.core.player.state = PlaybackState::Stopped;
-
-	const std::string preset = "{\"name\":\"synthetic\",\"settings\":" + settings + "}";
-	Check(f.Ok(f.Req("ensemble.presetSave", preset)), "ensemble.presetSave accepted");
-	Check(fs::exists(root / "ensembles" / "synthetic.json"), "preset JSON written under configRoot/ensembles");
-	const auto loadedPreset = f.ReqJson("ensemble.presetLoad", "{\"name\":\"synthetic\"}");
-	Check(loadedPreset.Find("ok") && loadedPreset.Find("ok")->boolValue, "ensemble.presetLoad accepted");
-	const auto* loadedSettings = loadedPreset.Find("result")->Find("settings");
-	Check(loadedSettings && loadedSettings->Find("slots") &&
-		loadedSettings->Find("slots")->At(0)->Find("actorToken")->numberValue == 0,
-		"presetLoad returns settings with cleared actorToken");
-	Check(f.ErrorCode(f.Req("ensemble.presetSave", "{\"name\":\"../bad\",\"settings\":" + settings + "}")) ==
-		"invalid_params", "preset name validated");
-	f.ClearCommands();
-	Check(f.Ok(f.Req("ensemble.probe", "{\"enabled\":true}")), "ensemble.probe accepted");
-	const auto* probe = f.FindCommand(Core::GuiAction::EnsembleProbe);
-	Check(probe && probe->flag, "probe flag queued");
 
 	std::error_code ec;
 	fs::remove_all(root, ec);
@@ -1104,9 +1053,10 @@ static void TestExperimentsTelemetry()
 	Check(f.core.config.facialMikuMouthFit == 0 && f.core.config.facialMikuEyeFit == 1 &&
 		f.core.config.facialMikuFitAllowUnverified == 1, "Miku switches written");
 	const auto* waist = f.FindCommand(Core::GuiAction::ExperimentalWaistSupport);
-	Check(waist && !waist->flag, "waist support flag queued");
+	Check(waist && waist->flag && f.core.guiExperimentalWaistSupport.load(), "internalized waist support stays enabled");
 	Check(f.Ok(f.Req("experiments.set", "{\"patch\":{\"beforeQuartz\":true}}")), "BeforeQuartz accepted on native");
-	Check(f.FindCommand(Core::GuiAction::BeforeQuartzExperiment) != nullptr, "BeforeQuartz queued");
+	const auto* bq = f.FindCommand(Core::GuiAction::BeforeQuartzExperiment);
+	Check(bq && bq->flag && f.core.guiBeforeQuartzExperiment.load(), "internalized BeforeQuartz stays enabled on native");
 	f.core.guiPhysicsBackend.store(1);
 	Check(f.ErrorCode(f.Req("experiments.set", "{\"patch\":{\"beforeQuartz\":true}}")) == "invalid_params",
 		"BeforeQuartz rejected without native backend");
@@ -1625,6 +1575,445 @@ static void TestCoverEditingScreenshotAndDuplicateTitleImport()
 	fs::remove_all(root, ec);
 }
 
+static void TestM4PortraitsAndFormation()
+{
+	BeginTest("m4_portraits_and_formation");
+	Fixture f;
+	int a1 = 1, a2 = 2;
+	f.core.PublishSceneActors({
+		{&a1, 101, "hski", "花海咲季", "chr_hski_face", ""},
+		{&a2, 102, "ttmr", "月村手毬", "chr_ttmr_face", ""},
+	});
+	MotionEntry group;
+	group.name = "grp";
+	group.title = "Group";
+	group.dir = "synthetic/motions/grp";
+	group.durationSeconds = 5.0f;
+	group.totalFrames = 150;
+	group.isGroup = true;
+	group.positionCount = 2;
+	group.positions = {
+		{1, 0.0f, 0.0f, 0.0f, 0.0f, true, true},
+		{2, 0.5f, 0.0f, -0.25f, 15.0f, true, false},
+	};
+	f.core.motions = {group};
+
+	const auto snap = f.ReqJson("state.get");
+	Check(f.Ok(f.Req("state.get")), "m4 state.get ok");
+	const auto* res = snap.Find("result");
+	const auto* actorsArr = res && res->Find("actors") ? res->Find("actors")->Find("actors") : nullptr;
+	Check(actorsArr && actorsArr->IsArray() && actorsArr->Size() == 2 &&
+		actorsArr->At(0)->Find("character")->stringValue == "hski" &&
+		actorsArr->At(0)->Find("shortName")->stringValue == "咲季",
+		"SceneActor character/shortName serialized");
+	const auto* entriesArr = res && res->Find("library") ? res->Find("library")->Find("entries") : nullptr;
+	Check(entriesArr && entriesArr->IsArray() && entriesArr->Size() == 1 &&
+		entriesArr->At(0)->Find("isGroup")->boolValue &&
+		entriesArr->At(0)->Find("positions")->Size() == 2,
+		"LibraryEntry group positions serialized");
+	const auto* camSettings = res && res->Find("camera") ? res->Find("camera")->Find("settings") : nullptr;
+	Check(camSettings && camSettings->Find("followSlotIndex") &&
+		camSettings->Find("followSlotIndex")->numberValue == -1.0,
+		"CameraSettings.followSlotIndex defaults to -1");
+	Check(!f.Ok(f.Req("camera.set", "{\"settings\":{\"followSlotIndex\":-2}}")),
+		"camera.set rejects followSlotIndex < -1");
+	Check(!f.Ok(f.Req("actors.getPortrait", "{\"character\":\"../evil\"}")),
+		"actors.getPortrait rejects traversal");
+	const auto npcPortrait = f.ReqJson("actors.getPortrait", "{\"character\":\"uncached_npc\"}");
+	Check(npcPortrait.Find("ok")->boolValue && !npcPortrait.Find("result")->Find("cached")->boolValue,
+		"actors.getPortrait misses cleanly when uncached");
+
+	const auto* fm = res ? res->Find("formation") : nullptr;
+	Check(fm && fm->Find("slotCount")->numberValue == 2.0, "formation snapshot present with 2 slots");
+	Check(f.Ok(f.Req("formation.selectSlot", "{\"slotIndex\":1}")), "formation.selectSlot ok");
+	Check(f.Ok(f.Req("formation.setSlotOffset", "{\"slotIndex\":1,\"x\":0.75,\"y\":0,\"z\":-0.5,\"yawDegrees\":30}")),
+		"formation.setSlotOffset ok");
+	f.core.ProcessPendingGuiCommands();
+	f.bridge->OnUiTick();
+	bool sawFormationEvent = false;
+	for (const auto& evText : f.events)
+	{
+		const auto ev = ParseJson(evText);
+		if (ev.Find("name") && ev.Find("name")->stringValue == "formation.changed") sawFormationEvent = true;
+	}
+	Check(sawFormationEvent, "formation.changed emitted on tick");
+	Check(!f.Ok(f.Req("formation.swapSlots", "{\"fromSlotIndex\":0,\"toSlotIndex\":99}")),
+		"formation.swapSlots rejects out-of-range index");
+}
+
+static void TestAsyncTrackCoverCache()
+{
+	BeginTest("async_track_cover_cache");
+	Core core;
+	core.enforceInjectionPolicy = true;
+	core.injectionPolicy.SetSceneAllowed(true);
+	core.injectionPolicy.SetCaptureHooksReady(true);
+
+	MotionEntry withCover;
+	withCover.name = "track-with-cover";
+	withCover.dir = "synthetic/dir-with-cover";
+	withCover.hasCover = true;
+	withCover.hasAudio = true;
+
+	MotionEntry noCover;
+	noCover.name = "track-no-cover";
+	noCover.dir = "synthetic/dir-no-cover";
+	noCover.hasAudio = true;
+
+	core.motions.push_back(withCover);
+	core.motions.push_back(noCover);
+	core.libraryRevision = 1;
+
+	std::atomic<int> resolveCalls{0};
+	TrackCoverCache cache;
+	cache.Configure([&](const std::string& dir) -> std::string {
+		resolveCalls.fetch_add(1, std::memory_order_relaxed);
+		if (dir == "synthetic/dir-with-cover")
+			return "data:image/png;base64,AAA=";
+		return "";
+	});
+
+	HostHooks hooks;
+	hooks.releaseFileDialog = [] {};
+	hooks.queryTrackCoverAsync = [&](const std::string& key, const std::string& dir,
+									 std::string& outDataUri, bool& outPending) -> bool {
+		return cache.QueryOrEnqueue(key, dir, outDataUri, outPending);
+	};
+	hooks.drainReadyCovers = [&](size_t maxCount) -> std::vector<AsyncTrackCoverResult> {
+		const auto items = cache.DrainCompleted(maxCount);
+		std::vector<AsyncTrackCoverResult> out;
+		out.reserve(items.size());
+		for (const auto& item : items)
+		{
+			out.push_back(AsyncTrackCoverResult{item.key, item.hasCover, item.coverDataUri});
+		}
+		return out;
+	};
+	hooks.invalidateTrackCover = [&](const std::string& key) {
+		if (key.empty()) cache.InvalidateAll();
+		else cache.Invalidate(key);
+	};
+
+	Bridge bridge(core, hooks);
+	std::vector<std::string> events;
+	bridge.SetEventSink(
+		[](void* userData, const char* json) {
+			static_cast<std::vector<std::string>*>(userData)->push_back(json);
+		},
+		&events);
+	bridge.OnShow();
+
+	const auto hello = ParseJson(bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":1,\"type\":\"request\",\"method\":\"motion.hello\",\"params\":{\"client\":\"test\",\"protocol\":1}}"));
+	const auto* supportedEv = hello.Find("result") ? hello.Find("result")->Find("supportedEvents") : nullptr;
+	bool advertisesCoverReady = false;
+	if (supportedEv && supportedEv->IsArray())
+	{
+		for (size_t i = 0; i < supportedEv->Size(); ++i)
+			if (supportedEv->At(i)->stringValue == "library.coverReady") advertisesCoverReady = true;
+	}
+	Check(advertisesCoverReady, "motion.hello advertises library.coverReady");
+
+	// 1. Positive lookup returns pending=true immediately, then emits library.coverReady.
+	const auto firstMiss = ParseJson(bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":2,\"type\":\"request\",\"method\":\"library.getCover\",\"params\":{\"key\":\"track-with-cover\"}}"));
+	Check(firstMiss.Find("ok")->boolValue &&
+		firstMiss.Find("result")->Find("pending")->boolValue &&
+		!firstMiss.Find("result")->Find("hasCover")->boolValue,
+		"uncached cover returns pending=true immediately");
+
+	cache.WaitForIdleForTest();
+	events.clear();
+	bridge.OnUiTick();
+
+	bool sawWithCoverReady = false;
+	for (const auto& evText : events)
+	{
+		const auto ev = ParseJson(evText);
+		if (ev.Find("name") && ev.Find("name")->stringValue == "library.coverReady")
+		{
+			const auto* d = ev.Find("payload");
+			if (d && d->Find("key")->stringValue == "track-with-cover" &&
+				d->Find("hasCover")->boolValue &&
+				d->Find("coverDataUri")->stringValue == "data:image/png;base64,AAA=")
+			{
+				sawWithCoverReady = true;
+			}
+		}
+	}
+	Check(sawWithCoverReady, "OnUiTick emits library.coverReady for completed cover");
+
+	const auto firstHit = ParseJson(bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":3,\"type\":\"request\",\"method\":\"library.getCover\",\"params\":{\"key\":\"track-with-cover\"}}"));
+	Check(firstHit.Find("ok")->boolValue &&
+		!firstHit.Find("result")->Find("pending")->boolValue &&
+		firstHit.Find("result")->Find("hasCover")->boolValue &&
+		firstHit.Find("result")->Find("coverDataUri")->stringValue == "data:image/png;base64,AAA=",
+		"second cover lookup returns cached data URI synchronously");
+	const int callsAfterPositive = resolveCalls.load();
+
+	// 2. Negative lookup is also cached so repeated requests do not re-probe.
+	const auto negMiss = ParseJson(bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":4,\"type\":\"request\",\"method\":\"library.getCover\",\"params\":{\"key\":\"track-no-cover\"}}"));
+	Check(negMiss.Find("ok")->boolValue && negMiss.Find("result")->Find("pending")->boolValue,
+		"uncached track without cover starts as pending=true");
+	cache.WaitForIdleForTest();
+	events.clear();
+	bridge.OnUiTick();
+	bool sawNoCoverReady = false;
+	for (const auto& evText : events)
+	{
+		const auto ev = ParseJson(evText);
+		if (ev.Find("name") && ev.Find("name")->stringValue == "library.coverReady")
+		{
+			const auto* d = ev.Find("payload");
+			if (d && d->Find("key")->stringValue == "track-no-cover" &&
+				!d->Find("hasCover")->boolValue &&
+				d->Find("coverDataUri")->stringValue.empty())
+			{
+				sawNoCoverReady = true;
+			}
+		}
+	}
+	Check(sawNoCoverReady, "library.coverReady reports negative cache result");
+
+	const auto negHit = ParseJson(bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":5,\"type\":\"request\",\"method\":\"library.getCover\",\"params\":{\"key\":\"track-no-cover\"}}"));
+	Check(negHit.Find("ok")->boolValue &&
+		!negHit.Find("result")->Find("pending")->boolValue &&
+		!negHit.Find("result")->Find("hasCover")->boolValue,
+		"repeated lookup for missing cover returns cached negative hit");
+	Check(resolveCalls.load() == callsAfterPositive + 1,
+		"negative cache avoids redundant resolver invocations");
+
+	// 3. library.refresh invalidates cached entries.
+	bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":6,\"type\":\"request\",\"method\":\"library.refresh\",\"params\":{}}");
+	const auto afterRefresh = ParseJson(bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":7,\"type\":\"request\",\"method\":\"library.getCover\",\"params\":{\"key\":\"track-with-cover\"}}"));
+	Check(afterRefresh.Find("ok")->boolValue && afterRefresh.Find("result")->Find("pending")->boolValue,
+		"library.refresh invalidates cached cover entries");
+	cache.WaitForIdleForTest();
+	cache.Stop();
+}
+
+static void WriteRootOriginVmd(const std::filesystem::path& path, uint32_t extraFillerBones,
+	bool includeParentRotation, uint32_t morphFrames, uint32_t cameraFrames)
+{
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
+	char header[30]{};
+	std::memcpy(header, "Vocaloid Motion Data 0002", 25);
+	out.write(header, 30);
+	char model[20]{};
+	out.write(model, 20);
+
+	auto writeBoneRecord = [&](const char* nameBytes, size_t nameLen, uint32_t frame,
+		float px, float py, float pz, float rx, float ry, float rz, float rw) {
+		char rec[111]{};
+		std::memcpy(rec, nameBytes, (std::min)(nameLen, size_t{15}));
+		std::memcpy(rec + 15, &frame, 4);
+		float pos[3]{px, py, pz};
+		float rot[4]{rx, ry, rz, rw};
+		std::memcpy(rec + 19, pos, 12);
+		std::memcpy(rec + 31, rot, 16);
+		out.write(rec, 111);
+	};
+
+	const uint32_t rootRecordCount = 3 + (includeParentRotation ? 1u : 0u);
+	const uint32_t boneCount = extraFillerBones + rootRecordCount;
+	out.write(reinterpret_cast<const char*>(&boneCount), 4);
+
+	// Out-of-order later frame before frame 0, to verify min-frame selection.
+	writeBoneRecord("\x83\x5A\x83\x93\x83\x5E\x81\x5B", 8, 12, 99.0f, 99.0f, 99.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+	for (uint32_t i = 0; i < extraFillerBones; ++i)
+	{
+		writeBoneRecord("UpperBody", 9, i, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+	}
+	if (includeParentRotation)
+	{
+		// Rotate +90 deg around Y in MMD (sin(45) = 0.70710678, cos(45) = 0.70710678)
+		const float s = 0.70710678f;
+		writeBoneRecord("\x91\x53\x82\xC4\x82\xCC\x90\x65", 8, 0, 2.0f, 0.0f, 0.0f, 0.0f, s, 0.0f, s);
+	}
+	// センター at frame 0: (10, 2, -5) in MMD
+	writeBoneRecord("\x83\x5A\x83\x93\x83\x5E\x81\x5B", 8, 0, 10.0f, 2.0f, -5.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+	// グルーブ at frame 0: (0, 1, 0) in MMD
+	writeBoneRecord("\x83\x4F\x83\x8B\x81\x5B\x83\x75", 8, 0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+
+	out.write(reinterpret_cast<const char*>(&morphFrames), 4);
+	for (uint32_t i = 0; i < morphFrames; ++i)
+	{
+		char mrec[23]{};
+		std::memcpy(mrec, "blink", 5);
+		out.write(mrec, 23);
+	}
+	out.write(reinterpret_cast<const char*>(&cameraFrames), 4);
+	for (uint32_t i = 0; i < cameraFrames; ++i)
+	{
+		char crec[61]{};
+		out.write(crec, 61);
+	}
+}
+
+static void TestPerSlotTimingAndRootOriginProbe()
+{
+	BeginTest("per_slot_timing_and_root_origin_probe");
+	namespace fs = std::filesystem;
+	const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+	const fs::path root = fs::temp_directory_path() / ("gaku_webpanel_slot_timing_" + std::to_string(stamp));
+	fs::create_directories(root);
+
+	const fs::path vmdLarge = root / "large_center.vmd";
+	const fs::path vmdRotated = root / "rotated_parent.vmd";
+	const fs::path vmdFacial = root / "facial_only.vmd";
+	const fs::path vmdCam = root / "cam_only.vmd";
+	WriteRootOriginVmd(vmdLarge, 5000, false, 3, 0);
+	WriteRootOriginVmd(vmdRotated, 10, true, 0, 0);
+	WriteSyntheticVmd(vmdFacial, 0, 2, 0);
+	WriteSyntheticVmd(vmdCam, 0, 0, 4);
+
+	Fixture f;
+	const std::string probePaths = "[" + JString(MotionPathToUtf8(vmdLarge)) + "," +
+		JString(MotionPathToUtf8(vmdRotated)) + "," + JString(MotionPathToUtf8(vmdFacial)) + "," +
+		JString(MotionPathToUtf8(vmdCam)) + "]";
+	const auto probeRes = f.ReqJson("library.probeFiles", "{\"paths\":" + probePaths + "}");
+	Check(probeRes.Find("ok") && probeRes.Find("ok")->boolValue, "probeFiles succeeds for rootOrigin VMDs");
+	const auto* probes = probeRes.Find("result") ? probeRes.Find("result")->Find("probes") : nullptr;
+	Check(probes && probes->Size() == 4, "4 probes returned");
+	if (probes && probes->Size() == 4)
+	{
+		const auto* p0 = probes->At(0);
+		Check(p0->Find("hasRootOrigin") && p0->Find("hasRootOrigin")->boolValue &&
+			p0->Find("morphFrames") && p0->Find("morphFrames")->numberValue == 3.0 &&
+			p0->Find("bodyBoneFrames") && p0->Find("bodyBoneFrames")->numberValue == 5003.0,
+			"large >4096-frame VMD scans all bones and reads trailing morphFrames");
+		const auto* r0 = p0->Find("rootOrigin");
+		Check(r0 &&
+			std::fabs(r0->Find("x")->numberValue - (-10.0 * 0.07795)) < 1e-4 &&
+			std::fabs(r0->Find("y")->numberValue - (3.0 * 0.07795)) < 1e-4 &&
+			std::fabs(r0->Find("z")->numberValue - (5.0 * 0.07795)) < 1e-4,
+			"frame-0 Center + Groove converts to Unity rootOrigin * 0.07795 (ignoring later frame 12)");
+
+		const auto* p1 = probes->At(1);
+		const auto* r1 = p1->Find("rootOrigin");
+		// 全ての親 MMD pos=(2,0,0) -> Unity (-2,0,0); +90Y rot rotates Center Unity (-10,2,5) -> (5,2,10); total=(3,3,10)*0.07795
+		Check(p1->Find("hasRootOrigin")->boolValue && r1 &&
+			std::fabs(r1->Find("x")->numberValue - (3.0 * 0.07795)) < 1e-3 &&
+			std::fabs(r1->Find("y")->numberValue - (3.0 * 0.07795)) < 1e-3 &&
+			std::fabs(r1->Find("z")->numberValue - (10.0 * 0.07795)) < 1e-3,
+			"rotated parent hierarchy composes Center translation into Unity rootOrigin");
+
+		const auto* p2 = probes->At(2);
+		const auto* p3 = probes->At(3);
+		Check(p2->Find("hasRootOrigin") && !p2->Find("hasRootOrigin")->boolValue &&
+			p3->Find("hasRootOrigin") && !p3->Find("hasRootOrigin")->boolValue,
+			"facial-only and camera-only VMDs report hasRootOrigin=false");
+	}
+
+	// library.import parses per-position timing and hasExplicitPlacement, and syncs slot 1 into request.timing
+	f.ClearCommands();
+	const std::string groupImportReq = "{\"request\":{\"title\":\"PerSlot\",\"editKey\":\"\","
+		"\"fps\":30,\"clearAudio\":true,"
+		"\"timing\":{\"motion\":{\"speed\":1.0,\"offsetSeconds\":0.0},\"facial\":{\"speed\":1.0,\"offsetSeconds\":0.0},"
+		"\"camera\":{\"speed\":1.25,\"offsetSeconds\":0.5},\"audio\":{\"speed\":0.9,\"offsetSeconds\":-0.25}},"
+		"\"positions\":["
+		"{\"slot\":1,\"motionFile\":" + JString(MotionPathToUtf8(vmdLarge)) +
+		",\"x\":0,\"y\":0,\"z\":0,\"yawDegrees\":0,\"hasExplicitPlacement\":false,"
+		"\"timing\":{\"motion\":{\"speed\":1.5,\"offsetSeconds\":0.4},\"facial\":{\"speed\":0.8,\"offset_seconds\":-0.2}}},"
+		"{\"slot\":2,\"motionFile\":" + JString(MotionPathToUtf8(vmdRotated)) +
+		",\"x\":1.25,\"y\":0,\"z\":-0.5,\"yawDegrees\":30,\"hasExplicitPlacement\":true,"
+		"\"timing\":{\"motion\":{\"speed\":0.75,\"offset_seconds\":1.2},\"facial\":{\"speed\":2.0,\"offsetSeconds\":0.1}}},"
+		"{\"slot\":3,\"motionFile\":" + JString(MotionPathToUtf8(vmdLarge)) +
+		",\"x\":-1.25,\"y\":0,\"z\":-0.5,\"yawDegrees\":-30}"
+		"]}}";
+	Check(f.Ok(f.Req("library.import", groupImportReq)), "group library.import with per-slot timing accepted");
+	const auto* cmd = f.FindCommand(Core::GuiAction::Import);
+	Check(cmd && cmd->import.positions.size() == 3, "3 import position slots queued");
+	if (cmd && cmd->import.positions.size() == 3)
+	{
+		const auto& s1 = cmd->import.positions[0];
+		const auto& s2 = cmd->import.positions[1];
+		const auto& s3 = cmd->import.positions[2];
+		Check(s1.hasTiming && !s1.hasExplicitPlacement &&
+			std::fabs(s1.motionTiming.speed - 1.5f) < 1e-5f && std::fabs(s1.motionTiming.offsetSeconds - 0.4f) < 1e-5f &&
+			std::fabs(s1.facialTiming.speed - 0.8f) < 1e-5f && std::fabs(s1.facialTiming.offsetSeconds - (-0.2f)) < 1e-5f,
+			"slot 1 per-slot timing and hasExplicitPlacement parsed");
+		Check(s2.hasTiming && s2.hasExplicitPlacement &&
+			std::fabs(s2.motionTiming.speed - 0.75f) < 1e-5f && std::fabs(s2.motionTiming.offsetSeconds - 1.2f) < 1e-5f &&
+			std::fabs(s2.facialTiming.speed - 2.0f) < 1e-5f && std::fabs(s2.facialTiming.offsetSeconds - 0.1f) < 1e-5f,
+			"slot 2 per-slot timing and hasExplicitPlacement=true parsed");
+		Check(s3.hasTiming &&
+			std::fabs(s3.motionTiming.speed - 1.0f) < 1e-5f && std::fabs(s3.facialTiming.speed - 1.0f) < 1e-5f,
+			"slot 3 on new import inherits top-level timing when timingValue supplied");
+		Check(std::fabs(cmd->import.timing.motion.speed - 1.5f) < 1e-5f &&
+			std::fabs(cmd->import.timing.motion.offsetSeconds - 0.4f) < 1e-5f &&
+			std::fabs(cmd->import.timing.facial.speed - 0.8f) < 1e-5f &&
+			std::fabs(cmd->import.timing.camera.speed - 1.25f) < 1e-5f &&
+			std::fabs(cmd->import.timing.audio.speed - 0.9f) < 1e-5f,
+			"positions[0] timing syncs into request.timing motion/facial while camera & audio remain global");
+	}
+
+	// Invalid slot timing rejected
+	const std::string badSlotTimingReq = "{\"request\":{\"title\":\"BadSlotTiming\",\"editKey\":\"\","
+		"\"fps\":30,"
+		"\"positions\":[{\"slot\":1,\"motionFile\":" + JString(MotionPathToUtf8(vmdLarge)) +
+		",\"timing\":{\"motion\":{\"speed\":-0.5,\"offsetSeconds\":0}}}]}}";
+	Check(f.ErrorCode(f.Req("library.import", badSlotTimingReq)) == "invalid_params",
+		"negative per-slot speed rejected");
+
+	// Edit mode: omitted slot timing keeps hasTiming=false even if top-level timing is supplied
+	f.AddSyntheticLibrary();
+	f.core.motions[0].isGroup = true;
+	f.core.motions[0].positionCount = 2;
+	f.core.motions[0].timing.motion = {1.1f, 0.2f};
+	f.core.motions[0].timing.facial = {1.2f, -0.3f};
+	MotionPositionEntry pe1{1, 0, 0, 0, 0, true, false};
+	pe1.motionTiming = {1.4f, 0.5f}; pe1.facialTiming = {0.9f, 0.1f}; pe1.hasTiming = true;
+	MotionPositionEntry pe2{2, 1, 0, 0, 45, true, true};
+	pe2.motionTiming = {0.6f, 2.0f}; pe2.facialTiming = {1.8f, -0.5f}; pe2.hasTiming = true;
+	MotionPositionEntry pe3{3, -1, 0, 0, -45, true, false}; // hasTiming=false -> fallback to track timing
+	f.core.motions[0].positions = {pe1, pe2, pe3};
+
+	f.ClearCommands();
+	const std::string editSlotReq = "{\"request\":{\"title\":\"Alpha\",\"editKey\":\"alpha\","
+		"\"fps\":0,\"timing\":{\"camera\":{\"speed\":1.5,\"offsetSeconds\":0}},"
+		"\"positions\":[{\"slot\":1,\"preserveExisting\":true,"
+		"\"timing\":{\"motion\":{\"speed\":2.0,\"offsetSeconds\":0.3},\"facial\":{\"speed\":1.0,\"offsetSeconds\":0}}},"
+		"{\"slot\":2,\"preserveExisting\":true}]}}";
+	Check(f.Ok(f.Req("library.import", editSlotReq)), "edit with selective slot timing accepted");
+	const auto* editCmd = f.FindCommand(Core::GuiAction::Import);
+	Check(editCmd && editCmd->import.positions.size() == 2 &&
+		editCmd->import.positions[0].hasTiming && !editCmd->import.positions[1].hasTiming,
+		"edit mode sets hasTiming=true for explicit slot and false for omitted slot");
+
+	// library.startEdit and state.get return per-slot timing in positions[]
+	const auto startEdit = f.ReqJson("library.startEdit", "{\"key\":\"alpha\",\"revision\":5}");
+	Check(startEdit.Find("ok") && startEdit.Find("ok")->boolValue, "startEdit succeeds for group track");
+	const auto* editPos = startEdit.Find("result") ? startEdit.Find("result")->Find("positions") : nullptr;
+	Check(editPos && editPos->Size() == 3, "startEdit returns 3 positions");
+	if (editPos && editPos->Size() == 3)
+	{
+		const auto* t1 = editPos->At(1)->Find("timing");
+		const auto* t2 = editPos->At(2)->Find("timing");
+		Check(t1 && std::fabs(t1->Find("motion")->Find("speed")->numberValue - 0.6) < 1e-4 &&
+			std::fabs(t1->Find("motion")->Find("offsetSeconds")->numberValue - 2.0) < 1e-4 &&
+			std::fabs(t1->Find("facial")->Find("speed")->numberValue - 1.8) < 1e-4,
+			"startEdit serializes explicit slot 2 timing");
+		Check(t2 && std::fabs(t2->Find("motion")->Find("speed")->numberValue - 1.1) < 1e-4 &&
+			std::fabs(t2->Find("facial")->Find("speed")->numberValue - 1.2) < 1e-4,
+			"startEdit serializes fallback track timing for slot without explicit timing");
+	}
+	const auto stateSnap = f.ReqJson("state.get");
+	const auto* libPos = stateSnap.Find("result")->Find("library")->Find("entries")->At(0)->Find("positions");
+	Check(libPos && libPos->Size() == 3 &&
+		libPos->At(1)->Find("timing") != nullptr &&
+		std::fabs(libPos->At(1)->Find("timing")->Find("motion")->Find("speed")->numberValue - 0.6) < 1e-4,
+		"state.get library positions[] exposes per-slot timing");
+
+	std::error_code ec;
+	fs::remove_all(root, ec);
+}
+
 int main()
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -1644,7 +2033,6 @@ int main()
 	TestScrubResetOnPermissionLoss();
 	TestGetAssetsCandidates();
 	TestLibraryImportProbe();
-	TestEnsembleContracts();
 	TestStageNodes();
 	TestBoneOverrides();
 	TestGazeSettings();
@@ -1655,6 +2043,9 @@ int main()
 	TestAudioPluginClientQueryCopiesStruct();
 	TestPlayingTickThrottlingAndClockEvents();
 	TestCoverEditingScreenshotAndDuplicateTitleImport();
+	TestM4PortraitsAndFormation();
+	TestAsyncTrackCoverCache();
+	TestPerSlotTimingAndRootOriginProbe();
 	std::printf("\nweb-panel bridge contracts: %d passed, %d failed\n", g_pass, g_fail);
 	return g_fail == 0 ? 0 : 1;
 }
