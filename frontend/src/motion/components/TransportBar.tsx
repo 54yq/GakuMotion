@@ -1,5 +1,6 @@
 import * as React from 'react'
 import {
+  RiEyeFill,
   RiOrderPlayFill,
   RiPauseFill,
   RiPlayFill,
@@ -66,6 +67,7 @@ export function TransportBar() {
   const seekStepSeconds = useMotionStore((state) => state.seekStepSeconds)
   const precisionOpen = useMotionStore((state) => state.precisionPanelOpen)
   const precisionPinned = useMotionStore((state) => state.precisionPanelPinned)
+  const scrubActive = useMotionStore((state) => state.scrub.active)
   const cameraModeIndex = useMotionStore(() => motionStore.cameraQuickModeIndex())
 
   const supports = React.useCallback((method: string) => capabilities.includes(method), [capabilities])
@@ -251,6 +253,19 @@ export function TransportBar() {
                 onClick={() => void motionStore.stop()}
               >
                 <RiStopFill className="size-[18px]" />
+              </Button>
+            </IconTooltip>
+            <IconTooltip label="预览第一帧：暂停并定位到当前动作的起始帧">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-8 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                aria-label="预览第一帧"
+                disabled={!hasClip || !supports('player.seekFrame') || scrubActive}
+                onClick={() => void motionStore.seekFrame('0')}
+              >
+                <RiEyeFill className="size-4" />
               </Button>
             </IconTooltip>
             {!transportSupported && <PendingBadge />}
