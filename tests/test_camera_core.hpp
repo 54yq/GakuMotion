@@ -18,6 +18,8 @@ static void TestCameraCoreWorkflow(const std::string& repoRoot)
 	settings.followTarget = CameraFollowTarget::Head;
 	settings.followFov = 51;
 	settings.vmdRangeScale = 0.75f;
+	settings.vmdScaleAroundActor = true;
+	settings.followPlacementYaw = true;
 	settings.studioFocusMode = StudioFocusMode::FixedDistance;
 	settings.studioFocusDistance = 3.25f;
 	core.QueueCameraSettings(settings);
@@ -35,8 +37,9 @@ static void TestCameraCoreWorkflow(const std::string& repoRoot)
 	      "independent pursuit rates and displacement fractions survive camera.json round-trip");
 	Check(reopened.camera.settings.followTarget == CameraFollowTarget::Head,
 	      "selected camera follow body part survives camera.json round-trip");
-	Check(reopened.camera.settings.vmdRangeScale == 0.75f,
-	      "VMD range scale survives camera.json round-trip");
+	Check(reopened.camera.settings.vmdRangeScale == 0.75f && reopened.camera.settings.vmdScaleAroundActor &&
+	      reopened.camera.settings.followPlacementYaw,
+	      "VMD range scale, around-actor flag, and followPlacementYaw survive camera.json round-trip");
 	Check(reopened.camera.settings.studioFocusMode == StudioFocusMode::FixedDistance &&
 	      reopened.camera.settings.studioFocusDistance == 3.25f,
 	      "single-actor focus settings survive camera.json round-trip");
@@ -276,6 +279,58 @@ static void TestCameraCoreWorkflow(const std::string& repoRoot)
 	WriteTextFile(targetConfig.path, RuntimeConfig::DefaultTemplate());
 	RuntimeConfig targetDefaults;
 	targetDefaults.path = targetConfig.path;
-	Check(targetDefaults.Reload() && targetDefaults.camera.followTarget == CameraFollowTarget::Hips,
-	      "generated camera template declares the hips follow target");
+	Check(targetDefaults.Reload() && targetDefaults.camera.followTarget == CameraFollowTarget::Hips &&
+	      !targetDefaults.camera.followPlacementYaw && !targetDefaults.camera.vmdScaleAroundActor,
+	      "generated camera template declares the hips follow target and optical/yaw defaults");
+
+	BeginTest("stage camera range and occlusion culling lease");
+	{
+		static float mockFarClip = 50.0f;
+		static bool mockOcclusion = true;
+		static bool mockFailRestore = false;
+		mockFarClip = 50.0f;
+		mockOcclusion = true;
+		mockFailRestore = false;
+		void* fakeCamera = reinterpret_cast<void*>(0xCAFE);
+		StageManager sm;
+		sm.api.fnCameraGetMain = []() -> void* { return reinterpret_cast<void*>(0xCAFE); };
+		sm.api.fnCameraGetFarClip = [](void*) -> float { return mockFarClip; };
+		sm.api.fnCameraSetFarClip = [](void*, float v) -> bool {
+			if (mockFailRestore) return false;
+			mockFarClip = v;
+			return true;
+		};
+		sm.api.fnCameraTryGetOcclusion = [](void*, bool& out) -> bool {
+			out = mockOcclusion;
+			return true;
+		};
+		sm.api.fnCameraSetOcclusion = [](void*, bool v) -> bool {
+			if (mockFailRestore) return false;
+			mockOcclusion = v;
+			return true;
+		};
+
+		// Close range (< current 50m) with occlusion kept on leaves native camera untouched.
+		sm.SyncCameraRange(fakeCamera, true, 30.0f, false);
+		Check(!sm.HasCustomizations() && mockFarClip == 50.0f && mockOcclusion,
+		      "camera range stays unowned when native farClip suffices and occlusion disable is unneeded");
+
+		// Expanding beyond native farClip + disabling occlusion claims ownership and restores cleanly.
+		sm.SyncCameraRange(fakeCamera, true, 125.0f, true);
+		Check(sm.HasCustomizations() && mockFarClip == 140.0f && !mockOcclusion,
+		      "SyncCameraRange expands farClipPlane and disables occlusionCulling when required");
+		Check(sm.SetInjectionEnabled(false, fakeCamera) && !sm.HasCustomizations() &&
+		      std::fabs(mockFarClip - 50.0f) < 1e-4f && mockOcclusion,
+		      "SetInjectionEnabled(false) restores exact farClipPlane and occlusionCulling");
+
+		// Capture safety refuses to clear ownership when restore fails.
+		sm.SyncCameraRange(fakeCamera, true, 125.0f, true);
+		mockFailRestore = true;
+		Check(!sm.SetInjectionEnabled(false, fakeCamera) && sm.HasCustomizations(),
+		      "failed camera range restore keeps stage suspension dirty for capture gate");
+		mockFailRestore = false;
+		Check(sm.SetInjectionEnabled(false, fakeCamera) && !sm.HasCustomizations() &&
+		      std::fabs(mockFarClip - 50.0f) < 1e-4f && mockOcclusion,
+		      "subsequent restore succeeds and clears stage camera range lease");
+	}
 }

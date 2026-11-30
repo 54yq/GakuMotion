@@ -165,6 +165,23 @@ export function CameraPage() {
             <span className="text-warning">当前曲目没有可用运镜轨道，VMD 模式将保持固定机位。</span>
           )}
         </div>
+
+        <div className="flex items-center justify-between gap-3 border-t border-border/60 px-3.5 py-2.5">
+          <div className="space-y-0.5">
+            <Label htmlFor="camera-follow-placement-yaw" className="cursor-pointer text-sm font-medium">
+              镜头随主角色朝向
+            </Label>
+            <p className="text-xs text-muted-foreground">
+              开启后，镜头位置和方向跟随主角色的站位朝向；保存镜头设置后可长期保留。
+            </p>
+          </div>
+          <Checkbox
+            id="camera-follow-placement-yaw"
+            checked={draft.followPlacementYaw}
+            disabled={disabled || !draft.enabled}
+            onCheckedChange={(checked) => patch({ followPlacementYaw: checked === true })}
+          />
+        </div>
       </PropertySection>
 
       {draft.enabled && (
@@ -181,7 +198,18 @@ export function CameraPage() {
             }
           >
             {userMode === 0 && (
-              <div className="space-y-1.5 px-3.5 py-2.5">
+              <div className="space-y-2.5 px-3.5 py-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <Label htmlFor="camera-vmd-scale-around-actor" className="cursor-pointer text-sm font-medium">
+                    按角色中心缩放轨迹
+                  </Label>
+                  <Checkbox
+                    id="camera-vmd-scale-around-actor"
+                    checked={draft.vmdScaleAroundActor}
+                    disabled={disabled}
+                    onCheckedChange={(checked) => patch({ vmdScaleAroundActor: checked === true })}
+                  />
+                </div>
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-foreground">VMD 运镜范围</span>
                   <span className="font-semibold tabular-nums text-primary">
@@ -198,7 +226,9 @@ export function CameraPage() {
                   onValueChange={([value]) => patch({ vmdRangeScale: value })}
                 />
                 <p className="text-xs leading-relaxed text-muted-foreground">
-                  以角色附近为中心缩小轨迹；会改变构图，不能保证避免穿模。点击下方保存镜头设置可保留。
+                  {draft.vmdScaleAroundActor
+                    ? '以角色附近为中心缩小轨迹；会改变构图，不能保证避免穿模。点击下方保存镜头设置可保留。'
+                    : '默认光学变焦（按等效焦距缩放视野并保持机位不变）；勾选上方可改为围绕角色缩放轨迹。'}
                 </p>
               </div>
             )}

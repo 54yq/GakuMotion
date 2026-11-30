@@ -257,6 +257,8 @@ export function normalizeCameraState(raw: CameraState): CameraState {
     ...DEFAULT_CAMERA_SETTINGS,
     ...raw.settings,
     followSlotIndex: asNum(sObj.followSlotIndex, DEFAULT_CAMERA_SETTINGS.followSlotIndex),
+    followPlacementYaw: asBool(sObj.followPlacementYaw, DEFAULT_CAMERA_SETTINGS.followPlacementYaw),
+    vmdScaleAroundActor: asBool(sObj.vmdScaleAroundActor, DEFAULT_CAMERA_SETTINGS.vmdScaleAroundActor),
     studioFocusMode: Number.isInteger(focusMode) && focusMode >= 0 && focusMode < STUDIO_FOCUS_MODES.length
       ? focusMode
       : DEFAULT_CAMERA_SETTINGS.studioFocusMode,

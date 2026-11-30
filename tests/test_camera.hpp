@@ -348,20 +348,32 @@ static void TestCameraController(const std::string& repoRoot)
 		anchored.Tick(true, 0, .016f, actor);
 		Check(std::fabs(actual.position.x - 10.4f) < 1e-5f && std::fabs(actual.position.y - 2.23f) < 1e-5f,
 		      "VMD path captures the same XYZ placement anchor as the actor");
-		Check(anchored.settings.vmdRangeScale == 1.0f && actual.orthographicSize == local.orthographicSize,
-		      "default VMD range leaves the original camera path and focus size unchanged");
+		Check(anchored.settings.vmdRangeScale == 1.0f && !anchored.settings.vmdScaleAroundActor &&
+		      !anchored.settings.followPlacementYaw && actual.orthographicSize == local.orthographicSize,
+		      "default VMD range leaves the original camera path, focus size, and yaw behavior unchanged");
 		anchored.settings.vmdRangeScale = 0.5f;
+		anchored.Tick(true, 0, .016f, actor);
+		constexpr float kHalfRadians = 0.00872664626f;
+		const float expectedOpticalFov = std::atan(std::tan(local.fov * kHalfRadians) * 0.5f) / kHalfRadians;
+		Check(std::fabs(actual.position.x - 10.4f) < 1e-5f &&
+		      std::fabs(actual.position.y - 2.23f) < 1e-5f && std::fabs(actual.position.z - 15.38f) < 1e-5f &&
+		      std::fabs(actual.orthographicSize - local.orthographicSize * 0.5f) < 1e-5f &&
+		      std::fabs(actual.fov - expectedOpticalFov) < 1e-4f &&
+		      std::fabs(Quaternion::Dot(actual.rotation, local.rotation)) > .99999f,
+		      "default VMD range optical zoom preserves world position and orientation while scaling FOV and ortho size");
+		anchored.settings.vmdScaleAroundActor = true;
 		anchored.Tick(true, 0, .016f, actor);
 		Check(std::fabs(actual.position.x - 10.4f) < 1e-5f &&
 		      std::fabs(actual.position.y - 1.73f) < 1e-5f && std::fabs(actual.position.z - 17.38f) < 1e-5f &&
 		      std::fabs(actual.orthographicSize - local.orthographicSize * 0.5f) < 1e-5f &&
 		      actual.fov == local.fov && std::fabs(Quaternion::Dot(actual.rotation, local.rotation)) > .99999f,
-		      "VMD range scales around a fixed actor-local pivot and scales focus distance without changing rotation or FOV");
+		      "around-actor VMD range scales around a fixed actor-local pivot without changing rotation or FOV");
 		anchored.settings.vmdOffset = {0.5f, -0.2f, 1.0f};
 		anchored.Tick(true, 0, .016f, actor);
 		Check(std::fabs(actual.position.x - 10.9f) < 1e-5f && std::fabs(actual.position.y - 1.53f) < 1e-5f &&
 		      std::fabs(actual.position.z - 18.38f) < 1e-5f,
 		      "VMD manual position offsets are not scaled with the track");
+		anchored.settings.vmdScaleAroundActor = false;
 		anchored.settings.vmdRangeScale = 1.0f;
 		anchored.settings.vmdOffset = {0.5f, -0.2f, 1.0f};
 		anchored.Tick(true, 0, .016f, actor);
@@ -381,6 +393,26 @@ static void TestCameraController(const std::string& repoRoot)
 		anchored.Tick(true, .048f, .016f, actor);
 		Check(std::fabs(actual.position.x - 13.4f) < 1e-5f,
 		      "hips following includes actual animated root displacement");
+
+		anchored.settings.followActor = false;
+		anchored.Tick(true, 0, .016f, actor, 0, 90.0f);
+		Check(std::fabs(actual.position.x - 11.4f) < 1e-5f && std::fabs(actual.position.z - 15.38f) < 1e-5f,
+		      "placement yaw does not rotate VMD camera when followPlacementYaw is disabled");
+		anchored.settings.followPlacementYaw = true;
+		anchored.Tick(true, 0, .016f, actor, 0, 90.0f);
+		const Quaternion expectedYaw90 = Quaternion::FromEulerDegreesXYZ(0.0f, 90.0f, 0.0f);
+		Check(std::fabs(actual.position.x - (11.4f - 4.0f)) < 1e-4f &&
+		      std::fabs(actual.position.y - 2.23f) < 1e-4f &&
+		      std::fabs(actual.position.z - 19.38f) < 1e-4f &&
+		      std::fabs(Quaternion::Dot(actual.rotation, expectedYaw90)) > .9999f,
+		      "enabling followPlacementYaw dynamically rotates an active VMD camera around the actor anchor");
+		anchored.settings.mode = CameraMode::Follow;
+		anchored.settings.followBehavior = FollowBehavior::FollowMove;
+		anchored.settings.followOffset = {0, 0.6f, 3.0f};
+		anchored.Tick(true, 0, .016f, actor, 0, 90.0f);
+		Check(std::fabs(actual.position.x - (placedHips.x + 3.0f)) < 1e-4f &&
+		      std::fabs(actual.position.z - placedHips.z) < 1e-4f,
+		      "followPlacementYaw rotates Follow mode offset basis around the actor");
 		anchored.Release();
 	}
 

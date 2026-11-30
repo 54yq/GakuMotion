@@ -190,6 +190,7 @@ namespace GakuMotion::webpanel
 			!intField("followTarget", followTarget, 0, 2) ||
 			!intField("followSlotIndex", settings.followSlotIndex, -1, 1024) ||
 			!boolField("followActor", settings.followActor) ||
+			!boolField("followPlacementYaw", settings.followPlacementYaw) ||
 			!boolField("limitToScene", settings.limitToScene) ||
 			!vecField("boundsMin", settings.boundsMin) ||
 			!vecField("boundsMax", settings.boundsMax) ||
@@ -197,6 +198,7 @@ namespace GakuMotion::webpanel
 			!vecField("targetOffset", settings.targetOffset) ||
 			!vecField("vmdOffset", settings.vmdOffset) ||
 			!floatField("vmdRangeScale", settings.vmdRangeScale) ||
+			!boolField("vmdScaleAroundActor", settings.vmdScaleAroundActor) ||
 			!vecField("followFactor", settings.followFactor) ||
 			!vecField("followRate", settings.followRate) ||
 			!floatField("followFov", settings.followFov) ||

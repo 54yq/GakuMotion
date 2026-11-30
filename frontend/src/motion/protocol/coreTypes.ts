@@ -192,6 +192,7 @@ export interface CameraSettings {
   followTarget: number
   followSlotIndex: number
   followActor: boolean
+  followPlacementYaw: boolean
   limitToScene: boolean
   boundsMin: Vector3
   boundsMax: Vector3
@@ -199,6 +200,7 @@ export interface CameraSettings {
   targetOffset: Vector3
   vmdOffset: Vector3
   vmdRangeScale: number
+  vmdScaleAroundActor: boolean
   followFactor: Vector3
   followRate: Vector3
   followFov: number

@@ -166,6 +166,7 @@ namespace GakuMotion
 			<< ",\n    \"follow_target\": \"" << CameraFollowTargetName(s.followTarget) << '"'
 			<< ",\n    \"follow_slot_index\": " << s.followSlotIndex
 			<< ",\n    \"follow_actor\": " << (s.followActor ? "true" : "false")
+			<< ",\n    \"follow_placement_yaw\": " << (s.followPlacementYaw ? "true" : "false")
 			<< ",\n    \"limit_to_scene\": " << (s.limitToScene ? "true" : "false") << ",\n    \"bounds_min\": ";
 		vector(s.boundsMin);
 		out << ",\n    \"bounds_max\": ";
@@ -182,6 +183,7 @@ namespace GakuMotion
 		vector(s.followRate);
 		out << ",\n    \"follow_fov\": " << jsonlite::FormatNumber(s.followFov, 6)
 			<< ",\n    \"vmd_range_scale\": " << jsonlite::FormatNumber(s.vmdRangeScale, 6)
+			<< ",\n    \"vmd_scale_around_actor\": " << (s.vmdScaleAroundActor ? "true" : "false")
 			<< ",\n    \"actor_shadow_experiment_mode\": " << s.actorShadowExperimentMode
 			<< ",\n    \"studio_focus_mode\": " << static_cast<int>(s.studioFocusMode)
 			<< ",\n    \"studio_focus_distance\": " << jsonlite::FormatNumber(s.studioFocusDistance, 6)

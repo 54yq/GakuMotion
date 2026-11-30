@@ -261,7 +261,10 @@ static void TestStateSnapshot()
 	Check(result->Find("motionsRoot")->stringValue == "synthetic/motions", "motionsRoot exposed");
 	Check(result->Find("permission")->Find("injectionAllowed")->boolValue, "permission allowed");
 	Check(result->IntPath("camera.settings.studioFocusMode", -1) == 1 &&
-		result->FloatPath("camera.settings.studioFocusDistance", 0) == 2.0f, "camera snapshot publishes solo focus defaults");
+		result->FloatPath("camera.settings.studioFocusDistance", 0) == 2.0f &&
+		!result->BoolPath("camera.settings.followPlacementYaw", true) &&
+		!result->BoolPath("camera.settings.vmdScaleAroundActor", true),
+		"camera snapshot publishes solo focus, yaw, and VMD zoom defaults");
 }
 
 static void TestTransportQueue()
@@ -384,10 +387,11 @@ static void TestCameraStage()
 {
 	BeginTest("camera_stage");
 	Fixture f;
-	Check(f.Ok(f.Req("camera.set", R"({"settings":{"mode":2,"followActor":true,"followFov":50,"studioFocusMode":3,"studioFocusDistance":4.25}})")),
+	Check(f.Ok(f.Req("camera.set", R"({"settings":{"mode":2,"followActor":true,"followPlacementYaw":true,"vmdScaleAroundActor":true,"followFov":50,"studioFocusMode":3,"studioFocusDistance":4.25}})")),
 		"camera.set accepted");
 	const auto* camera = f.FindCommand(Core::GuiAction::CameraSettings);
 	Check(camera && camera->cameraSettings.mode == CameraMode::Follow && camera->cameraSettings.followActor &&
+		camera->cameraSettings.followPlacementYaw && camera->cameraSettings.vmdScaleAroundActor &&
 		camera->cameraSettings.followFov == 50.0f && camera->cameraSettings.studioFocusMode == StudioFocusMode::FixedDistance &&
 		camera->cameraSettings.studioFocusDistance == 4.25f, "camera patch applied over current settings");
 	Check(f.ErrorCode(f.Req("camera.set", "{\"settings\":{\"mode\":9}}")) == "invalid_params",

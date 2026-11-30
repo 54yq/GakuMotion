@@ -147,6 +147,10 @@ namespace GakuMotion
 		using CameraGetClearFlagsFn = int (*)(void* camera);
 		using CameraSetBgColorFn = void (*)(void* camera, const float* color);
 		using CameraGetBgColorFn = void (*)(void* camera, float* outColor);
+		using CameraGetFarClipFn = float (*)(void* camera);
+		using CameraSetFarClipFn = bool (*)(void* camera, float farClip);
+		using CameraTryGetOcclusionFn = bool (*)(void* camera, bool& occlusion);
+		using CameraSetOcclusionFn = bool (*)(void* camera, bool occlusion);
 		using SetAmbientLightFn = void (*)(const float* color);
 		using GetTransformParentFn = void* (*)(void* transform);
 		using GetTransformChildCountFn = int (*)(void* transform);
@@ -171,6 +175,10 @@ namespace GakuMotion
 		CameraGetClearFlagsFn fnCameraGetClearFlags{nullptr};
 		CameraSetBgColorFn fnCameraSetBgColor{nullptr};
 		CameraGetBgColorFn fnCameraGetBgColor{nullptr};
+		CameraGetFarClipFn fnCameraGetFarClip{nullptr};
+		CameraSetFarClipFn fnCameraSetFarClip{nullptr};
+		CameraTryGetOcclusionFn fnCameraTryGetOcclusion{nullptr};
+		CameraSetOcclusionFn fnCameraSetOcclusion{nullptr};
 		SetAmbientLightFn fnSetAmbientLight{nullptr};
 		GetTransformParentFn fnGetParent{nullptr};
 		GetTransformChildCountFn fnGetChildCount{nullptr};
@@ -233,6 +241,14 @@ namespace GakuMotion
 		bool visibilityRefreshRequested{true};
 		int savedClearFlags{1};
 		float savedBgColor[4]{0.0f, 0.0f, 0.0f, 1.0f};
+		bool cameraRangeSaved{false};
+		bool cameraRangeConfirmed{false};
+		void* rangeCameraToken{nullptr};
+		float savedFarClip{0.0f};
+		float appliedFarClip{0.0f};
+		bool farClipModified{false};
+		bool savedOcclusion{false};
+		bool occlusionModified{false};
 
 		// 官方 / 自定义舞台挂载运行时状态
 		std::string mountedStageKey;
@@ -261,7 +277,8 @@ namespace GakuMotion
 			if (sceneNodesLease_ || sceneNodesRestorePending_ || settings.hideBackground || settings.greenScreenActive || settings.overrideCameraClear ||
 				!settings.lightingEffectsEnabled || settings.customNodeControl ||
 				!settings.customStageKey.empty() || !mountedStageKey.empty() || stageLoadRequested ||
-				stageUnloadRequested || backgroundCurrentlyHidden || !lightingCurrentlyEnabled || cameraStateSaved) return true;
+				stageUnloadRequested || backgroundCurrentlyHidden || !lightingCurrentlyEnabled || cameraStateSaved ||
+				cameraRangeSaved) return true;
 			for (const auto& c : candidates) if (c.injectionTouched || c.userMuted || c.currentlyActive != c.originalActive) return true;
 			return false;
 		}
@@ -556,6 +573,14 @@ namespace GakuMotion
 			cameraOriginalStateConfirmed = false;
 			savedCameraToken = nullptr;
 			cameraRestoreRequested = false;
+			cameraRangeSaved = false;
+			cameraRangeConfirmed = false;
+			rangeCameraToken = nullptr;
+			savedFarClip = 0.0f;
+			appliedFarClip = 0.0f;
+			farClipModified = false;
+			savedOcclusion = false;
+			occlusionModified = false;
 			currentSceneName.clear();
 			mountedStageKey.clear();
 			pendingStageKey.clear();
@@ -597,6 +622,98 @@ namespace GakuMotion
 			{
 				ApplyCameraClearFlags(camera, false);
 				cameraRestoreRequested = false;
+			}
+		}
+
+		// Unity main thread only. Expands farClipPlane when below targetDistance
+		// and optionally disables occlusion culling for mounted stages or distant
+		// camera positions, restoring both cleanly on stop/capture/exit.
+		void SyncCameraRange(void* camera, bool active, float targetDistance, bool disableOcclusion)
+		{
+			std::lock_guard<std::mutex> lock(stageMutex);
+			if (!active)
+			{
+				if (cameraRangeSaved)
+				{
+					suspensionRestored = RestoreCameraRangeLocked(camera) && suspensionRestored;
+				}
+				return;
+			}
+			if (!camera && api.fnCameraGetMain) camera = api.fnCameraGetMain();
+			if (!camera) return;
+			if (cameraRangeSaved && camera != rangeCameraToken)
+			{
+				if (!RestoreCameraRangeLocked(nullptr)) return;
+			}
+			if (!cameraRangeSaved)
+			{
+				rangeCameraToken = camera;
+				const bool farAvail = api.fnCameraGetFarClip && api.fnCameraSetFarClip;
+				const bool occAvail = api.fnCameraTryGetOcclusion && api.fnCameraSetOcclusion;
+				if (!farAvail && !occAvail)
+				{
+					rangeCameraToken = nullptr;
+					return;
+				}
+				savedFarClip = farAvail ? api.fnCameraGetFarClip(camera) : 0.0f;
+				savedOcclusion = false;
+				const bool occRead = occAvail && api.fnCameraTryGetOcclusion(camera, savedOcclusion);
+				cameraRangeConfirmed = (!farAvail || (std::isfinite(savedFarClip) && savedFarClip > 0.0f)) &&
+					(!occAvail || occRead);
+				if (!cameraRangeConfirmed)
+				{
+					rangeCameraToken = nullptr;
+					savedFarClip = 0.0f;
+					savedOcclusion = false;
+					return;
+				}
+				cameraRangeSaved = true;
+			}
+			if (!cameraRangeConfirmed || camera != rangeCameraToken) return;
+
+			if (api.fnCameraGetFarClip && api.fnCameraSetFarClip &&
+				std::isfinite(targetDistance) && targetDistance > 0.0f)
+			{
+				const float currentFar = api.fnCameraGetFarClip(camera);
+				if (std::isfinite(currentFar) && currentFar > 0.0f && currentFar < targetDistance)
+				{
+					if (!farClipModified || std::fabs(currentFar - appliedFarClip) > 0.01f)
+						savedFarClip = currentFar;
+					const float expanded = std::ceil((targetDistance + 10.0f) / 10.0f) * 10.0f;
+					if (api.fnCameraSetFarClip(camera, expanded))
+					{
+						const float readback = api.fnCameraGetFarClip(camera);
+						if (std::isfinite(readback) && std::fabs(readback - expanded) < 0.01f)
+						{
+							appliedFarClip = expanded;
+							farClipModified = true;
+						}
+					}
+				}
+			}
+			if (disableOcclusion && api.fnCameraTryGetOcclusion && api.fnCameraSetOcclusion)
+			{
+				bool occlusion = false;
+				if (api.fnCameraTryGetOcclusion(camera, occlusion) && occlusion)
+				{
+					if (api.fnCameraSetOcclusion(camera, false))
+					{
+						bool readback = true;
+						if (api.fnCameraTryGetOcclusion(camera, readback) && !readback)
+						{
+							savedOcclusion = true;
+							occlusionModified = true;
+						}
+					}
+				}
+			}
+			if (!farClipModified && !occlusionModified)
+			{
+				cameraRangeSaved = false;
+				cameraRangeConfirmed = false;
+				rangeCameraToken = nullptr;
+				savedFarClip = 0.0f;
+				savedOcclusion = false;
 			}
 		}
 
@@ -1124,6 +1241,10 @@ namespace GakuMotion
 					else complete = false;
 				}
 			}
+			if (cameraRangeSaved)
+			{
+				if (!RestoreCameraRangeLocked(camera)) complete = false;
+			}
 			if (!mountedStageKey.empty())
 			{
 				if (!api.fnSetMountedStageActive || !api.fnSetMountedStageActive(false)) complete = false;
@@ -1131,6 +1252,49 @@ namespace GakuMotion
 			if (complete) { backgroundCurrentlyHidden = false; lightingCurrentlyEnabled = true; }
 			visibilityRefreshRequested = true;
 			return complete;
+		}
+
+		bool RestoreCameraRangeLocked(void* camera)
+		{
+			if (!cameraRangeSaved) return true;
+			if (!camera && api.fnCameraGetMain) camera = api.fnCameraGetMain();
+			if (!cameraRangeConfirmed || !camera || camera != rangeCameraToken) return false;
+			bool ok = true;
+			if (farClipModified)
+			{
+				if (!api.fnCameraGetFarClip || !api.fnCameraSetFarClip ||
+					!api.fnCameraSetFarClip(camera, savedFarClip))
+				{
+					ok = false;
+				}
+				else
+				{
+					const float actual = api.fnCameraGetFarClip(camera);
+					if (!std::isfinite(actual) || std::fabs(actual - savedFarClip) > 0.01f) ok = false;
+				}
+			}
+			if (occlusionModified)
+			{
+				bool actual = !savedOcclusion;
+				if (!api.fnCameraTryGetOcclusion || !api.fnCameraSetOcclusion ||
+					!api.fnCameraSetOcclusion(camera, savedOcclusion) ||
+					!api.fnCameraTryGetOcclusion(camera, actual) || actual != savedOcclusion)
+				{
+					ok = false;
+				}
+			}
+			if (ok)
+			{
+				cameraRangeSaved = false;
+				cameraRangeConfirmed = false;
+				rangeCameraToken = nullptr;
+				savedFarClip = 0.0f;
+				appliedFarClip = 0.0f;
+				farClipModified = false;
+				savedOcclusion = false;
+				occlusionModified = false;
+			}
+			return ok;
 		}
 
 		void ApplyCameraClearFlags(void* camera, bool activateChroma)

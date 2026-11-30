@@ -157,6 +157,7 @@ namespace GakuMotion
 				next.followSlotIndex = static_cast<int>(d);
 			}
 			next.followActor = c->BoolPath("follow_actor", next.followActor);
+			next.followPlacementYaw = c->BoolPath("follow_placement_yaw", next.followPlacementYaw);
 			next.limitToScene = c->BoolPath("limit_to_scene", next.limitToScene);
 			next.followFov = c->FloatPath("follow_fov", next.followFov);
 			if (const auto* scale = c->Find("vmd_range_scale"))
@@ -164,6 +165,7 @@ namespace GakuMotion
 				if (!scale->IsNumber()) { lastError = "camera vmd_range_scale must be a number"; return false; }
 				next.vmdRangeScale = scale->AsFloat(0);
 			}
+			next.vmdScaleAroundActor = c->BoolPath("vmd_scale_around_actor", next.vmdScaleAroundActor);
 			next.srpFinalOverwriteFallback = c->BoolPath("srp_final_overwrite_fallback", next.srpFinalOverwriteFallback);
 			next.actorShadowExperimentMode = c->IntPath("actor_shadow_experiment_mode", next.actorShadowExperimentMode);
 			if (next.actorShadowExperimentMode < 0 || next.actorShadowExperimentMode > 2) next.actorShadowExperimentMode = 0;

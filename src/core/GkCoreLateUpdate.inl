@@ -175,12 +175,15 @@ namespace GakuMotion
 						static_cast<float>(camera.track.frames.size()) / camera.track.fps;
 					void* anchorPtr = formationAnchorActor ? formationAnchorActor
 						                                   : (!allActiveActors.empty() ? allActiveActors.front() : actor);
+					const auto* anchorPlayer = PlayerForActor(anchorPtr);
+					const float placementYawDegrees = anchorPlayer ? anchorPlayer->controller.placementYawDegrees
+					                                               : player.controller.placementYawDegrees;
 					camera.TickMulti(
 						player.state == PlaybackState::Playing || player.state == PlaybackState::Paused ||
 						player.state == PlaybackState::Preview,
 						player.CameraSourceTime(),
 						cameraDeltaTime >= 0.0f ? cameraDeltaTime : deltaTime,
-						camTargets, anchorPtr, physicalFrame);
+						camTargets, anchorPtr, physicalFrame, placementYawDegrees);
 				}
 			}
 			return;
@@ -222,7 +225,7 @@ namespace GakuMotion
 				static_cast<float>(camera.track.frames.size()) / camera.track.fps;
 			camera.Tick(player.state == PlaybackState::Playing || player.state == PlaybackState::Paused || player.state == PlaybackState::Preview,
 			            player.CameraSourceTime(), cameraDeltaTime >= 0.0f ? cameraDeltaTime : deltaTime,
-			            actor, physicalFrame);
+			            actor, physicalFrame, player.controller.placementYawDegrees);
 		}
 
 		// 4. 角色状态快照（供面板/日志）

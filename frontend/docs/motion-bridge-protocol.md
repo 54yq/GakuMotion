@@ -182,6 +182,7 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
   "followBehavior": 1,              // LookAt=0, FollowMove=1
   "followTarget": 0,                // Hips=0, Chest=1, Head=2
   "followActor": false,
+  "followPlacementYaw": false,
   "limitToScene": false,
   "boundsMin": { "x": -5, "y": 0.05, "z": -5 },
   "boundsMax": { "x": 5, "y": 5, "z": 5 },
@@ -189,6 +190,7 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
   "targetOffset": { "x": 0, "y": 0.4, "z": 0 },
   "vmdOffset": { "x": 0, "y": 0, "z": 0 },
   "vmdRangeScale": 1,               // 0.3..1.0
+  "vmdScaleAroundActor": false,
   "followFactor": { "x": 1, "y": 1, "z": 1 },   // 0..1
   "followRate": { "x": 0.1, "y": 0.1, "z": 0.1 }, // 0..1
   "followFov": 45,                  // 15..90

@@ -33,6 +33,8 @@ namespace StageLoader
 	inline const void *setPosition = nullptr, *setRotation = nullptr;
 	inline const void *cameraMain = nullptr, *cameraSetFlags = nullptr, *cameraGetFlags = nullptr;
 	inline const void *cameraSetColor = nullptr, *cameraGetColor = nullptr;
+	inline const void *cameraGetFarClip = nullptr, *cameraSetFarClip = nullptr;
+	inline const void *cameraGetOcclusion = nullptr, *cameraSetOcclusion = nullptr;
 	inline uint64_t generation = 1, mountedGeneration = 0;
 	inline int currentScene = 0, mountedRootId = 0;
 	inline int managerOwnerId = 0;
@@ -494,6 +496,10 @@ namespace StageLoader
 		cameraGetFlags = find(camera, "get_clearFlags", false, {0x11, clearFlags}, {});
 		cameraSetColor = find(camera, "set_backgroundColor", false, {0x01}, {{0x11, color}});
 		cameraGetColor = find(camera, "get_backgroundColor", false, {0x11, color}, {});
+		cameraGetFarClip = find(camera, "get_farClipPlane", false, {0x0c}, {});
+		cameraSetFarClip = find(camera, "set_farClipPlane", false, {0x01}, {{0x0c}});
+		cameraGetOcclusion = find(camera, "get_useOcclusionCulling", false, {0x02}, {});
+		cameraSetOcclusion = find(camera, "set_useOcclusionCulling", false, {0x01}, {{0x02}});
 
 		managerClass = FindClass("Assembly-CSharp.dll", "Campus.Common", "CampusBackgroundSceneManager");
 		taskClass = FindClass("UniTask.dll", "Cysharp.Threading.Tasks", "UniTask");
@@ -603,6 +609,38 @@ void HelperCameraGetBgColor(void* camera, float* color)
 	void* boxed = StageLoader::Invoke(StageLoader::cameraGetColor, camera);
 	void* data = boxed && g_safeBones.unbox ? g_safeBones.unbox(boxed) : nullptr;
 	if (data && color) std::memcpy(color, data, sizeof(float) * 4);
+}
+float HelperCameraGetFarClip(void* camera)
+{
+	void* boxed = StageLoader::Invoke(StageLoader::cameraGetFarClip, camera);
+	void* data = boxed && g_safeBones.unbox ? g_safeBones.unbox(boxed) : nullptr;
+	return data ? *static_cast<float*>(data) : 0.0f;
+}
+bool HelperCameraSetFarClip(void* camera, float value)
+{
+	if (!StageLoader::cameraSetFarClip || !camera || !std::isfinite(value) || value <= 0.0f) return false;
+	void* args[1]{&value};
+	void* exception = nullptr;
+	g_faceRuntime.invoke(StageLoader::cameraSetFarClip, camera, args, &exception);
+	return exception == nullptr;
+}
+bool HelperCameraTryGetOcclusion(void* camera, bool& value)
+{
+	if (!StageLoader::cameraGetOcclusion || !camera || !g_safeBones.unbox) return false;
+	void* exception = nullptr;
+	void* boxed = g_faceRuntime.invoke(StageLoader::cameraGetOcclusion, camera, nullptr, &exception);
+	void* data = boxed && !exception ? g_safeBones.unbox(boxed) : nullptr;
+	if (!data) return false;
+	value = *static_cast<bool*>(data);
+	return true;
+}
+bool HelperCameraSetOcclusion(void* camera, bool value)
+{
+	if (!StageLoader::cameraSetOcclusion || !camera) return false;
+	void* args[1]{&value};
+	void* exception = nullptr;
+	g_faceRuntime.invoke(StageLoader::cameraSetOcclusion, camera, args, &exception);
+	return exception == nullptr;
 }
 void* HelperGetGameObject(void* comp) { return StageLoader::GameObject(comp); }
 std::string HelperGetObjectName(void* obj)

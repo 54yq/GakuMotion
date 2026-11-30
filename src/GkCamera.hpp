@@ -249,11 +249,13 @@ namespace GakuMotion
 		CameraFollowTarget followTarget{CameraFollowTarget::Hips};
 		int followSlotIndex{-1}; // -1 = all active actors (group center); 0..N-1 = specific formation slot
 		bool followActor{false}; // also translate the VMD path with the selected actor
+		bool followPlacementYaw{false}; // rotate the camera with the primary actor placement yaw
 		bool limitToScene{false};
 		Vector3 boundsMin{-5, 0.05f, -5}, boundsMax{5, 5, 5}; // world-space AABB, opt-in
 		Vector3 followOffset{0, 0.6f, 3}, targetOffset{0, 0.4f, 0}; // captured hips camera offset / selected part aim offset
 		Vector3 vmdOffset{0, 0, 0}; // initial offset in actor coordinate frame (e.g. height adjustment for shorter idols)
-		float vmdRangeScale{1.0f}; // scale the VMD camera path around an actor-local chest-height anchor
+		float vmdRangeScale{1.0f}; // optical FOV scale by default, or actor-local orbit scale when vmdScaleAroundActor is true
+		bool vmdScaleAroundActor{false}; // false = optical zoom (scale FOV), true = scale position around {0, 1, 0}
 		Vector3 followFactor{1.0f, 1.0f, 1.0f}; // captured camera-local X/Y/Z displacement fractions
 		Vector3 followRate{0.1f, 0.1f, 0.1f}; // per-axis response at 60 Hz: 0 freezes, 1 tracks immediately
 		float followFov{45};
@@ -323,10 +325,11 @@ namespace GakuMotion
 			auto same = [](Vector3 a, Vector3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
 			return enabled == b.enabled && mode == b.mode && followBehavior == b.followBehavior && followTarget == b.followTarget &&
 				followSlotIndex == b.followSlotIndex &&
-				followActor == b.followActor &&
+				followActor == b.followActor && followPlacementYaw == b.followPlacementYaw &&
 				limitToScene == b.limitToScene && same(boundsMin, b.boundsMin) && same(boundsMax, b.boundsMax) &&
 				same(followOffset, b.followOffset) && same(targetOffset, b.targetOffset) &&
 				same(vmdOffset, b.vmdOffset) && vmdRangeScale == b.vmdRangeScale &&
+				vmdScaleAroundActor == b.vmdScaleAroundActor &&
 				same(followFactor, b.followFactor) && same(followRate, b.followRate) && followFov == b.followFov &&
 				srpFinalOverwriteFallback == b.srpFinalOverwriteFallback &&
 				actorShadowExperimentMode == b.actorShadowExperimentMode &&
@@ -535,7 +538,8 @@ namespace GakuMotion
 			Publish();
 		}
 
-		void Tick(bool active, float time, float dt, void* targetActor, uint64_t physicalFrame = 0)
+		void Tick(bool active, float time, float dt, void* targetActor, uint64_t physicalFrame = 0,
+		          float placementYawDegrees = 0.0f)
 		{
 			if (!targetActor)
 			{
@@ -543,11 +547,11 @@ namespace GakuMotion
 				return;
 			}
 			std::vector<void*> single{targetActor};
-			TickMulti(active, time, dt, single, targetActor, physicalFrame);
+			TickMulti(active, time, dt, single, targetActor, physicalFrame, placementYawDegrees);
 		}
 
 		void TickMulti(bool active, float time, float dt, const std::vector<void*>& targetActors,
-		               void* anchorActor, uint64_t physicalFrame = 0)
+		               void* anchorActor, uint64_t physicalFrame = 0, float placementYawDegrees = 0.0f)
 		{
 			if (!active || !settings.enabled || !settings.IsValid() || targetActors.empty())
 			{
@@ -671,6 +675,12 @@ namespace GakuMotion
 				followCaptured = true;
 				owned = true;
 			}
+			// Placement yaw turns the pose without changing the actor transform.
+			// Apply the same world-up rotation to the camera basis, around its actor anchor.
+			const Quaternion placementYaw = settings.followPlacementYaw && std::isfinite(placementYawDegrees)
+				? Quaternion::FromEulerDegreesXYZ(0.0f, placementYawDegrees, 0.0f)
+				: Quaternion::Identity();
+			const Quaternion viewBasis = placementYaw * originRotation;
 			CameraFrame frame = saved;
 			bool hasTrack = settings.mode == CameraMode::Track && track.Sample(time, frame);
 			if (hasTrack)
@@ -679,27 +689,14 @@ namespace GakuMotion
 				// translation must move the VMD path as well. Full hips following
 				// already includes that translation, so use the captured anchor
 				// in that mode to avoid applying placement twice.
-				const CameraModeTransform tf = settings.EffectiveTrackTransform();
-				const Quaternion qRot = Quaternion::FromEulerDegreesXYZ(tf.rotation.x, tf.rotation.y, tf.rotation.z);
-				if (settings.vmdRangeScale != 1.0f)
-				{
-					// A fixed actor-local anchor avoids scaling the track towards the floor.
-					// Preserve orientation and scale the implied focus distance with the pose.
-					const Vector3 pivot{0.0f, 1.0f, 0.0f};
-					const Vector3 delta = frame.position - pivot;
-					frame.position = pivot + Vector3{delta.x * settings.vmdRangeScale,
-						delta.y * settings.vmdRangeScale, delta.z * settings.vmdRangeScale};
-					frame.orthographicSize *= settings.vmdRangeScale;
-				}
-				frame.position = (settings.followActor ? origin : actorOrigin) + originRotation.Rotate(frame.position + tf.position);
-				frame.rotation = (originRotation * frame.rotation * qRot).Normalized();
+				TransformTrackFrame(frame, settings.followActor ? origin : actorOrigin, viewBasis);
 			}
 			else if (settings.mode == CameraMode::Track)
 			{
 				const CameraModeTransform tf = settings.EffectiveTrackTransform();
 				const Quaternion qRot = Quaternion::FromEulerDegreesXYZ(tf.rotation.x, tf.rotation.y, tf.rotation.z);
-				frame.position = saved.position + originRotation.Rotate(tf.position);
-				frame.rotation = (saved.rotation * qRot).Normalized();
+				frame.position = actorOrigin + placementYaw.Rotate(saved.position - actorOrigin) + viewBasis.Rotate(tf.position);
+				frame.rotation = (placementYaw * saved.rotation * qRot).Normalized();
 			}
 			const bool followMode = settings.mode == CameraMode::Follow;
 			Vector3 followDelta{};
@@ -728,11 +725,11 @@ namespace GakuMotion
 				{
 					const CameraModeTransform tf = settings.EffectiveFollowMoveTransform();
 					const Quaternion qRot = Quaternion::FromEulerDegreesXYZ(tf.rotation.x, tf.rotation.y, tf.rotation.z);
-					const Vector3 basePos = followOrigin + originRotation.Rotate(tf.position);
+					const Vector3 basePos = followOrigin + viewBasis.Rotate(tf.position);
 					frame.position = basePos + followDelta;
-					Vector3 baseForward = originRotation.Rotate(settings.targetOffset - Vector3{0.0f, 0.6f, 3.0f});
+					Vector3 baseForward = viewBasis.Rotate(settings.targetOffset - Vector3{0.0f, 0.6f, 3.0f});
 					if (baseForward.x == 0.0f && baseForward.y == 0.0f && baseForward.z == 0.0f)
-						baseForward = originRotation.Rotate(Vector3{0.0f, 0.0f, -1.0f});
+						baseForward = viewBasis.Rotate(Vector3{0.0f, 0.0f, -1.0f});
 					frame.rotation = (CameraLookRotation(baseForward) * qRot).Normalized();
 					frame.fov = settings.followFov;
 					frame.flags = 0;
@@ -741,8 +738,8 @@ namespace GakuMotion
 				{
 					const CameraModeTransform tf = settings.EffectiveLookAtTransform();
 					const Quaternion qRot = Quaternion::FromEulerDegreesXYZ(tf.rotation.x, tf.rotation.y, tf.rotation.z);
-					const Vector3 basePos = followOrigin + originRotation.Rotate(tf.position);
-					const Vector3 baseLook = followOrigin + originRotation.Rotate(settings.targetOffset);
+					const Vector3 basePos = followOrigin + viewBasis.Rotate(tf.position);
+					const Vector3 baseLook = followOrigin + viewBasis.Rotate(settings.targetOffset);
 					followLookTarget = baseLook + followDelta;
 					frame.position = basePos;
 					frame.rotation = (CameraLookRotation(followLookTarget - frame.position) * qRot).Normalized();
@@ -794,6 +791,34 @@ namespace GakuMotion
 		bool BlocksCamera(void* c) const { return settings.enabled && owned && c == camera; }
 
 	private:
+		void TransformTrackFrame(CameraFrame& frame, Vector3 trackOrigin, Quaternion viewBasis) const
+		{
+			const CameraModeTransform tf = settings.EffectiveTrackTransform();
+			const Quaternion qRot = Quaternion::FromEulerDegreesXYZ(tf.rotation.x, tf.rotation.y, tf.rotation.z);
+			if (settings.vmdScaleAroundActor)
+			{
+				if (settings.vmdRangeScale != 1.0f)
+				{
+					// A fixed actor-local anchor avoids scaling the track towards the floor.
+					const Vector3 pivot{0.0f, 1.0f, 0.0f};
+					const Vector3 delta = frame.position - pivot;
+					const float scale = settings.vmdRangeScale;
+					frame.position = pivot + Vector3{delta.x * scale, delta.y * scale, delta.z * scale};
+					frame.orthographicSize *= scale;
+				}
+			}
+			else if (settings.vmdRangeScale != 1.0f)
+			{
+				// Optical zoom preserves the authored center ray and camera position.
+				constexpr float halfRadians = 0.00872664626f;
+				frame.fov = (std::max)(1.0f, std::atan(std::tan(frame.fov * halfRadians) *
+					settings.vmdRangeScale) / halfRadians);
+				frame.orthographicSize = (std::max)(0.001f, frame.orthographicSize * settings.vmdRangeScale);
+			}
+			frame.position = trackOrigin + viewBasis.Rotate(frame.position + tf.position);
+			frame.rotation = (viewBasis * frame.rotation * qRot).Normalized();
+		}
+
 		Vector3 followLocal_{}; // filtered displacement in the captured camera basis
 		uint64_t lastFollowFrame_{0};
 		std::string followTargetError_;

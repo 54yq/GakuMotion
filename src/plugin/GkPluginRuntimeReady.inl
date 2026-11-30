@@ -64,10 +64,10 @@ void MotionRuntimeReady(void*)
 			HelperGetFacial, HelperReadBlink, HelperWriteBlink, HelperRefreshHighlight,
 			HelperBeginFaceBinding, HelperGetActorName
 		};
-		ctrl.faceApi.getModelName = HelperGetFaceModelName;
+		ctrl.faceApi.getModelName = [](void* model) { return HelperGetFaceModelName(model, true); };
 		ctrl.faceApi.reportFacialFit = [](const char* component, const char* decision, const char* faceName)
 		{
-			GM_INFO("[GakuMotion][FacialFit] component=%s decision=%s actual_face=%s (prefab identity; asset bytes not runtime-verified)",
+			GM_INFO("[GakuMotion][FacialFit] component=%s decision=%s actual_face=%s",
 				component, decision, faceName);
 		};
 		ctrl.faceApi.reportMouthFit = [](const char* decision, const char* faceName, const char* tableSha256, uint32_t qualityGrade)
@@ -147,6 +147,10 @@ void MotionRuntimeReady(void*)
 	stageApi.fnCameraGetClearFlags = HelperCameraGetClearFlags;
 	stageApi.fnCameraSetBgColor = HelperCameraSetBgColor;
 	stageApi.fnCameraGetBgColor = HelperCameraGetBgColor;
+	stageApi.fnCameraGetFarClip = HelperCameraGetFarClip;
+	stageApi.fnCameraSetFarClip = HelperCameraSetFarClip;
+	stageApi.fnCameraTryGetOcclusion = HelperCameraTryGetOcclusion;
+	stageApi.fnCameraSetOcclusion = HelperCameraSetOcclusion;
 	stageApi.fnGetParent = StageLoader::Parent;
 	stageApi.fnGetChildCount = StageLoader::ChildCount;
 	stageApi.fnGetChild = StageLoader::Child;

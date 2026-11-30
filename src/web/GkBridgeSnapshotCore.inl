@@ -247,6 +247,7 @@ namespace GakuMotion::webpanel
 			",\"followTarget\":" + JNum(static_cast<int>(settings.followTarget)) +
 			",\"followSlotIndex\":" + JNum(settings.followSlotIndex) +
 			",\"followActor\":" + JBool(settings.followActor) +
+			",\"followPlacementYaw\":" + JBool(settings.followPlacementYaw) +
 			",\"limitToScene\":" + JBool(settings.limitToScene) +
 			",\"boundsMin\":" + JVec(settings.boundsMin) +
 			",\"boundsMax\":" + JVec(settings.boundsMax) +
@@ -254,6 +255,7 @@ namespace GakuMotion::webpanel
 			",\"targetOffset\":" + JVec(settings.targetOffset) +
 			",\"vmdOffset\":" + JVec(settings.vmdOffset) +
 			",\"vmdRangeScale\":" + JNum(settings.vmdRangeScale) +
+			",\"vmdScaleAroundActor\":" + JBool(settings.vmdScaleAroundActor) +
 			",\"followFactor\":" + JVec(settings.followFactor) +
 			",\"followRate\":" + JVec(settings.followRate) +
 			",\"followFov\":" + JNum(settings.followFov) +
