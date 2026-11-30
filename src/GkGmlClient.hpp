@@ -1,5 +1,7 @@
 #pragma once
 #include "GakuPlugin.h"
+#include "GakuCamera.h"
+#include "GakuCameraAuthority.h"
 #include "GakuFileDrop.h"
 #include "GakuPaths.hpp"
 #include "GakuMotionServices.h"
@@ -26,6 +28,8 @@ inline GakuFileDragService fileDrag{};
 inline GakuHotkeyService hotkeys{};
 inline GakuAppearanceService appearance{};
 inline GakuPathsV1 paths{};
+inline GakuCameraServiceV1 camera{};
+inline GakuCameraAuthorityServiceV1 cameraAuthority{};
 inline bool active = false;
 inline std::atomic_bool motionPlaying{false};
 using PlaybackService = GakuMotionPlaybackService;
@@ -86,6 +90,20 @@ inline GakuStatus Connect(const GakuHostApi* host) {
     if (!appearance.getAppearance) appearance = {};
     paths = {};
     GakuPaths::Query(host, paths); // Optional; legacy installations keep their layout.
+    camera = {};
+    Query(GAKU_SERVICE_CAMERA, camera);
+    if (!camera.isReady || !camera.getMainCamera || !camera.isCameraAlive ||
+        !camera.getTransform || !camera.readState || !camera.writeState) {
+        camera = {};
+    }
+    cameraAuthority = {};
+    Query(GAKU_SERVICE_CAMERA_AUTHORITY, cameraAuthority);
+    if (!cameraAuthority.registerProvider || !cameraAuthority.unregisterProvider ||
+        !cameraAuthority.acquireLease || !cameraAuthority.getLeaseState ||
+        !cameraAuthority.confirmRelease || !cameraAuthority.releaseLease ||
+        !cameraAuthority.submitState || !cameraAuthority.getSnapshot) {
+        cameraAuthority = {};
+    }
     // Published facial fit data is optional and never blocks activation: an
     // absent provider keeps the compiled per-character tables authoritative.
     facial_fit::Connect(api);

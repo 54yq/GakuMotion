@@ -59,6 +59,39 @@ namespace CameraBridge
 		}
 	}
 
+	inline GakuMotion::CaptureRestoreStatus ReleaseVirtualCamerasForHandoff()
+	{
+		auto result = ReleaseStudioProjectionForHandoff();
+		const auto focus = ReleaseStudioFocusForHandoff();
+		result.modified |= focus.modified;
+		for (auto& item : trackedVcams)
+		{
+			if (!item.lensModified && !item.stateModified) continue;
+			result.modified = true;
+			if (IsAlive(item.vcamPtr))
+			{
+				if (item.lensModified) (void)RestoreNativeFov(item.vcamPtr,
+					vcamLensOffset + unboxedLensFovOffset, item.originalFov);
+				if (item.stateModified) (void)RestoreNativeFov(item.vcamPtr,
+					vcamStateOffset + unboxedCameraStateLensOffset + unboxedLensFovOffset, item.originalStateFov);
+			}
+		}
+		for (auto& item : trackedBrains)
+		{
+			if (!item.modified) continue;
+			result.modified = true;
+			if (IsAlive(item.object))
+			{
+				(void)RestoreNativeFov(item.object,
+					brainCurrentStateOffset + unboxedCameraStateLensOffset + unboxedLensFovOffset, item.fov);
+			}
+		}
+		trackedVcams.clear();
+		trackedBrains.clear();
+		result.confirmed = true;
+		return result;
+	}
+
 	inline GakuMotion::CaptureRestoreStatus ReleaseVirtualCamerasForCapture()
 	{
 		auto result = ReleaseStudioProjectionForCapture();
@@ -125,6 +158,35 @@ namespace CameraBridge
 	inline void WriteFrame(void* camera, void* transform, const GakuMotion::CameraFrame& frame, bool applyOverrides)
 	{
 		if (!OnUnityThread() || !ready || writing || !IsAlive(camera) || !IsAlive(transform)) return;
+		if (authorityMode && GakuMotion::host::camera.writeState)
+		{
+			writing = true;
+			struct ResetWriting { ~ResetWriting() { writing = false; } } resetWriting;
+			GakuCameraStateV1 st{};
+			st.abiVersion = GAKU_CAMERA_VERSION;
+			st.structSize = sizeof(st);
+			st.position[0] = frame.position.x;
+			st.position[1] = frame.position.y;
+			st.position[2] = frame.position.z;
+			st.rotation[0] = frame.rotation.x;
+			st.rotation[1] = frame.rotation.y;
+			st.rotation[2] = frame.rotation.z;
+			st.rotation[3] = frame.rotation.w;
+			st.fov = frame.fov;
+			st.orthographicSize = frame.orthographicSize;
+			st.stateFlags = (frame.flags & 1u) != 0 ? GAKU_CAMERA_STATE_ORTHOGRAPHIC : 0u;
+			const auto stWrite = GakuMotion::host::camera.writeState(
+				GakuMotion::host::camera.context, camera, &st,
+				GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS,
+				Controller().authorityLeaseId);
+			if (stWrite != GAKU_OK) return;
+			if (applyOverrides) WriteVirtualCamerasFov(camera, frame.fov);
+			if (applyOverrides && (frame.flags & 1u) == 0 && OwnsSoloPhotographyCamera(camera))
+			{
+				if (void* cameraSelf = Self(camera)) WriteStudioProjection(camera, cameraSelf, frame.fov);
+			}
+			return;
+		}
 		void* cameraSelf = Self(camera);
 		void* transformSelf = Self(transform);
 		if (!cameraSelf || !transformSelf) return;
@@ -171,6 +233,18 @@ namespace CameraBridge
 			ApplyStudioFocus(PhotographyFocusDepth(ctrl.desired, ctrl.settings));
 		else
 			ReleaseStudioFocusForCapture();
+	}
+
+	inline void WriteOverridesOnly(void* camera, void*, const GakuMotion::CameraFrame& frame)
+	{
+		if (!OnUnityThread() || !ready || writing || !IsAlive(camera)) return;
+		writing = true;
+		struct ResetWriting { ~ResetWriting() { writing = false; } } resetWriting;
+		WriteVirtualCamerasFov(camera, frame.fov);
+		if ((frame.flags & 1u) == 0 && OwnsSoloPhotographyCamera(camera))
+		{
+			if (void* cameraSelf = Self(camera)) WriteStudioProjection(camera, cameraSelf, frame.fov);
+		}
 	}
 
 	inline void Write(void* camera, void* transform, const GakuMotion::CameraFrame& frame)

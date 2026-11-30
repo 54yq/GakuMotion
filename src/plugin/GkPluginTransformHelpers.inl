@@ -98,7 +98,9 @@
 		return "";
 	}
 
-	std::string HelperGetFaceModelName(void* model)
+	static std::string FaceNameFromMaterials(void* model);
+
+	std::string HelperGetFaceModelName(void* model, bool reportBinding = false)
 	{
 		// VLActorFaceModel is an existing Component. Use the same confirmed
 		// Unity Component/Object methods as actor naming, without new hooks.
@@ -110,7 +112,31 @@
 			if (klass == g_componentKlass) { component = true; break; }
 		if (!component) return "";
 		void* go = g_getGameObjectNative(model, nullptr);
-		return go ? Il2CppStringToUtf8(g_getNameNative(go)) : "";
+		if (!go) return "";
+		const std::string objectName = Il2CppStringToUtf8(g_getNameNative(go));
+		std::string identity = GakuMotion::face_identity::FacePrefab(objectName);
+		const char* source = "component";
+		if (identity.empty() && g_getComponentTransformNative && g_getParentNative)
+		{
+			void* transform = g_getComponentTransformNative(model);
+			for (int depth = 0; transform && depth < 16; ++depth)
+			{
+				transform = g_getParentNative(transform);
+				if (!transform) break;
+				identity = GakuMotion::face_identity::FacePrefab(Il2CppStringToUtf8(g_getNameNative(transform)));
+				if (!identity.empty()) break;
+			}
+			source = "prefab_ancestor";
+		}
+		if (identity.empty())
+		{
+			identity = FaceNameFromMaterials(model);
+			source = "face_material_base_map";
+		}
+		if (reportBinding && !identity.empty())
+			GM_INFO("[GakuMotion][FaceIdentity] component=%s actual_face=%s source=%s",
+				objectName.c_str(), identity.c_str(), source);
+		return identity.empty() ? objectName : identity;
 	}
 
 	void ProbeTransformHierarchy(void* rootTransform, const char* label, int depth = 0, int maxDepth = 3)

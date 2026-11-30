@@ -1,3 +1,60 @@
+namespace
+{
+static std::string FaceNameFromMaterials(void* model)
+{
+	if (!ProtectionOnUnityThread() || !g_faceModelClass || !g_faceRuntime.objectClass ||
+		!g_faceRuntime.readField || !StageLoader::assignable || !StageLoader::arrayLength ||
+		!StageLoader::stringNew || !StageLoader::objectName ||
+		!StageLoader::assignable(g_faceModelClass, g_faceRuntime.objectClass(model))) return {};
+	struct MaterialIdentityMetadata
+	{
+		void* field{};
+		void* arrayClass{};
+		const void* getTexture{};
+	};
+	static const auto access = []() -> MaterialIdentityMetadata
+	{
+		auto arrayClass = reinterpret_cast<void* (*)(void*, uint32_t)>(
+			GetProcAddress(g_gameAssembly, "il2cpp_array_class_get"));
+		void* material = FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Material");
+		void* texture = FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Texture");
+		const auto& metadata = StageLoader::metadata;
+		if (!arrayClass || !material || !texture || !metadata.byRef || !metadata.typeCode ||
+			!metadata.classFromType || !g_faceRuntime.findField || !g_faceRuntime.fieldType ||
+			!g_faceRuntime.fieldFlags) return {};
+		void* materials = arrayClass(material, 1);
+		void* field = g_faceRuntime.findField(g_faceModelClass, "sharedMaterials");
+		if (!field || !materials || (g_faceRuntime.fieldFlags(field) & 0x10) ||
+			!metadata.Matches(g_faceRuntime.fieldType(field), {0x1d, materials})) return {};
+		return {field, materials, metadata.Find(material, "GetTexture", false, {0x12, texture}, {{0x0e}})};
+	}();
+	if (!access.field || !access.getTexture) return {};
+
+	void* materials = nullptr;
+	g_faceRuntime.readField(model, access.field, &materials);
+	StudioRuntime::ScopedRoots roots;
+	materials = roots.Keep(materials);
+	if (!materials || g_faceRuntime.objectClass(materials) != access.arrayClass) return {};
+	const uintptr_t count = StageLoader::arrayLength(materials);
+	if (!count || count > 32) return {};
+	void* property = roots.Keep(StageLoader::stringNew("_BaseMap"));
+	if (!property) return {};
+	void** items = reinterpret_cast<void**>(static_cast<char*>(materials) + 32);
+	std::string identity;
+	for (uintptr_t index = 0; index < count; ++index)
+	{
+		if (!items[index]) continue;
+		void* args[]{property};
+		void* texture = StageLoader::Invoke(access.getTexture, items[index], args);
+		if (!texture) continue;
+		const auto name = Il2CppStringToUtf8(StageLoader::Invoke(StageLoader::objectName, texture));
+		if (!GakuMotion::face_identity::Merge(identity, GakuMotion::face_identity::FaceColorTexture(name)))
+			return {};
+	}
+	return identity;
+}
+}
+
 // Resolve IL2CPP exports, Unity Animation/Transform/Component/Director metadata, and field offsets.
 static void ResolveUnityIl2CppBindings()
 {

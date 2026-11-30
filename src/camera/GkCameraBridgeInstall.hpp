@@ -21,6 +21,11 @@ namespace CameraBridge
 		sharedWrites = {};
 		for (auto& target : sharedWriteTargets) target = nullptr;
 		Controller().Release(OnUnityThread());
+		if (authorityMode && GakuMotion::host::cameraAuthority.unregisterProvider)
+		{
+			GakuMotion::host::cameraAuthority.unregisterProvider(GakuMotion::host::cameraAuthority.context);
+		}
+		authorityMode = false;
 		ready = false;
 		// Never disable/uninitialize another module's hooks.
 		for (void* target : installed)
@@ -108,115 +113,169 @@ namespace CameraBridge
 		complete &= RequireDependency("Component.get_transform method",
 		                              reinterpret_cast<void*>(g_getComponentTransformNative));
 		if (!complete) return false;
-		MH_STATUS status = GakuMotion::host::active ? MH_OK : MH_Initialize();
-		if (status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED)
+		const bool useAuthority = GakuMotion::host::active &&
+			GakuMotion::host::camera.writeState &&
+			GakuMotion::host::cameraAuthority.registerProvider &&
+			GakuMotion::host::camera.isReady && GakuMotion::host::camera.isReady(GakuMotion::host::camera.context);
+		authorityMode = useAuthority;
+		if (!useAuthority)
 		{
-			if (g_hostContext.logWarn) g_hostContext.logWarn("[GakuMotion][Camera] MH_Initialize failed: %s",
-			                                                 MH_StatusToString(status));
-			return false;
-		}
-		struct Entry
-		{
-			const char* name;
-			const char* current;
-			void* detour;
-			void** original;
-			int sharedKind{-1};
-			void* target{nullptr};
-		};
-		Entry entries[] = {
+			MH_STATUS status = GakuMotion::host::active ? MH_OK : MH_Initialize();
+			if (status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED)
 			{
-				"UnityEngine.Transform::set_position_Injected(UnityEngine.Vector3&)",
-				"UnityEngine.Transform::set_position_Injected(System.IntPtr,UnityEngine.Vector3&)",
-				(void*)WorldPosition, (void**)&worldPosition, GAKULOCALIFY_CAMERA_WORLD_POSITION
-			},
+				if (g_hostContext.logWarn) g_hostContext.logWarn("[GakuMotion][Camera] MH_Initialize failed: %s",
+				                                                 MH_StatusToString(status));
+				return false;
+			}
+			struct Entry
 			{
-				"UnityEngine.Transform::set_localPosition_Injected(UnityEngine.Vector3&)",
-				"UnityEngine.Transform::set_localPosition_Injected(System.IntPtr,UnityEngine.Vector3&)",
-				(void*)LocalPosition, (void**)&localPosition, GAKULOCALIFY_CAMERA_LOCAL_POSITION
-			},
+				const char* name;
+				const char* current;
+				void* detour;
+				void** original;
+				int sharedKind{-1};
+				void* target{nullptr};
+			};
+			Entry entries[] = {
+				{
+					"UnityEngine.Transform::set_position_Injected(UnityEngine.Vector3&)",
+					"UnityEngine.Transform::set_position_Injected(System.IntPtr,UnityEngine.Vector3&)",
+					(void*)WorldPosition, (void**)&worldPosition, GAKULOCALIFY_CAMERA_WORLD_POSITION
+				},
+				{
+					"UnityEngine.Transform::set_localPosition_Injected(UnityEngine.Vector3&)",
+					"UnityEngine.Transform::set_localPosition_Injected(System.IntPtr,UnityEngine.Vector3&)",
+					(void*)LocalPosition, (void**)&localPosition, GAKULOCALIFY_CAMERA_LOCAL_POSITION
+				},
+				{
+					"UnityEngine.Transform::set_rotation_Injected(UnityEngine.Quaternion&)",
+					"UnityEngine.Transform::set_rotation_Injected(System.IntPtr,UnityEngine.Quaternion&)",
+					(void*)WorldRotation, (void**)&worldRotation, GAKULOCALIFY_CAMERA_WORLD_ROTATION
+				},
+				{
+					"UnityEngine.Transform::set_localRotation_Injected(UnityEngine.Quaternion&)",
+					"UnityEngine.Transform::set_localRotation_Injected(System.IntPtr,UnityEngine.Quaternion&)",
+					(void*)LocalRotation, (void**)&localRotation
+				},
+				{
+					"UnityEngine.Transform::SetPositionAndRotation_Injected(UnityEngine.Vector3&,UnityEngine.Quaternion&)",
+					"UnityEngine.Transform::SetPositionAndRotation_Injected(System.IntPtr,UnityEngine.Vector3&,UnityEngine.Quaternion&)",
+					(void*)WorldPose, (void**)&worldPose, GAKULOCALIFY_CAMERA_WORLD_POSE
+				},
+				{
+					"UnityEngine.Transform::SetLocalPositionAndRotation_Injected(UnityEngine.Vector3&,UnityEngine.Quaternion&)",
+					"UnityEngine.Transform::SetLocalPositionAndRotation_Injected(System.IntPtr,UnityEngine.Vector3&,UnityEngine.Quaternion&)",
+					(void*)LocalPose, (void**)&localPose
+				},
+				{
+					"UnityEngine.Camera::set_fieldOfView(System.Single)",
+					"UnityEngine.Camera::set_fieldOfView_Injected(System.IntPtr,System.Single)", (void*)Fov, (void**)&setFov
+				},
+				{
+					"UnityEngine.Camera::set_orthographicSize(System.Single)",
+					"UnityEngine.Camera::set_orthographicSize_Injected(System.IntPtr,System.Single)", (void*)Size,
+					(void**)&setSize
+				},
+				{
+					"UnityEngine.Camera::set_orthographic(System.Boolean)",
+					"UnityEngine.Camera::set_orthographic_Injected(System.IntPtr,System.Boolean)", (void*)Orthographic,
+					(void**)&setOrthographic
+				},
+			};
+			void* sharedTargets[GAKULOCALIFY_CAMERA_WRITE_COUNT]{};
+			for (auto& e : entries)
 			{
-				"UnityEngine.Transform::set_rotation_Injected(UnityEngine.Quaternion&)",
-				"UnityEngine.Transform::set_rotation_Injected(System.IntPtr,UnityEngine.Quaternion&)",
-				(void*)WorldRotation, (void**)&worldRotation, GAKULOCALIFY_CAMERA_WORLD_ROTATION
-			},
-			{
-				"UnityEngine.Transform::set_localRotation_Injected(UnityEngine.Quaternion&)",
-				"UnityEngine.Transform::set_localRotation_Injected(System.IntPtr,UnityEngine.Quaternion&)",
-				(void*)LocalRotation, (void**)&localRotation
-			},
-			{
-				"UnityEngine.Transform::SetPositionAndRotation_Injected(UnityEngine.Vector3&,UnityEngine.Quaternion&)",
-				"UnityEngine.Transform::SetPositionAndRotation_Injected(System.IntPtr,UnityEngine.Vector3&,UnityEngine.Quaternion&)",
-				(void*)WorldPose, (void**)&worldPose, GAKULOCALIFY_CAMERA_WORLD_POSE
-			},
-			{
-				"UnityEngine.Transform::SetLocalPositionAndRotation_Injected(UnityEngine.Vector3&,UnityEngine.Quaternion&)",
-				"UnityEngine.Transform::SetLocalPositionAndRotation_Injected(System.IntPtr,UnityEngine.Vector3&,UnityEngine.Quaternion&)",
-				(void*)LocalPose, (void**)&localPose
-			},
-			{
-				"UnityEngine.Camera::set_fieldOfView(System.Single)",
-				"UnityEngine.Camera::set_fieldOfView_Injected(System.IntPtr,System.Single)", (void*)Fov, (void**)&setFov
-			},
-			{
-				"UnityEngine.Camera::set_orthographicSize(System.Single)",
-				"UnityEngine.Camera::set_orthographicSize_Injected(System.IntPtr,System.Single)", (void*)Size,
-				(void**)&setSize
-			},
-			{
-				"UnityEngine.Camera::set_orthographic(System.Boolean)",
-				"UnityEngine.Camera::set_orthographic_Injected(System.IntPtr,System.Boolean)", (void*)Orthographic,
-				(void**)&setOrthographic
-			},
-		};
-		void* sharedTargets[GAKULOCALIFY_CAMERA_WRITE_COUNT]{};
-		for (auto& e : entries)
-		{
-			e.target = resolveCall(e.name, e.current);
-			if (!RequireDependency(nativeSelf ? e.current : e.name, e.target))
+				e.target = resolveCall(e.name, e.current);
+				if (!RequireDependency(nativeSelf ? e.current : e.name, e.target))
+				{
+					Shutdown();
+					return false;
+				}
+				if (e.sharedKind >= 0) sharedTargets[e.sharedKind] = e.target;
+			}
+			if (!SubscribeSharedTransformWrites(sharedTargets))
 			{
 				Shutdown();
 				return false;
 			}
-			if (e.sharedKind >= 0) sharedTargets[e.sharedKind] = e.target;
-		}
-		if (!SubscribeSharedTransformWrites(sharedTargets))
-		{
-			Shutdown();
-			return false;
-		}
-		for (const auto& e : entries)
-		{
-			if (!InstallHook(nativeSelf ? e.current : e.name, e.target, e.detour, e.original, e.sharedKind))
+			for (const auto& e : entries)
 			{
-				if (g_hostContext.logWarn) g_hostContext.logWarn("[GakuMotion][Camera] hook unavailable: %s", e.name);
-				Shutdown();
-				return false;
+				if (!InstallHook(nativeSelf ? e.current : e.name, e.target, e.detour, e.original, e.sharedKind))
+				{
+					if (g_hostContext.logWarn) g_hostContext.logWarn("[GakuMotion][Camera] hook unavailable: %s", e.name);
+					Shutdown();
+					return false;
+				}
 			}
 		}
 		void* pipeline = FindClass("UnityEngine.CoreModule.dll", "UnityEngine.Rendering", "RenderPipeline");
 		void* manager = FindClass("UnityEngine.CoreModule.dll", "UnityEngine.Rendering", "RenderPipelineManager");
-		void* begin = FindMethodPointer(pipeline, "BeginCameraRendering", 2);
-		void* managerBegin = FindMethodPointer(manager, "BeginCameraRendering", 2);
-		if (g_hostContext.logInfo)
-			g_hostContext.logInfo(
-				"[GakuMotion][Camera] render boundary: pipelineClass=%p begin=%p managerClass=%p begin=%p",
-				pipeline, begin, manager, managerBegin);
-		if (!begin && !managerBegin && g_hostContext.logWarn)
-			g_hostContext.logWarn(
-				"[GakuMotion][Camera] missing required dependency: RenderPipeline/Manager.BeginCameraRendering method");
-		bool sharedRenderSelected = false;
-		if (!ConnectSharedCameraBegin(begin, managerBegin, sharedRenderSelected) ||
-			(!sharedRenderSelected && ((!begin && !managerBegin) ||
-			(begin && !InstallHook("RenderPipeline.BeginCameraRendering", begin, (void*)BeforeCameraRendering,
-			                (void**)&render)) ||
-			(managerBegin && managerBegin != begin && !InstallHook("RenderPipelineManager.BeginCameraRendering", managerBegin,
-			                                                (void*)BeforeCameraRenderingManager,
-			                                                (void**)&managerRender)))))
+		if (!useAuthority)
 		{
-			Shutdown();
-			return false;
+			void* begin = FindMethodPointer(pipeline, "BeginCameraRendering", 2);
+			void* managerBegin = FindMethodPointer(manager, "BeginCameraRendering", 2);
+			if (g_hostContext.logInfo)
+				g_hostContext.logInfo(
+					"[GakuMotion][Camera] render boundary: pipelineClass=%p begin=%p managerClass=%p begin=%p",
+					pipeline, begin, manager, managerBegin);
+			if (!begin && !managerBegin && g_hostContext.logWarn)
+				g_hostContext.logWarn(
+					"[GakuMotion][Camera] missing required dependency: RenderPipeline/Manager.BeginCameraRendering method");
+			bool sharedRenderSelected = false;
+			if (!ConnectSharedCameraBegin(begin, managerBegin, sharedRenderSelected) ||
+				(!sharedRenderSelected && ((!begin && !managerBegin) ||
+				(begin && !InstallHook("RenderPipeline.BeginCameraRendering", begin, (void*)BeforeCameraRendering,
+				                (void**)&render)) ||
+				(managerBegin && managerBegin != begin && !InstallHook("RenderPipelineManager.BeginCameraRendering", managerBegin,
+				                                                (void*)BeforeCameraRenderingManager,
+				                                                (void**)&managerRender)))))
+			{
+				Shutdown();
+				return false;
+			}
+		}
+		else
+		{
+			GakuCameraProviderCallbacksV1 callbacks{};
+			callbacks.abiVersion = GAKU_CAMERA_AUTHORITY_VERSION;
+			callbacks.structSize = sizeof(callbacks);
+			callbacks.providerId = "gakumotion";
+			callbacks.userData = nullptr;
+			callbacks.onReleaseRequested = [](void*, uint64_t leaseId, uint32_t)
+			{
+				if (!OnUnityThread()) return;
+				std::lock_guard<std::recursive_mutex> stateLock(GakuMotion::Core::Instance().stateMutex);
+				const bool confirmed = Controller().ReleaseForHandoff(leaseId);
+				if (g_hostContext.logInfo) g_hostContext.logInfo(
+					"[GakuMotion][CameraAuthority] handoff release requested lease=%llu confirmed=%d",
+					static_cast<unsigned long long>(leaseId), confirmed ? 1 : 0);
+			};
+			callbacks.onAuthorityAvailable = [](void*, uint64_t epoch)
+			{
+				if (!OnUnityThread()) return;
+				std::lock_guard<std::recursive_mutex> stateLock(GakuMotion::Core::Instance().stateMutex);
+				Controller().OnAuthorityAvailable(epoch);
+				if (g_hostContext.logInfo) g_hostContext.logInfo(
+					"[GakuMotion][CameraAuthority] authority available again epoch=%llu",
+					static_cast<unsigned long long>(epoch));
+			};
+			callbacks.onBeforeCameraRender = [](void*, uint64_t, void* camera)
+			{
+				if (!OnUnityThread()) return;
+				std::lock_guard<std::recursive_mutex> stateLock(GakuMotion::Core::Instance().stateMutex);
+				ApplyBeforeCameraRender(camera);
+			};
+			const auto reg = GakuMotion::host::cameraAuthority.registerProvider(
+				GakuMotion::host::cameraAuthority.context, &callbacks);
+			if (reg != GAKU_OK)
+			{
+				if (g_hostContext.logWarn) g_hostContext.logWarn(
+					"[GakuMotion][CameraAuthority] registerProvider failed: status=%d", static_cast<int>(reg));
+				Shutdown();
+				return false;
+			}
+			if (g_hostContext.logInfo) g_hostContext.logInfo(
+				"[GakuMotion][CameraAuthority] connected to gakuloader.camera-authority (zero direct camera hooks)");
 		}
 		il2cppArrayLength = reinterpret_cast<Il2CppArrayLengthFn>(GetProcAddress(g_gameAssembly, "il2cpp_array_length"));
 
@@ -351,6 +410,7 @@ namespace CameraBridge
 		c.fnReadFocus = ReadStudioFocus;
 		c.fnReleaseVcam = ReleaseVirtualCameras;
 		c.fnReleaseVcamForCapture = ReleaseVirtualCamerasForCapture;
+		c.fnReleaseVcamForHandoff = ReleaseVirtualCamerasForHandoff;
 		c.fnWriteFovFallback = [](void* camera, float fov)
 		{
 			if (setFov && camera)
@@ -396,6 +456,60 @@ namespace CameraBridge
 			position = {p.x, p.y, p.z};
 			return GakuMotion::CameraFinite(position);
 		};
+		if (authorityMode)
+		{
+			c.fnWriteOverrides = WriteOverridesOnly;
+			c.fnAcquireAuthority = [](void* cam, uint64_t& outLeaseId, uint64_t& outEpoch) -> bool
+			{
+				if (!GakuMotion::host::cameraAuthority.acquireLease) return false;
+				uint32_t state = 0;
+				const auto st = GakuMotion::host::cameraAuthority.acquireLease(
+					GakuMotion::host::cameraAuthority.context, cam,
+					GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS | GAKU_CAMERA_RES_FOCUS | GAKU_CAMERA_RES_CINEMACHINE,
+					GAKU_CAMERA_ACQUIRE_DEFAULT, &outLeaseId, &state, &outEpoch);
+				return st == GAKU_OK && state == GAKU_CAMERA_LEASE_ACTIVE && outLeaseId != 0;
+			};
+			c.fnReleaseAuthority = [](uint64_t leaseId, bool restoreNative)
+			{
+				if (!GakuMotion::host::cameraAuthority.releaseLease || leaseId == 0) return;
+				GakuMotion::host::cameraAuthority.releaseLease(
+					GakuMotion::host::cameraAuthority.context, leaseId,
+					restoreNative ? GAKU_CAMERA_RELEASE_RESTORE_NATIVE : GAKU_CAMERA_RELEASE_HANDOFF);
+			};
+			c.fnConfirmAuthorityRelease = [](uint64_t leaseId, int32_t status)
+			{
+				if (!GakuMotion::host::cameraAuthority.confirmRelease || leaseId == 0) return;
+				GakuMotion::host::cameraAuthority.confirmRelease(
+					GakuMotion::host::cameraAuthority.context, leaseId, static_cast<GakuStatus>(status));
+			};
+			c.fnGetAuthorityLeaseState = [](uint64_t leaseId, uint32_t& outState, uint64_t& outEpoch) -> bool
+			{
+				if (!GakuMotion::host::cameraAuthority.getLeaseState || leaseId == 0) return false;
+				return GakuMotion::host::cameraAuthority.getLeaseState(
+					GakuMotion::host::cameraAuthority.context, leaseId, &outState, &outEpoch) == GAKU_OK;
+			};
+			c.fnSubmitAuthority = [](uint64_t leaseId, const GakuMotion::CameraFrame& desired) -> bool
+			{
+				if (!GakuMotion::host::cameraAuthority.submitState || leaseId == 0) return false;
+				GakuCameraDesiredStateV1 req{};
+				req.abiVersion = GAKU_CAMERA_AUTHORITY_VERSION;
+				req.structSize = sizeof(req);
+				req.resourceMask = GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS;
+				req.suppressMask = 0;
+				req.position[0] = desired.position.x;
+				req.position[1] = desired.position.y;
+				req.position[2] = desired.position.z;
+				req.rotation[0] = desired.rotation.x;
+				req.rotation[1] = desired.rotation.y;
+				req.rotation[2] = desired.rotation.z;
+				req.rotation[3] = desired.rotation.w;
+				req.fov = desired.fov;
+				req.orthographicSize = desired.orthographicSize;
+				req.stateFlags = (desired.flags & 1u) != 0 ? GAKU_CAMERA_STATE_ORTHOGRAPHIC : 0u;
+				return GakuMotion::host::cameraAuthority.submitState(
+					GakuMotion::host::cameraAuthority.context, leaseId, &req) == GAKU_OK;
+			};
+		}
 		c.Publish();
 		return true;
 	}

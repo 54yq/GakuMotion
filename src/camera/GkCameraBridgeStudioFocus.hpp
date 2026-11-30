@@ -178,6 +178,31 @@ namespace CameraBridge
 
 	inline void ClearStudioFocus() { studioFocus = {}; }
 
+	inline GakuMotion::CaptureRestoreStatus ReleaseStudioFocusForHandoff()
+	{
+		if (!studioFocus.modified) { ClearStudioFocus(); return {false, true}; }
+		if (!OnUnityThread() || !g_sceneOwner.SameOwner(studioFocus.owner))
+		{
+			ClearStudioFocus();
+			return {false, true};
+		}
+		StudioFocusBinding binding;
+		if (!ResolveStudioFocusBinding(binding) || binding != studioFocus.binding)
+		{
+			ClearStudioFocus();
+			return {false, true};
+		}
+		const auto& access = studioFocusAccess;
+		float nativeDepth = studioFocus.originalDepth;
+		bool nativeOverride = studioFocus.originalOverride;
+		void* depthArgs[]{&nativeDepth};
+		void* overrideArgs[]{&nativeOverride};
+		(void)InvokeStudioFocus(access.valueSetter, binding.parameter, depthArgs);
+		(void)InvokeStudioFocus(access.overrideSetter, binding.parameter, overrideArgs);
+		ClearStudioFocus();
+		return {true, true};
+	}
+
 	inline GakuMotion::CaptureRestoreStatus ReleaseStudioFocusForCapture()
 	{
 		if (!studioFocus.modified) { ClearStudioFocus(); return {}; }

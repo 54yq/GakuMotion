@@ -85,7 +85,7 @@ namespace CameraBridge
 		if (!getPhysicalProjection || !getFocalLength || !setFocalLength || !getGateFittedFov ||
 			!getPhysicalProjection(self))
 		{
-			setFov(self, fov);
+			if (!authorityMode && setFov) setFov(self, fov);
 			return;
 		}
 		const float currentFocal = getFocalLength(self);
@@ -107,7 +107,14 @@ namespace CameraBridge
 				return;
 			}
 		}
-		setFov(self, fov);
+		if (!authorityMode && setFov) setFov(self, fov);
+	}
+
+	inline GakuMotion::CaptureRestoreStatus ReleaseStudioProjectionForHandoff()
+	{
+		// Handoff keeps the live lens/FOV intact for the incoming leaseholder.
+		studioProjection = {};
+		return {false, true};
 	}
 
 	inline GakuMotion::CaptureRestoreStatus ReleaseStudioProjectionForCapture()
@@ -121,7 +128,22 @@ namespace CameraBridge
 			{
 				setFocalLength(self, studioProjection.focalLengthMm);
 				if (std::fabs(getFov(self) - studioProjection.fov) > 1e-4f)
-					setFov(self, studioProjection.fov);
+				{
+					if (setFov)
+					{
+						setFov(self, studioProjection.fov);
+					}
+					else if (authorityMode && GakuMotion::host::camera.writeState)
+					{
+						GakuCameraStateV1 st{};
+						st.abiVersion = GAKU_CAMERA_VERSION;
+						st.structSize = sizeof(st);
+						st.fov = studioProjection.fov;
+						GakuMotion::host::camera.writeState(
+							GakuMotion::host::camera.context, studioProjection.camera, &st,
+							GAKU_CAMERA_RES_LENS, Controller().authorityLeaseId);
+					}
+				}
 				result.confirmed = std::fabs(getFocalLength(self) - studioProjection.focalLengthMm) <= 1e-4f &&
 					std::fabs(getFov(self) - studioProjection.fov) <= 1e-4f;
 			}

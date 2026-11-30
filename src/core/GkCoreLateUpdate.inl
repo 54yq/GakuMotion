@@ -114,6 +114,7 @@ namespace GakuMotion
 			}
 			ObserveSoles(actor);
 			WriteRequestedSolePitchSnapshot(actor);
+			camera.RetryPendingHandoffRelease();
 
 			if (player.state == PlaybackState::Stopped)
 			{
@@ -217,6 +218,7 @@ namespace GakuMotion
 			}
 		}
 		if (!cameraActor) cameraActor = actor;
+		camera.RetryPendingHandoffRelease();
 		if (player.state == PlaybackState::Stopped) camera.ReleaseIfOwned();
 		else if (actor == cameraActor)
 		{

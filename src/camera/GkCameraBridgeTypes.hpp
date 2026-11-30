@@ -31,6 +31,7 @@ namespace CameraBridge
 	inline std::vector<void*> installed;
 	inline thread_local bool writing = false;
 	inline bool ready = false;
+	inline bool authorityMode = false;
 	inline GakuVrifyCameraBeginService sharedBegin{};
 	inline std::atomic<bool> sharedBeginEnabled{false};
 	inline bool sharedBeginSubscribed = false;

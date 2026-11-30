@@ -355,8 +355,12 @@ namespace GakuMotion
 		Vector3 origin, followOrigin;
 		Quaternion originRotation;
 		bool owned{false};
+		bool handoffSuspended{false};
 		bool captureCheckEnforced{false}, captureRestorePending{false};
 		bool followCaptured{false};
+		uint64_t authorityLeaseId{0};
+		uint64_t authorityEpoch{0};
+		uint64_t pendingHandoffLeaseId{0};
 		std::string loadedDirectory;
 
 		void* (*fnGetCamera)(){nullptr};
@@ -366,6 +370,7 @@ namespace GakuMotion
 		bool (*fnReadProjection)(void*, CameraProjectionSample&){nullptr};
 		bool (*fnReadFocus)(void*, CameraFocusSample&){nullptr};
 		void (*fnWrite)(void*, void*, const CameraFrame&){nullptr};
+		void (*fnWriteOverrides)(void*, void*, const CameraFrame&){nullptr};
 		// Restore the Unity output without applying any new rig or focus overrides.
 		void (*fnRestore)(void*, void*, const CameraFrame&){nullptr};
 		bool (*fnActorPose)(void*, Vector3&, Quaternion&, Vector3&){nullptr};
@@ -374,7 +379,13 @@ namespace GakuMotion
 		void (*fnReleaseVcam)(bool){nullptr};
 		// Includes virtual-camera/brain/focus mutations beyond CameraFrame.
 		CaptureRestoreStatus (*fnReleaseVcamForCapture)(){nullptr};
+		CaptureRestoreStatus (*fnReleaseVcamForHandoff)(){nullptr};
 		void (*fnWriteFovFallback)(void*, float){nullptr};
+		bool (*fnAcquireAuthority)(void* camera, uint64_t& outLeaseId, uint64_t& outEpoch){nullptr};
+		void (*fnReleaseAuthority)(uint64_t leaseId, bool restoreNative){nullptr};
+		void (*fnConfirmAuthorityRelease)(uint64_t leaseId, int32_t status){nullptr};
+		bool (*fnGetAuthorityLeaseState)(uint64_t leaseId, uint32_t& outState, uint64_t& outEpoch){nullptr};
+		bool (*fnSubmitAuthority)(uint64_t leaseId, const CameraFrame& desired){nullptr};
 
 		struct Snapshot
 		{
@@ -408,11 +419,21 @@ namespace GakuMotion
 			if (restore && captureCheckEnforced) { ReleaseForCapture(); return; }
 			const bool wasOwned = owned;
 			owned = false;
+			handoffSuspended = false;
+			pendingHandoffLeaseId = 0;
 			const auto restoreOutput = fnRestore ? fnRestore : fnWrite;
+			const bool hasAuthorityRelease = (authorityLeaseId != 0 && fnReleaseAuthority);
 			// Destroyed cameras are never written during a scene transition.
-			if (wasOwned && restore && fnAlive && fnAlive(camera) && fnAlive(transform) && restoreOutput)
+			// When Camera Authority owns the baseline, defer output restoration to fnReleaseAuthority
+			// to avoid a double-write or overwriting the true native baseline with a handoff pose.
+			if (wasOwned && restore && !hasAuthorityRelease && fnAlive && fnAlive(camera) && fnAlive(transform) && restoreOutput)
 				restoreOutput(camera, transform, saved);
 			if (fnReleaseVcam) fnReleaseVcam(restore);
+			if (hasAuthorityRelease)
+			{
+				fnReleaseAuthority(authorityLeaseId, restore);
+			}
+			authorityLeaseId = 0;
 			ownedGroupMode_ = false;
 			captureRestorePending = outputRestorePending_ = false;
 			camera = transform = actor = nullptr;
@@ -429,11 +450,82 @@ namespace GakuMotion
 			if (owned) Release();
 		}
 
+		bool ReleaseForHandoff(uint64_t leaseId)
+		{
+			if (leaseId == 0) leaseId = authorityLeaseId;
+			owned = false;
+			handoffSuspended = true;
+			CaptureRestoreStatus extra{false, true};
+			try
+			{
+				if (fnReleaseVcamForHandoff) extra = fnReleaseVcamForHandoff();
+				else if (fnReleaseVcamForCapture) extra = fnReleaseVcamForCapture();
+				else if (fnReleaseVcam) fnReleaseVcam(true);
+			}
+			catch (...) { extra.confirmed = false; }
+			captureRestorePending = !extra.confirmed;
+			outputRestorePending_ = false;
+			followCaptured = false;
+			followLocal_ = {};
+			lastFollowFrame_ = 0;
+			followTargetError_.clear();
+			if (extra.confirmed)
+			{
+				pendingHandoffLeaseId = 0;
+				if (authorityLeaseId == leaseId) authorityLeaseId = 0;
+				if (fnConfirmAuthorityRelease && leaseId != 0) fnConfirmAuthorityRelease(leaseId, 0);
+			}
+			else
+			{
+				pendingHandoffLeaseId = leaseId;
+			}
+			Publish();
+			return extra.confirmed;
+		}
+
+		bool RetryPendingHandoffRelease()
+		{
+			if (pendingHandoffLeaseId == 0) return true;
+			if (fnGetAuthorityLeaseState)
+			{
+				uint32_t state = 0;
+				uint64_t epoch = 0;
+				// GAKU_CAMERA_LEASE_ACTIVE == 2
+				if (fnGetAuthorityLeaseState(pendingHandoffLeaseId, state, epoch) && state != 2u)
+				{
+					const uint64_t staleLeaseId = pendingHandoffLeaseId;
+					pendingHandoffLeaseId = 0;
+					if (authorityLeaseId == staleLeaseId) authorityLeaseId = 0;
+					owned = false;
+					captureRestorePending = false;
+					outputRestorePending_ = false;
+					try
+					{
+						if (fnReleaseVcamForHandoff) fnReleaseVcamForHandoff();
+						else if (fnReleaseVcam) fnReleaseVcam(false);
+					}
+					catch (...) {}
+					Publish();
+					return true;
+				}
+			}
+			return ReleaseForHandoff(pendingHandoffLeaseId);
+		}
+
+		void OnAuthorityAvailable(uint64_t epoch)
+		{
+			handoffSuspended = false;
+			authorityEpoch = epoch;
+			Publish();
+		}
+
 		CaptureRestoreStatus ReleaseForCapture()
 		{
 			CaptureRestoreStatus result{owned || captureRestorePending, true};
 			outputRestorePending_ |= owned;
 			owned = false;
+			handoffSuspended = false;
+			pendingHandoffLeaseId = 0;
 			const auto restoreOutput = fnRestore ? fnRestore : fnWrite;
 			try
 			{
@@ -473,7 +565,15 @@ namespace GakuMotion
 			catch (...) { result.confirmed = false; }
 			ownedGroupMode_ = false;
 			captureRestorePending = !result.confirmed;
-			if (result.confirmed) camera = transform = actor = nullptr;
+			if (result.confirmed)
+			{
+				if (authorityLeaseId != 0 && fnReleaseAuthority)
+				{
+					fnReleaseAuthority(authorityLeaseId, true);
+				}
+				authorityLeaseId = 0;
+				camera = transform = actor = nullptr;
+			}
 			followCaptured = false;
 			followLocal_ = {};
 			lastFollowFrame_ = 0;
@@ -553,6 +653,7 @@ namespace GakuMotion
 		void TickMulti(bool active, float time, float dt, const std::vector<void*>& targetActors,
 		               void* anchorActor, uint64_t physicalFrame = 0, float placementYawDegrees = 0.0f)
 		{
+			if (handoffSuspended) return;
 			if (!active || !settings.enabled || !settings.IsValid() || targetActors.empty())
 			{
 				ReleaseIfOwned();
@@ -661,9 +762,28 @@ namespace GakuMotion
 			followTargetError_.clear();
 			if (!owned)
 			{
+				if (fnAcquireAuthority)
+				{
+					uint64_t nextLease = 0, nextEpoch = 0;
+					if (!fnAcquireAuthority(next, nextLease, nextEpoch) || nextLease == 0)
+					{
+						Publish();
+						return;
+					}
+					authorityLeaseId = nextLease;
+					authorityEpoch = nextEpoch;
+				}
 				void* tr = fnGetTransform(next);
 				CameraFrame initial;
-				if (!tr || !fnAlive(tr) || !fnRead(next, tr, initial)) return;
+				if (!tr || !fnAlive(tr) || !fnRead(next, tr, initial))
+				{
+					if (authorityLeaseId != 0 && fnReleaseAuthority)
+					{
+						fnReleaseAuthority(authorityLeaseId, true);
+						authorityLeaseId = 0;
+					}
+					return;
+				}
 				camera = next;
 				transform = tr;
 				actor = primaryActor;
@@ -764,14 +884,32 @@ namespace GakuMotion
 				}
 			}
 			desired = frame;
-			fnWrite(camera, transform, desired);
+			bool submittedViaAuthority = false;
+			if (fnSubmitAuthority && authorityLeaseId != 0)
+			{
+				if (!fnSubmitAuthority(authorityLeaseId, desired))
+				{
+					authorityLeaseId = 0;
+					ReleaseForHandoff(0);
+					return;
+				}
+				submittedViaAuthority = true;
+			}
+			if (submittedViaAuthority)
+			{
+				if (fnWriteOverrides) fnWriteOverrides(camera, transform, desired);
+			}
+			else
+			{
+				fnWrite(camera, transform, desired);
+			}
 			Publish();
 		}
 
 		// Called at the render boundary after all actor/Cinemachine updates.
 		void BeforeRender(void* renderingCamera)
 		{
-			if (!settings.enabled) return;
+			if (!settings.enabled || handoffSuspended) return;
 			if (owned && fnAlive && (!fnAlive(camera) || !fnAlive(transform) || (!ownedGroupMode_ && !fnAlive(actor))))
 			{
 				Release();
@@ -779,10 +917,17 @@ namespace GakuMotion
 			}
 			if (owned && renderingCamera == camera && fnAlive && fnAlive(camera) && fnAlive(transform))
 			{
-				if (fnWrite) fnWrite(camera, transform, desired);
-				if (settings.srpFinalOverwriteFallback && fnWriteFovFallback)
+				if (fnSubmitAuthority && authorityLeaseId != 0 && fnWriteOverrides)
 				{
-					fnWriteFovFallback(camera, desired.fov);
+					fnWriteOverrides(camera, transform, desired);
+				}
+				else
+				{
+					if (fnWrite) fnWrite(camera, transform, desired);
+					if (settings.srpFinalOverwriteFallback && fnWriteFovFallback)
+					{
+						fnWriteFovFallback(camera, desired.fov);
+					}
 				}
 			}
 		}
