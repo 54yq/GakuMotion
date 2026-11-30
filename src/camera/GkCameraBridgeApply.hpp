@@ -101,8 +101,10 @@ namespace CameraBridge
 		trackedBrains.clear();
 	}
 
-	inline float PhotographySubjectDepth(const GakuMotion::CameraFrame& frame)
+	inline float PhotographyFocusDepth(const GakuMotion::CameraFrame& frame, const GakuMotion::CameraSettings& settings)
 	{
+		if (settings.studioFocusMode == GakuMotion::StudioFocusMode::FixedDistance)
+			return settings.studioFocusDistance;
 		void* actor = Controller().actor;
 		if (!IsAlive(actor)) return 0;
 		auto readBone = [actor](int id, GakuMotion::Vector3& position)
@@ -114,7 +116,7 @@ namespace CameraBridge
 			return GakuMotion::CameraFinite(position);
 		};
 		GakuMotion::Vector3 left, right, head;
-		if (readBone(21, left) && readBone(22, right))
+		if (settings.studioFocusMode == GakuMotion::StudioFocusMode::Eyes && readBone(21, left) && readBone(22, right))
 			return GakuMotion::CameraSubjectDepth(frame, GakuMotion::Vector3::Lerp(left, right, 0.5f));
 		return readBone(GakuMotion::CameraFollowTargetBoneId(GakuMotion::CameraFollowTarget::Head), head) ?
 			GakuMotion::CameraSubjectDepth(frame, head) : 0;
@@ -164,8 +166,9 @@ namespace CameraBridge
 		ctrl.BeforeRender(camera);
 		if (!ctrl.settings.enabled || !ctrl.owned || ctrl.camera != camera) return;
 		if (OwnsSoloPhotographyCamera(camera) && (ctrl.desired.flags & 1u) == 0 &&
-			ctrl.settings.mode == GakuMotion::CameraMode::Track && !ctrl.track.frames.empty())
-			ApplyStudioFocus(PhotographySubjectDepth(ctrl.desired));
+			ctrl.settings.mode == GakuMotion::CameraMode::Track && !ctrl.track.frames.empty() &&
+			ctrl.settings.studioFocusMode != GakuMotion::StudioFocusMode::Native)
+			ApplyStudioFocus(PhotographyFocusDepth(ctrl.desired, ctrl.settings));
 		else
 			ReleaseStudioFocusForCapture();
 	}

@@ -18,6 +18,8 @@ static void TestCameraCoreWorkflow(const std::string& repoRoot)
 	settings.followTarget = CameraFollowTarget::Head;
 	settings.followFov = 51;
 	settings.vmdRangeScale = 0.75f;
+	settings.studioFocusMode = StudioFocusMode::FixedDistance;
+	settings.studioFocusDistance = 3.25f;
 	core.QueueCameraSettings(settings);
 	core.QueueGui({Core::GuiAction::SaveCameraSettings});
 	Check(core.camera.settings.mode == CameraMode::Track,
@@ -35,6 +37,9 @@ static void TestCameraCoreWorkflow(const std::string& repoRoot)
 	      "selected camera follow body part survives camera.json round-trip");
 	Check(reopened.camera.settings.vmdRangeScale == 0.75f,
 	      "VMD range scale survives camera.json round-trip");
+	Check(reopened.camera.settings.studioFocusMode == StudioFocusMode::FixedDistance &&
+	      reopened.camera.settings.studioFocusDistance == 3.25f,
+	      "single-actor focus settings survive camera.json round-trip");
 	settings.boundsMin.x = 4;
 	core.QueueCameraSettings(settings);
 	core.ProcessPendingGuiCommands();
@@ -94,8 +99,16 @@ static void TestCameraCoreWorkflow(const std::string& repoRoot)
 	legacyHold.path = core.configRoot + "/legacy-hold.json";
 	WriteTextFile(legacyHold.path, R"({"camera":{"mode":1,"enabled":true,"follow_fov":51}})");
 	Check(legacyHold.Reload() && legacyHold.camera.mode == CameraMode::Track && legacyHold.camera.enabled &&
-	      legacyHold.camera.followFov == 51,
+	      legacyHold.camera.followFov == 51 && legacyHold.camera.studioFocusMode == StudioFocusMode::Eyes,
 	      "retired fixed-camera files migrate to VMD without changing other camera parameters");
+	for (const char* invalidFocus : {R"({"camera":{"studio_focus_mode":2.5}})",
+		R"({"camera":{"studio_focus_mode":4}})", R"({"camera":{"studio_focus_distance":0.05}})",
+		R"({"camera":{"studio_focus_distance":"3.25"}})"})
+	{
+		WriteTextFile(legacyHold.path, invalidFocus);
+		Check(!legacyHold.Reload() && legacyHold.camera.studioFocusMode == StudioFocusMode::Eyes,
+		      "rejecting malformed focus settings preserves the last applied camera settings");
+	}
 
 	static CameraImportRequest received;
 	core.fnStartCameraImport = [](const CameraImportRequest& r, std::string&)-> bool

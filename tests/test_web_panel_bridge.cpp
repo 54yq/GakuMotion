@@ -260,6 +260,8 @@ static void TestStateSnapshot()
 	Check(result->Find("importProgress")->IsNull(), "no import -> null progress");
 	Check(result->Find("motionsRoot")->stringValue == "synthetic/motions", "motionsRoot exposed");
 	Check(result->Find("permission")->Find("injectionAllowed")->boolValue, "permission allowed");
+	Check(result->IntPath("camera.settings.studioFocusMode", -1) == 1 &&
+		result->FloatPath("camera.settings.studioFocusDistance", 0) == 2.0f, "camera snapshot publishes solo focus defaults");
 }
 
 static void TestTransportQueue()
@@ -382,15 +384,19 @@ static void TestCameraStage()
 {
 	BeginTest("camera_stage");
 	Fixture f;
-	Check(f.Ok(f.Req("camera.set", "{\"settings\":{\"mode\":2,\"followActor\":true,\"followFov\":50}}")),
+	Check(f.Ok(f.Req("camera.set", R"({"settings":{"mode":2,"followActor":true,"followFov":50,"studioFocusMode":3,"studioFocusDistance":4.25}})")),
 		"camera.set accepted");
 	const auto* camera = f.FindCommand(Core::GuiAction::CameraSettings);
 	Check(camera && camera->cameraSettings.mode == CameraMode::Follow && camera->cameraSettings.followActor &&
-		camera->cameraSettings.followFov == 50.0f, "camera patch applied over current settings");
+		camera->cameraSettings.followFov == 50.0f && camera->cameraSettings.studioFocusMode == StudioFocusMode::FixedDistance &&
+		camera->cameraSettings.studioFocusDistance == 4.25f, "camera patch applied over current settings");
 	Check(f.ErrorCode(f.Req("camera.set", "{\"settings\":{\"mode\":9}}")) == "invalid_params",
 		"camera mode out of range rejected");
 	Check(f.ErrorCode(f.Req("camera.set", "{\"settings\":{\"followRate\":{\"x\":2,\"y\":0,\"z\":0}}")) ==
 		"invalid_params", "camera rate out of range rejected");
+	Check(f.ErrorCode(f.Req("camera.set", R"({"settings":{"studioFocusMode":-1}})")) == "invalid_params" &&
+		f.ErrorCode(f.Req("camera.set", R"({"settings":{"studioFocusDistance":51}})")) == "invalid_params",
+		"invalid solo focus options rejected by the WebView bridge");
 	Check(f.Ok(f.Req("camera.save")), "camera.save accepted");
 	Check(f.FindCommand(Core::GuiAction::SaveCameraSettings) != nullptr, "camera.save queued");
 

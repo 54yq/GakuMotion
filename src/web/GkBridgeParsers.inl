@@ -183,6 +183,7 @@ namespace GakuMotion::webpanel
 		int mode = static_cast<int>(settings.mode);
 		int followBehavior = static_cast<int>(settings.followBehavior);
 		int followTarget = static_cast<int>(settings.followTarget);
+		int studioFocusMode = static_cast<int>(settings.studioFocusMode);
 		if (!boolField("enabled", settings.enabled) ||
 			!intField("mode", mode, 0, 2) ||
 			!intField("followBehavior", followBehavior, 0, 1) ||
@@ -201,6 +202,8 @@ namespace GakuMotion::webpanel
 			!floatField("followFov", settings.followFov) ||
 			!boolField("srpFinalOverwriteFallback", settings.srpFinalOverwriteFallback) ||
 			!intField("actorShadowExperimentMode", settings.actorShadowExperimentMode, 0, 2) ||
+			!intField("studioFocusMode", studioFocusMode, 0, 3) ||
+			!floatField("studioFocusDistance", settings.studioFocusDistance) ||
 			!transformField("transformTrack", settings.transformTrack) ||
 			!transformField("transformFollowMove", settings.transformFollowMove) ||
 			!transformField("transformLookAt", settings.transformLookAt) ||
@@ -209,6 +212,7 @@ namespace GakuMotion::webpanel
 		settings.mode = static_cast<CameraMode>(mode);
 		settings.followBehavior = static_cast<FollowBehavior>(followBehavior);
 		settings.followTarget = static_cast<CameraFollowTarget>(followTarget);
+		settings.studioFocusMode = static_cast<StudioFocusMode>(studioFocusMode);
 		return true;
 	}
 

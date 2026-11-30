@@ -92,6 +92,43 @@ describe('SettingsPage', () => {
     await user.click(await screen.findByRole('option', { name: '内建物理' }))
     await waitFor(() => expect(motionStore.getState().physicsBackend).toBe(1))
   })
+
+  it('applies and saves solo studio focus from developer options', async () => {
+    const user = userEvent.setup()
+    const requests = vi.spyOn(bridge, 'request')
+    const { unmount } = render(<SettingsPage />)
+    expect(screen.queryByRole('combobox', { name: '摄影棚焦点' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('switch', { name: '开发者模式' }))
+    const mode = screen.getByRole('combobox', { name: '摄影棚焦点' })
+    expect(mode).toHaveTextContent('跟踪双眼')
+    expect(screen.queryByRole('textbox', { name: '固定对焦距离' })).not.toBeInTheDocument()
+
+    await user.click(mode)
+    expect(await screen.findByRole('option', { name: '原生对焦' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: '跟踪头部' })).toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: '固定距离' }))
+    const distance = await screen.findByRole('textbox', { name: '固定对焦距离' })
+    expect(distance).toHaveValue('2.00 m')
+    distance.focus()
+    await user.keyboard('{ArrowUp}')
+    await waitFor(() => expect(motionStore.getState().cameraPending).toBe(false))
+    const studioFocusDistance = Math.fround(2.05)
+    expect(motionStore.getState().camera.settings).toMatchObject({ studioFocusMode: 3, studioFocusDistance })
+    expect(requests).toHaveBeenCalledWith('camera.set', {
+      settings: expect.objectContaining({ studioFocusMode: 3, studioFocusDistance }),
+    })
+    await user.click(screen.getByRole('button', { name: '保存镜头设置' }))
+    expect(requests).toHaveBeenCalledWith('camera.save')
+    expect(await screen.findByText('已保存镜头设置（mock）')).toBeInTheDocument()
+
+    unmount()
+    motionStore.reset()
+    await motionStore.start()
+    render(<SettingsPage />)
+    await user.click(screen.getByRole('switch', { name: '开发者模式' }))
+    expect(screen.getByRole('combobox', { name: '摄影棚焦点' })).toHaveTextContent('固定距离')
+    expect(screen.getByRole('textbox', { name: '固定对焦距离' })).toHaveValue('2.05 m')
+  })
 })
 
 describe('MotionPage', () => {

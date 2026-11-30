@@ -167,6 +167,26 @@ namespace GakuMotion
 			next.srpFinalOverwriteFallback = c->BoolPath("srp_final_overwrite_fallback", next.srpFinalOverwriteFallback);
 			next.actorShadowExperimentMode = c->IntPath("actor_shadow_experiment_mode", next.actorShadowExperimentMode);
 			if (next.actorShadowExperimentMode < 0 || next.actorShadowExperimentMode > 2) next.actorShadowExperimentMode = 0;
+			if (const auto* focusMode = c->Find("studio_focus_mode"))
+			{
+				const double value = focusMode->numberValue;
+				if (!focusMode->IsNumber() || value != std::floor(value) || value < 0 || value > 3)
+				{
+					lastError = "camera studio_focus_mode must be an integer in 0..3";
+					return false;
+				}
+				next.studioFocusMode = static_cast<StudioFocusMode>(static_cast<int>(value));
+			}
+			if (const auto* focusDistance = c->Find("studio_focus_distance"))
+			{
+				const double value = focusDistance->numberValue;
+				if (!focusDistance->IsNumber() || !std::isfinite(value) || value < 0.1 || value > 50.0)
+				{
+					lastError = "camera studio_focus_distance must be within 0.1..50 meters";
+					return false;
+				}
+				next.studioFocusDistance = static_cast<float>(value);
+			}
 			if (mode < 0 || mode > 2 || followBehavior < 0 || followBehavior > 1 ||
 				next.boundsMin.x > next.boundsMax.x || next.boundsMin.y > next.boundsMax.y
 				||

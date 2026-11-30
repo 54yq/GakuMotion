@@ -259,6 +259,8 @@ namespace GakuMotion::webpanel
 			",\"followFov\":" + JNum(settings.followFov) +
 			",\"srpFinalOverwriteFallback\":" + JBool(settings.srpFinalOverwriteFallback) +
 			",\"actorShadowExperimentMode\":" + JNum(settings.actorShadowExperimentMode) +
+			",\"studioFocusMode\":" + JNum(static_cast<int>(settings.studioFocusMode)) +
+			",\"studioFocusDistance\":" + JNum(settings.studioFocusDistance) +
 			",\"transformTrack\":" + CameraTransformJson(settings.transformTrack) +
 			",\"transformFollowMove\":" + CameraTransformJson(settings.transformFollowMove) +
 			",\"transformLookAt\":" + CameraTransformJson(settings.transformLookAt) +

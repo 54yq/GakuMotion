@@ -186,6 +186,7 @@ namespace GakuMotion
 	enum class CameraMode : int { Track = 0, Hold = 1, Follow = 2 };
 	enum class FollowBehavior : int { LookAt = 0, FollowMove = 1 };
 	enum class CameraFollowTarget : int { Hips = 0, Chest = 1, Head = 2 };
+	enum class StudioFocusMode : int { Native = 0, Eyes = 1, Head = 2, FixedDistance = 3 };
 
 	inline const char* CameraFollowTargetName(CameraFollowTarget target)
 	{
@@ -258,6 +259,8 @@ namespace GakuMotion
 		float followFov{45};
 		bool srpFinalOverwriteFallback{false};
 		int actorShadowExperimentMode{0}; // 0: Default, 1: Anchor near actor, 2: Bypass
+		StudioFocusMode studioFocusMode{StudioFocusMode::Eyes};
+		float studioFocusDistance{2.0f}; // Meters along the camera axis.
 
 		CameraModeTransform transformTrack{{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
 		CameraModeTransform transformFollowMove{{0.0f, 0.6f, 3.0f}, {0.0f, 0.0f, 0.0f}};
@@ -290,6 +293,7 @@ namespace GakuMotion
 		{
 			const int modeValue = static_cast<int>(mode);
 			const int followBehaviorValue = static_cast<int>(followBehavior);
+			const int focusModeValue = static_cast<int>(studioFocusMode);
 			return modeValue >= 0 && modeValue <= 2 && followBehaviorValue >= 0 && followBehaviorValue <= 1 &&
 				CameraFollowTargetBoneId(followTarget) >= 0 &&
 				followSlotIndex >= -1 &&
@@ -307,6 +311,8 @@ namespace GakuMotion
 				followRate.z >= 0.0f && followRate.z <= 1.0f &&
 				std::isfinite(followFov) && followFov >= 1 && followFov <= 179 &&
 				actorShadowExperimentMode >= 0 && actorShadowExperimentMode <= 2 &&
+				focusModeValue >= 0 && focusModeValue <= 3 && std::isfinite(studioFocusDistance) &&
+				studioFocusDistance >= 0.1f && studioFocusDistance <= 50.0f &&
 				transformTrack.IsValid() &&
 				transformFollowMove.IsValid() &&
 				transformLookAt.IsValid();
@@ -324,6 +330,7 @@ namespace GakuMotion
 				same(followFactor, b.followFactor) && same(followRate, b.followRate) && followFov == b.followFov &&
 				srpFinalOverwriteFallback == b.srpFinalOverwriteFallback &&
 				actorShadowExperimentMode == b.actorShadowExperimentMode &&
+				studioFocusMode == b.studioFocusMode && studioFocusDistance == b.studioFocusDistance &&
 				transformTrack == b.transformTrack &&
 				transformFollowMove == b.transformFollowMove &&
 				transformLookAt == b.transformLookAt &&

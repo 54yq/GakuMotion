@@ -3,8 +3,9 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { PHYSICS_BACKENDS } from '../protocol'
+import { PHYSICS_BACKENDS, STUDIO_FOCUS_DISTANCE_MAX, STUDIO_FOCUS_DISTANCE_MIN, STUDIO_FOCUS_MODES } from '../protocol'
 import { motionStore, useMotionStore } from '../store'
+import { NumberField } from '../components/NumberField'
 import { CollapsiblePropertySection, PropertyRow, PropertySection } from '../components/PropertyGroup'
 import { PendingBadge } from '../components/Unsupported'
 
@@ -24,6 +25,64 @@ const PANEL_SHORTCUTS: Array<[string, string]> = [
   ['Shift + ← / →', '逐帧后退 / 前进'],
   ['Ctrl + K 或 /', '聚焦曲库搜索框'],
 ]
+
+const STUDIO_FOCUS_OPTIONS = Object.fromEntries(STUDIO_FOCUS_MODES.map((label, index) => [String(index), label]))
+
+function StudioFocusSettings() {
+  const mode = useMotionStore((state) => state.cameraDraft.studioFocusMode)
+  const distance = useMotionStore((state) => state.cameraDraft.studioFocusDistance)
+  const pending = useMotionStore((state) => state.cameraPending)
+  const notice = useMotionStore((state) => state.camera.notice)
+  const supported = useMotionStore((state) => state.capabilities.includes('camera.set'))
+  const canSave = useMotionStore((state) => state.capabilities.includes('camera.save'))
+
+  return (
+    <>
+      <PropertyRow label="摄影棚焦点" description="在单人摄影棚播放带镜头轨的 VMD 时生效，光圈由游戏控制。">
+        {!supported && <PendingBadge />}
+        <Select
+          items={STUDIO_FOCUS_OPTIONS}
+          value={String(mode)}
+          disabled={!supported}
+          onValueChange={(value) => {
+            if (value !== null) motionStore.patchCameraDraft({ studioFocusMode: Number(value) })
+          }}
+        >
+          <SelectTrigger className="h-8 w-36 text-xs" aria-label="摄影棚焦点">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {STUDIO_FOCUS_MODES.map((label, index) => (
+              <SelectItem key={label} value={String(index)}>{label}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </PropertyRow>
+      {mode === 3 && (
+        <PropertyRow label="固定对焦距离" description="沿镜头前向的对焦距离，单位为米。">
+          <NumberField
+            ariaLabel="固定对焦距离"
+            value={distance}
+            min={STUDIO_FOCUS_DISTANCE_MIN}
+            max={STUDIO_FOCUS_DISTANCE_MAX}
+            step={0.05}
+            unit="m"
+            disabled={!supported}
+            onCommit={(studioFocusDistance) => {
+              // The acknowledgement returns the native float's exact value.
+              motionStore.patchCameraDraft({ studioFocusDistance: Math.fround(studioFocusDistance) })
+            }}
+          />
+        </PropertyRow>
+      )}
+      <PropertyRow label="本地配置" description={notice || '修改即时应用，保存后下次启动继续使用。'}>
+        <Button size="sm" variant="outline" disabled={!canSave || pending} onClick={() => void motionStore.saveCamera()}>
+          保存镜头设置
+        </Button>
+      </PropertyRow>
+    </>
+  )
+}
 
 export function SettingsPage() {
   const physicsBackend = useMotionStore((state) => state.physicsBackend)
@@ -174,6 +233,7 @@ export function SettingsPage() {
             onCheckedChange={(checked) => motionStore.setDeveloperMode(checked)}
           />
         </PropertyRow>
+        {developerMode && <StudioFocusSettings />}
       </PropertySection>
     </div>
   )

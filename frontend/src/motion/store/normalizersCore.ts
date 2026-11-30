@@ -4,6 +4,9 @@ import {
   DEFAULT_CAMERA_SETTINGS,
   DEFAULT_CLOCK_STATE,
   DEFAULT_TRACK_TIMING,
+  STUDIO_FOCUS_DISTANCE_MAX,
+  STUDIO_FOCUS_DISTANCE_MIN,
+  STUDIO_FOCUS_MODES,
   defaultPerformanceTiming,
   type ActorsState,
   type AudioEffectState,
@@ -248,10 +251,18 @@ export function normalizeFormation(raw: unknown): StageFormation {
 
 export function normalizeCameraState(raw: CameraState): CameraState {
   const sObj = asObj(raw.settings)
+  const focusMode = asNum(sObj.studioFocusMode, DEFAULT_CAMERA_SETTINGS.studioFocusMode)
+  const focusDistance = asNum(sObj.studioFocusDistance, DEFAULT_CAMERA_SETTINGS.studioFocusDistance)
   const settings = syncLegacyTransforms({
     ...DEFAULT_CAMERA_SETTINGS,
     ...raw.settings,
     followSlotIndex: asNum(sObj.followSlotIndex, DEFAULT_CAMERA_SETTINGS.followSlotIndex),
+    studioFocusMode: Number.isInteger(focusMode) && focusMode >= 0 && focusMode < STUDIO_FOCUS_MODES.length
+      ? focusMode
+      : DEFAULT_CAMERA_SETTINGS.studioFocusMode,
+    studioFocusDistance: focusDistance >= STUDIO_FOCUS_DISTANCE_MIN && focusDistance <= STUDIO_FOCUS_DISTANCE_MAX
+      ? focusDistance
+      : DEFAULT_CAMERA_SETTINGS.studioFocusDistance,
   })
   return { ...raw, settings }
 }

@@ -202,6 +202,8 @@ export interface CameraSettings {
   followFactor: Vector3
   followRate: Vector3
   followFov: number
+  studioFocusMode: number
+  studioFocusDistance: number
   srpFinalOverwriteFallback: boolean
   actorShadowExperimentMode: number
   transformTrack: CameraTransform

@@ -183,6 +183,8 @@ namespace GakuMotion
 		out << ",\n    \"follow_fov\": " << jsonlite::FormatNumber(s.followFov, 6)
 			<< ",\n    \"vmd_range_scale\": " << jsonlite::FormatNumber(s.vmdRangeScale, 6)
 			<< ",\n    \"actor_shadow_experiment_mode\": " << s.actorShadowExperimentMode
+			<< ",\n    \"studio_focus_mode\": " << static_cast<int>(s.studioFocusMode)
+			<< ",\n    \"studio_focus_distance\": " << jsonlite::FormatNumber(s.studioFocusDistance, 6)
 			<< ",\n    \"use_per_mode_transforms\": " << (s.usePerModeTransforms ? "true" : "false");
 		transform("transform_track", s.transformTrack);
 		transform("transform_follow_move", s.transformFollowMove);

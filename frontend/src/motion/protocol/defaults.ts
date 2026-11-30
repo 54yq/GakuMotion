@@ -27,6 +27,9 @@ export const CAMERA_MODES = ['游戏', 'VMD', '跟随', '注视'] as const
 export const CAMERA_QUICK_MODES = ['镜头: 游戏', '镜头: VMD', '镜头: 跟随', '镜头: 注视'] as const
 export const PHYSICS_BACKENDS = ['关闭', '内建物理', '原生物理（默认，实验性）'] as const
 export const CAMERA_FOLLOW_TARGETS = ['髋部', '胸部', '头部'] as const
+export const STUDIO_FOCUS_MODES = ['原生对焦', '跟踪双眼', '跟踪头部', '固定距离'] as const
+export const STUDIO_FOCUS_DISTANCE_MIN = 0.1
+export const STUDIO_FOCUS_DISTANCE_MAX = 50
 
 export const DEFAULT_CAMERA_SETTINGS: CameraSettings = {
   enabled: true,
@@ -45,6 +48,8 @@ export const DEFAULT_CAMERA_SETTINGS: CameraSettings = {
   followFactor: { x: 1, y: 1, z: 1 },
   followRate: { x: 0.1, y: 0.1, z: 0.1 },
   followFov: 45,
+  studioFocusMode: 1,
+  studioFocusDistance: 2,
   srpFinalOverwriteFallback: false,
   actorShadowExperimentMode: 0,
   transformTrack: { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 } },
