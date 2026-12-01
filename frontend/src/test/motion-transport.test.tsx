@@ -188,6 +188,8 @@ describe('TransportBar', () => {
     const camera = screen.getByTestId('camera-mode-badge')
     expect(audioFx.compareDocumentPosition(camera) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await user.click(audioFx)
+    expect(screen.queryByRole('menuitemradio', { name: /3D环绕/ })).toBeNull()
+    expect(screen.queryByRole('menuitemradio', { name: /纯净ACG/ })).toBeNull()
     await user.click(await screen.findByRole('menuitemradio', { name: /演唱会现场/ }))
     await waitFor(() => expect(motionStore.getState().audioEffect.activeId).toBe('concert_arena'))
     expect(screen.getByTestId('audio-effect-badge')).toHaveTextContent('演唱会现场')

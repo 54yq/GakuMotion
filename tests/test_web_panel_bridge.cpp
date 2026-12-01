@@ -1310,6 +1310,8 @@ static void TestAudioPluginClientQueryCopiesStruct()
 	};
 	fake.svc.setPlaybackRate = [](void*, float) -> GakuStatus { return GAKU_OK; };
 	fake.svc.setActivePreset = [](void* c, const char* id) -> GakuStatus {
+		if (id && (std::strcmp(id, "surround_3d") == 0 || std::strcmp(id, "acg") == 0))
+			return GAKU_E_INVALID_ARGUMENT;
 		static_cast<FakeHost*>(c)->lastPreset = id ? id : "";
 		return GAKU_OK;
 	};
@@ -1347,6 +1349,24 @@ static void TestAudioPluginClientQueryCopiesStruct()
 	normalizedClient.BindHost(&host);
 	Check(normalizedClient.SetActivePreset("flat") && fake.lastPreset == "off",
 		"SetActivePreset normalizes legacy flat alias to GakuAudio off");
+	Check(!normalizedClient.SetActivePreset("surround_3d") && !normalizedClient.SetActivePreset("acg"),
+		"SetActivePreset rejects removed surround_3d and acg presets");
+
+	const auto fxStamp = std::chrono::steady_clock::now().time_since_epoch().count();
+	const std::filesystem::path fxRoot = std::filesystem::temp_directory_path() / ("gaku_audio_fx_fallback_" + std::to_string(fxStamp));
+	std::filesystem::create_directories(fxRoot);
+	{
+		std::ofstream out(fxRoot / "audio_effects.json", std::ios::binary | std::ios::trunc);
+		out << "{\n  \"activeEffectId\": \"surround_3d\"\n}\n";
+	}
+	fake.lastPreset.clear();
+	GakuMotion::audio::AudioPluginClient persistedClient;
+	persistedClient.SetConfigRoot(fxRoot);
+	persistedClient.BindHost(&host);
+	Check(persistedClient.Available() && fake.lastPreset == "off",
+		"Persisted deprecated preset falls back to GakuAudio off on load");
+	std::error_code fxEc;
+	std::filesystem::remove_all(fxRoot, fxEc);
 }
 
 static void TestPlayingTickThrottlingAndClockEvents()
