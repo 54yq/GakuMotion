@@ -176,6 +176,48 @@
 		if (clean) g_ensemblePhysicsFormationRevision = formation.revision;
 		return clean;
 	}
+	bool HasSoloPhysics()
+	{
+		const bool ensembleOwnsLegacyBridge = !g_ensemblePhysics.empty() && g_ensemblePhysics[0].legacyOwner;
+		return g_physicsActor != nullptr || g_fallbackPhysics.HasCaptureWrites() ||
+			(!ensembleOwnsLegacyBridge && g_burstBridge.HasCaptureInput());
+	}
+	bool ClearSoloPhysicsForEnsemble(GakuMotion::Core& core)
+	{
+		if (!HasSoloPhysics()) return true;
+		const auto* observed = g_physicsActor ? core.sceneActorRegistry.Find(g_physicsActor) : nullptr;
+		const bool live = observed && (!core.player.controller.fnCanDriveActor ||
+			core.player.controller.fnCanDriveActor(g_physicsActor));
+		bool clean = true;
+		if (live && g_fallbackPhysics.HasCaptureWrites())
+			clean = g_fallbackPhysics.RestoreForCapture(core.player.controller) && clean;
+		if (g_burstBridge.HasCaptureInput())
+		{
+			if (live && g_burstBridge.status.state != GBB_STATE_FAULTED && !g_burstBridge.status.injection_fault)
+				clean = g_burstBridge.ClearForCapture() && clean;
+			else
+				g_burstBridge.Clear();
+		}
+		if (!clean)
+		{
+			g_capturePhysicsUnconfirmed = true;
+			return false;
+		}
+		core.player.controller.fallbackMuteAnimator = false;
+		g_burstBridge.Clear();
+		g_fallbackPhysics.Clear();
+		g_physicsDiagnostic = {};
+		g_physicsActual = 0;
+		g_physicsFrame = -1;
+		g_physicsActor = nullptr;
+		g_physicsMotion = -1;
+		g_physicsSeeks = -1;
+		g_physicsBeforeQuartz = g_physicsSleeveDiagnostics = false;
+		g_physicsTime = -1.0f;
+		g_physicsReason.clear();
+		g_physicsLastTick = {};
+		return true;
+	}
 	bool RestoreSecondaryPhysics()
 	{
 		auto& core = GakuMotion::Core::Instance();

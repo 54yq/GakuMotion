@@ -356,4 +356,83 @@ static void TestCameraCoreWorkflow(const std::string& repoRoot)
 		Check(mockOcclusion && sm.HasCustomizations(), "toggling disableOcclusion false restores occlusion while farClip lease remains");
 		Check(sm.SetInjectionEnabled(false, fakeCamera) && !sm.HasCustomizations(), "final restore clears farClip lease");
 	}
+
+	BeginTest("formation VMD camera stays anchored to slot 0 across SwapSlots");
+	{
+		Core formationCore;
+		formationCore.configRoot = repoRoot + "/build/tests/camera-formation-swap";
+		static CameraFrame mockCamFrame{};
+		mockCamFrame = {};
+		mockCamFrame.position = {0.f, 1.5f, -3.5f};
+		mockCamFrame.rotation = Quaternion::Identity();
+		mockCamFrame.fov = 40.f;
+		formationCore.camera.fnGetCamera = [] { return reinterpret_cast<void*>(0x110); };
+		formationCore.camera.fnGetTransform = [](void*) { return reinterpret_cast<void*>(0x120); };
+		formationCore.camera.fnAlive = [](void* object) { return object != nullptr; };
+		formationCore.camera.fnRead = [](void*, void*, CameraFrame& out) { out = mockCamFrame; return true; };
+		formationCore.camera.fnWrite = [](void*, void*, const CameraFrame& frame) { mockCamFrame = frame; };
+
+		struct FakeFormActor {
+			Vector3 worldRootPos{};
+			Vector3 worldHipPos{0.f, 1.f, 0.f};
+		};
+		static std::array<FakeFormActor, 3> formActors;
+		formActors[0].worldRootPos = {10.0f, 0.0f, -10.0f};
+		formActors[1].worldRootPos = {12.0f, 0.0f, -8.0f};
+		formActors[2].worldRootPos = {7.0f, 0.0f, -14.0f};
+		static Core* s_camCore = nullptr;
+		s_camCore = &formationCore;
+		formationCore.player.controller.fnGetComponentTransform = [](void* a) { return a; };
+		formationCore.player.controller.fnGetWorldPosition = [](void* tr, float* out) {
+			const auto* a = static_cast<const FakeFormActor*>(tr);
+			out[0] = a->worldRootPos.x; out[1] = a->worldRootPos.y; out[2] = a->worldRootPos.z;
+		};
+		formationCore.player.controller.fnGetWorldRotation = [](void*, float* out) {
+			out[0] = 0.f; out[1] = 0.f; out[2] = 0.f; out[3] = 1.f;
+		};
+		formationCore.player.controller.fnCanDriveActor = [](void*) { return true; };
+		formationCore.camera.fnActorPose = [](void* a, Vector3& origin, Quaternion& rotation, Vector3& hips) {
+			const auto* fa = static_cast<const FakeFormActor*>(a);
+			auto* trk = s_camCore->PlayerForActor(a);
+			const auto offset = trk ? trk->controller.initialPositionOffset : Vector3{};
+			origin = fa->worldRootPos + offset;
+			rotation = Quaternion::Identity();
+			hips = fa->worldHipPos;
+			return true;
+		};
+
+		CameraTrack vmdCam;
+		CameraFrame key{};
+		key.position = {0.5f, 1.2f, -4.0f};
+		key.rotation = Quaternion::Identity();
+		key.fov = 35.0f;
+		vmdCam.fps = 30.0f;
+		vmdCam.frames = {key, key};
+		formationCore.player.currentMotionDir = "test_swap_anchor";
+		formationCore.camera.InstallTrack("test_swap_anchor", vmdCam);
+		formationCore.camera.settings.enabled = true;
+		formationCore.camera.settings.mode = CameraMode::Track;
+		formationCore.camera.settings.followActor = false;
+
+		formationCore.PublishSceneActors({{&formActors[0], 1}, {&formActors[1], 2}, {&formActors[2], 3}});
+		Check(formationCore.formation.active && formationCore.formationAnchorCaptured,
+		      "formation active and stage anchor captured");
+		Check(formationCore.SetSlotOffset(0, {0.0f, 0.0f, 0.0f}, 0.0f) &&
+		      formationCore.SetSlotOffset(2, {-1.5f, 0.0f, 0.5f}, 0.0f),
+		      "slot offsets configured");
+		formationCore.player.state = PlaybackState::Paused;
+		for (int i = 0; i < 3; ++i)
+			formationCore.OnLateUpdate(&formActors[i], nullptr, nullptr, 0.016f, i == 0, 0.016f, 100);
+		const Vector3 beforeSwapPos = mockCamFrame.position;
+		Check(std::fabs(beforeSwapPos.x - 10.5f) < 1e-4f && std::fabs(beforeSwapPos.z - (-14.0f)) < 1e-4f,
+		      "VMD camera anchors at slot 0 stage position before swap");
+
+		Check(formationCore.SwapSlots(0, 2), "swap slot 0 and slot 2 while paused");
+		for (int i = 0; i < 3; ++i)
+			formationCore.OnLateUpdate(&formActors[i], nullptr, nullptr, 0.016f, i == 0, 0.016f, 101);
+		Check(std::fabs(mockCamFrame.position.x - beforeSwapPos.x) < 1e-4f &&
+		      std::fabs(mockCamFrame.position.y - beforeSwapPos.y) < 1e-4f &&
+		      std::fabs(mockCamFrame.position.z - beforeSwapPos.z) < 1e-4f,
+		      "VMD camera does not shift when slot 0 swaps with slot 2");
+	}
 }

@@ -3255,6 +3255,7 @@ int main(int argc, char** argv)
 #ifdef _WIN32
  TestBurstBridgeMultiClient();
  EnsemblePhysicsRuntimeFixture::TestSwappingNativeSlots();
+ EnsemblePhysicsRuntimeFixture::TestSoloToEnsembleClearsLegacyBridge();
 #endif
  TestEnsemblePlacement();
  TestPhotographyEnsembleProbe();

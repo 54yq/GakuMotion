@@ -341,6 +341,13 @@ namespace GakuMotion
 		}
 	};
 
+	struct CameraStageAnchor
+	{
+		bool valid{false};
+		Vector3 origin{};
+		Quaternion rotation{Quaternion::Identity()};
+	};
+
 	// Pure controller: Unity access is supplied by the plugin, only on the main thread.
 	// An active session includes Pause, so a paused MMD frame cannot be moved manually.
 	class CameraController
@@ -651,7 +658,8 @@ namespace GakuMotion
 		}
 
 		void TickMulti(bool active, float time, float dt, const std::vector<void*>& targetActors,
-		               void* anchorActor, uint64_t physicalFrame = 0, float placementYawDegrees = 0.0f)
+		               void* anchorActor, uint64_t physicalFrame = 0, float placementYawDegrees = 0.0f,
+		               const CameraStageAnchor* stageAnchor = nullptr)
 		{
 			if (handoffSuspended) return;
 			if (!active || !settings.enabled || !settings.IsValid() || targetActors.empty())
@@ -716,7 +724,16 @@ namespace GakuMotion
 			Vector3 actorOrigin = Vector3{sumOrigin.x * invPoseCount, sumOrigin.y * invPoseCount, sumOrigin.z * invPoseCount};
 			const Vector3 hips = Vector3{sumHips.x * invPoseCount, sumHips.y * invPoseCount, sumHips.z * invPoseCount};
 			Quaternion actorRotation = firstRotation;
-			if (anchorActor && fnAlive(anchorActor))
+			if (stageAnchor && stageAnchor->valid && CameraFinite(stageAnchor->origin))
+			{
+				actorOrigin = stageAnchor->origin;
+				const float n2 = Quaternion::Dot(stageAnchor->rotation, stageAnchor->rotation);
+				if (std::isfinite(n2) && n2 > 1e-8f)
+				{
+					actorRotation = stageAnchor->rotation.Normalized();
+				}
+			}
+			else if (anchorActor && fnAlive(anchorActor))
 			{
 				Vector3 anchorOrigin{}, anchorHips{};
 				Quaternion anchorRot{};

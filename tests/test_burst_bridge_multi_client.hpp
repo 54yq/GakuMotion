@@ -51,6 +51,9 @@ namespace MultiBridgeFixture {
     inline int GBB_CALL Shutdown() { ++shutdowns; return GBB_OK; }
 }
 namespace GakuMotion {
+    struct BurstBridgeClientTestAccess {
+        static GbbApi& Api(BurstBridgeClient& client) { return client.api_; }
+    };
     struct BurstBridgeMultiClientTestAccess {
         static void SetSceneForceFilterSupported(BurstBridgeMultiClient& client) {
             client.supportsSceneForceFilter_=true;
@@ -220,6 +223,73 @@ namespace EnsemblePhysicsRuntimeFixture {
         Check(g_ensemblePhysics[0].actual == 1 && g_ensemblePhysics[0].fallback.GetStats().frames == 2 &&
             core.TrackForSlot(0)->controller.fallbackMuteAnimator,
             "a rejected native job in Photography activates the existing muted fallback");
+        ClearSecondaryPhysics(true);
+    }
+
+    static void TestSoloToEnsembleClearsLegacyBridge() {
+        using namespace GakuMotion;
+        BeginTest("solo-to-ensemble transition clears legacy single-actor bridge before multi publish");
+        static struct LegacyMock {
+            void* actor{};
+            uint64_t generation{1};
+            unsigned clears{};
+        } legacyMock;
+        legacyMock = {};
+        Core core;
+        std::array<int, 2> actors{}, animators{};
+        core.player.controller.fnGetLocalRotation = [](void*, float* q) {
+            q[0] = q[1] = q[2] = 0.f; q[3] = 1.f;
+        };
+        core.player.controller.fnGetLocalPosition = [](void*, float* p) {
+            p[0] = p[1] = p[2] = 0.f;
+        };
+        auto& legacyApi = BurstBridgeClientTestAccess::Api(g_burstBridge);
+        legacyApi = {};
+        legacyApi.size = sizeof(GbbApi);
+        legacyApi.version = GBB_API_VERSION;
+        legacyApi.publish = [](const GbbFrame* f) -> int {
+            legacyMock.actor = f->actor;
+            return GBB_OK;
+        };
+        legacyApi.clear = [](uint32_t) -> int {
+            ++legacyMock.clears;
+            ++legacyMock.generation;
+            legacyMock.actor = nullptr;
+            return GBB_OK;
+        };
+        legacyApi.get_status = [](GbbStatus* out) -> int {
+            *out = {};
+            out->size = sizeof(*out);
+            out->version = GBB_API_VERSION;
+            out->generation = legacyMock.generation;
+            out->actor = legacyMock.actor;
+            out->state = legacyMock.actor ? GBB_STATE_INJECTING : GBB_STATE_READY;
+            out->injected = legacyMock.actor ? 1u : 0u;
+            out->writes = legacyMock.actor ? 2u : 0u;
+            out->sequence = legacyMock.actor ? 1u : 0u;
+            out->source_frame = legacyMock.actor ? 10 : -1;
+            return GBB_OK;
+        };
+        legacyApi.get_perf = [](GbbPerf* out) -> int {
+            *out = {};
+            out->size = sizeof(*out);
+            out->version = GBB_API_VERSION;
+            return GBB_OK;
+        };
+        IdolBoneBinding soloBinding;
+        soloBinding.actor = &actors[0];
+        soloBinding.cachedAnimator = &animators[0];
+        soloBinding.boneTransforms = {&actors[0], &actors[1]};
+        soloBinding.boneHids = {0, 10};
+        Check(g_burstBridge.Publish(soloBinding, core.player.controller, 0.5f, 10) &&
+            g_burstBridge.HasCaptureInput() && legacyMock.actor == &actors[0],
+            "solo actor publishes to legacy single bridge");
+        g_physicsActor = &actors[0];
+        core.PublishSceneActors({{&actors[0], 1}, {&actors[1], 2}});
+        Check(core.formation.active && HasSoloPhysics(), "ensemble becomes active while solo bridge still holds input");
+        Check(ClearSoloPhysicsForEnsemble(core) && !g_burstBridge.HasCaptureInput() &&
+            !legacyMock.actor && legacyMock.clears >= 1 && !g_physicsActor && !g_capturePhysicsUnconfirmed,
+            "transitioning to ensemble clears the legacy single bridge so multi contexts do not alias");
         ClearSecondaryPhysics(true);
     }
 }

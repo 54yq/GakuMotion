@@ -174,17 +174,33 @@ namespace GakuMotion
 					camera.LoadTrack(player.currentMotionDir, player.clip);
 					player.cameraSourceDuration = camera.track.frames.empty() ? 0.0f :
 						static_cast<float>(camera.track.frames.size()) / camera.track.fps;
-					void* anchorPtr = formationAnchorActor ? formationAnchorActor
-						                                   : (!allActiveActors.empty() ? allActiveActors.front() : actor);
-					const auto* anchorPlayer = PlayerForActor(anchorPtr);
-					const float placementYawDegrees = anchorPlayer ? anchorPlayer->controller.placementYawDegrees
-					                                               : player.controller.placementYawDegrees;
+					void* slot0Actor = (!formation.slots.empty() && formation.slots[0].occupied && formation.slots[0].actorToken != 0)
+						? sceneActorRegistry.Resolve(formation.slots[0].actorToken, formation.actorEpoch)
+						: nullptr;
+					void* anchorPtr = (slot0Actor && (!player.controller.fnCanDriveActor || player.controller.fnCanDriveActor(slot0Actor)))
+						? slot0Actor
+						: (formationAnchorActor ? formationAnchorActor
+						                        : (!allActiveActors.empty() ? allActiveActors.front() : actor));
+					CameraStageAnchor stageAnchor{};
+					float placementYawDegrees = player.controller.placementYawDegrees;
+					if (formationAnchorCaptured && !formation.slots.empty())
+					{
+						stageAnchor.valid = true;
+						stageAnchor.origin = formationAnchorPos + formationAnchorRot.Rotate(formation.slots[0].offset);
+						stageAnchor.rotation = formationAnchorRot;
+						placementYawDegrees = formation.slots[0].yawDegrees;
+					}
+					else if (const auto* anchorPlayer = PlayerForActor(anchorPtr))
+					{
+						placementYawDegrees = anchorPlayer->controller.placementYawDegrees;
+					}
 					camera.TickMulti(
 						player.state == PlaybackState::Playing || player.state == PlaybackState::Paused ||
 						player.state == PlaybackState::Preview,
 						player.CameraSourceTime(),
 						cameraDeltaTime >= 0.0f ? cameraDeltaTime : deltaTime,
-						camTargets, anchorPtr, physicalFrame, placementYawDegrees);
+						camTargets, anchorPtr, physicalFrame, placementYawDegrees,
+						stageAnchor.valid ? &stageAnchor : nullptr);
 				}
 			}
 			return;
