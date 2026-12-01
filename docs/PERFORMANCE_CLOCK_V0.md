@@ -1,6 +1,6 @@
 # Performance Clock v0
 
-这是独立、进程内的 C++20 transport 原型。核心为 [GkPerformanceClock.hpp](../../../src/GkPerformanceClock.hpp)，Windows 默认绑定为 [GkPerformanceClockAdapter.hpp](../../../src/GkPerformanceClockAdapter.hpp)。现有生产播放器未切换到新接口；其时间状态、MCI 同步及 Tick 调用仍由原管线拥有。
+这是独立、进程内的 C++20 transport 原型。核心为 [GkPerformanceClock.hpp](../src/GkPerformanceClock.hpp)，Windows 默认绑定为 [GkPerformanceClockAdapter.hpp](../src/GkPerformanceClockAdapter.hpp)。现有生产播放器未切换到新接口；其时间状态、MCI 同步及 Tick 调用仍由原管线拥有。
 
 ## 时间坐标
 
@@ -71,4 +71,4 @@ powershell -NoProfile -File tests/run_performance_clock_harness.ps1
 
 Harness 使用 MSVC C++20 `/utf-8 /MT`，纯模块额外 `/W4 /WX`。结果为纯模块 59/0，含 Adapter 共 86/0（新增 27 项真实播放器断言）。覆盖 Pause、Seek/SetTime、循环边界和余量、九档倍速、半程变速/FPS/Seek 后连续性、10 万帧与直接求值一致、30000/1001 FPS、非法输入和计数溢出，以及旧播放器 settle、音频降级、暂停 seek、拖动冻结、原速循环 stop/reopen 和 finished。音频为脚本回调，未执行游戏内视听验收。
 
-模块已与 Control / Timeline 离线合入 `dev`，生产时钟仍保持原路径；未部署、push 或 release。初始候选证据见 [阶段交接](../../handoffs/handoff_036_performance_clock_v0_20261104.md)，合并后的时间 owner、Loop 差异与验证范围见 [整合说明](../../../docs/INTEGRATION_V0.md)。
+模块已与 Control / Timeline 离线合入 `dev`，生产时钟仍保持原路径；未部署、push 或 release。初始候选阶段的交接记录与合并整合说明为历史原型文档，未随当前仓库保留。

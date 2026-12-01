@@ -2,7 +2,7 @@
 
 GakuMotion 提供进程内 C++ 服务 `gakumotion.control/v0`，供 Desktop GUI、Trailer 编排器、未来 VR UI 和 Director 适配器使用同一控制合同。现有 Desktop GUI 仍使用原有回调；本轮复用其主线程队列与播放器方法，未迁移全部 GUI。API 不改 GakuLoader ABI、播放器或音频时钟。
 
-本候选已与 Clock 模块、Timeline tools 离线合入 `dev`；仍未提供两者的执行 Adapter 或外部 Director IPC。[整合说明](INTEGRATION_V0.md) 记录时间坐标、循环、异步应用与恢复缺口；合并不扩展本页列出的能力。
+本候选已与 Clock 模块、Timeline tools 离线合入 `dev`；仍未提供两者的执行 Adapter 或外部 Director IPC。原整合说明文档（历史原型记录，未随当前仓库保留）记录了时间坐标、循环、异步应用与恢复缺口；合并不扩展本页列出的能力。
 
 公共依赖只有 [GakuMotionControl.h](../include/GakuMotionControl.h)。合同使用固定宽度字段、值副本、固定容量 UTF-8 字符数组和函数表，不传递 Unity 指针、STL 所有权、消费者回调或可执行载荷。首版面向 x64、默认结构对齐；不可自行打包结构。
 
@@ -22,7 +22,7 @@ GUI 回调定义与绑定见 [GkGuiOverlay.hpp](../src/GkGuiOverlay.hpp)、[Gaku
 | Camera | `fnSetCameraSettings` → `QueueCameraSettings` → `ApplyCameraSettings` | 部分、临时配置：启用、Track/Hold/Follow、LookAt/FollowMove、髋/胸/头与 XYZ 追随速率；其它设置保留，API 不自动保存 |
 | Scene | `fnSetStagePreset` / `fnSetStageSettings` 等 → Stage GUI 队列 → `StageManager` | 只允许现有 `ApplyPreset` 的 Native、绿、蓝、黑、白、灰六项；其它舞台/节点/灯光入口不开放 |
 
-每轨道的速度与秒偏移已经存在于导入/管理流程和 `info.json/track_timing`，见 [播放时序](../DevAgents/systems/runtime/PLAYBACK_TIMING.md)。v0 的 `Offset` 专指空间位置，未提供运行时改写每轨道时间偏移的命令。帧步进、scrub、导入、重载、静音等既有入口也不自动等于 v0 能力。
+每轨道的速度与秒偏移已经存在于导入/管理流程和 `info.json/track_timing`，见 [播放时序](PLAYBACK_TIMING.md)。v0 的 `Offset` 专指空间位置，未提供运行时改写每轨道时间偏移的命令。帧步进、scrub、导入、重载、静音等既有入口也不自动等于 v0 能力。
 
 ## 获取服务与查询
 
@@ -79,7 +79,7 @@ if (api.poll(ticket, sizeof(result), &result) == ctl::Error::Ok &&
 }
 ```
 
-完整可编译消费者见 [public-header Mock 示例](../examples/control_api_mock.cpp)。它只实现并声明 Seek，演示 Pending、主线程 Tick、成功、Session 变更导致拒绝与结果释放；它不是另一个播放器。
+公共头文件与异步票据流程在离线测试 [test_control_api.hpp](../tests/test_control_api.hpp) 中验证（历史原型中的独立 `control_api_mock.cpp` 示例未随当前仓库保留）；演示 Pending、主线程 Tick、成功、Session 变更导致拒绝与结果释放，它不是另一个播放器。
 
 `submit` 返回 `Pending` 才表示复制并接受命令，不表示执行成功。同步拒绝不分配 ticket，输出为 0。`poll` 返回 `Ok` 只表示结果成功复制，具体完成状态在 `Result.status`。终态结果必须 `release`；Pending 不能释放，返回 `Busy`。最多保留 **128 条**未释放记录，包含 Pending 与已完成结果；满额返回 `Busy`，不会静默驱逐旧结果或复用 ticket。
 

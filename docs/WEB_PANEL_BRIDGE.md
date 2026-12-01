@@ -11,8 +11,9 @@ is retired from default builds and kept only as an explicit compile-time fallbac
 - `frontend/` — GakuMotion React + Vite + Tailwind + Vitest frontend (`src/motion/`),
   independent preview mode (`?preview=1` / `dist-preview/`), offline asset build (`frontend/build.ps1`),
   and visual check (`frontend/scripts/visual-check.mjs`).
-- `src/GkWebPanelBridge.hpp` — wire protocol, method allow-list, revision/token
-  guards, event sequencing, async polling. Windows-free and headless-testable.
+- `src/GkWebPanelBridge.hpp` + `src/web/` (`GkBridgeTypes.hpp`, `GkBridgeDispatch.inl` 等) —
+  wire protocol, method allow-list, revision/token guards, event sequencing,
+  async polling. Windows-free and headless-testable.
 - `src/GakuMotionPlugin.cpp` — service publication (`PublishWebPanelApi`),
   host-service hooks (plugin-directory `GakuMotion.UI`, ShellExecute folder opener, host
   file-dialog/file-drop/file-drag/appearance), lifecycle wiring.
@@ -56,34 +57,39 @@ and [frontend/docs/motion-bridge-protocol.md](../frontend/docs/motion-bridge-pro
 ## Methods
 
 Advertised in `motion.hello.supportedMethods` (`kSupportedMethods` in
-`src/GkWebPanelBridge.hpp`): `bridge.hello`, `bridge.ping`, `motion.hello`,
-`state.get`, `player.play/pause/resume/stop/cycle/seek/seekFrame/stepFrame/
-scrubBegin/scrubUpdate/scrubEnd/setSpeed/setVolume/saveVolume/reload`,
+`src/web/GkBridgeTypes.hpp`, `pluginVersion = "0.2.0-beta.1"`): `bridge.hello`,
+`bridge.ping`, `motion.hello`, `state.get`,
+`player.play/pause/resume/stop/cycle/seek/seekFrame/stepFrame/scrubBegin/scrubUpdate/scrubEnd/setSpeed/setVolume/saveVolume/reload`,
 `playlist.setMode`, `library.refresh/select/delete/openFolder/import/probeFiles/
-startEdit`, `actors.selectTarget`, `facial.setWeights/save`, `position.set/save`,
+startEdit/probeAudio/getCover/setCover/readImagePreview`,
+`screenshot.capabilities/capture`, `clock.setRunMode/configure`,
+`audioEffect.set`, `actors.selectTarget/getPortrait`,
+`formation.selectSlot/swapSlots/setSlotOffset/resetSlotOffset/saveSlotOffset/
+setSlotSource`, `facial.setWeights/save`, `position.set/save`,
 `camera.set/save`, `stage.set/scan/toggleNode/setLoadReplacement`,
 `settings.setPhysics`, `shell.setTextInputActive`, `appearance.get`,
-`dialog.pickFile/poll`, `drop.setTarget/poll/peek`, `ensemble.set/presetSave/
-presetLoad/probe`, `bone.get/set/reset/resetAll/setMaster/reload/saveToMotion/
-saveToGlobal`, `gaze.get/set/cycle`, `sole.get/set/save/load`,
-`solePitch.get/set`, `studio.get/set/reset`, `experiments.get/set`,
-`telemetry.get`.
+`dialog.pickFile/poll`, `drop.setTarget/poll/peek`, `bone.get/set/reset/resetAll/
+setMaster/reload/saveToMotion/saveToGlobal`, `gaze.get/set/cycle`,
+`sole.get/set/save/load`, `solePitch.get/set`, `studio.get/set/reset`,
+`experiments.get/set`, `telemetry.get`.
 
-`Dispatch` also accepts compatibility aliases (`ensemble.preset`,
-`ensemble.preset.save/load`, `bone.tree`, `bone.toggle`,
-`gaze.setMode/setDesktop/setWeights`, `sole.read/apply`,
-`studio.setLighting/setVideo`, `experiments.setMiku/setWaistSupport/setBeforeQuartz`).
-Host-dependent methods (`library.openFolder`, `dialog.pickFile`, `drop.*`) return
+`Dispatch` (`src/web/GkBridgeDispatch.inl`) also accepts compatibility aliases
+(`bone.tree`, `bone.toggle`, `gaze.setMode/setDesktop/setWeights`,
+`sole.read/apply`, `studio.setLighting/setVideo`,
+`experiments.setMiku/setWaistSupport/setBeforeQuartz`).
+Host-dependent methods (`library.openFolder`, `library.readImagePreview`,
+`screenshot.capture`, `audioEffect.set`, `dialog.pickFile`, `drop.*`) return
 structured `not_implemented` when the corresponding host service hook is absent;
 anything outside `Dispatch` returns `unknown_method`.
 
 Events (`kSupportedEvents`): `player.stateChanged` (~10 Hz while playing,
 immediate after commands), `permission.changed`, `library.changed`,
-`loaded.changed`, `playlist.changed`, `actors.changed`, `camera.changed`,
-`stage.changed`, `stage.nodesChanged`, `facial.changed`, `position.changed`,
-`ensemble.changed`, `settings.changed`, `import.progress`,
+`library.coverReady`, `loaded.changed`, `playlist.changed`, `actors.changed`,
+`formation.changed`, `camera.changed`, `stage.changed`, `stage.nodesChanged`,
+`facial.changed`, `position.changed`, `settings.changed`, `import.progress`,
 `appearance.changed`, `bridge.closed`, `gaze.changed`, `bone.changed`,
-`sole.changed`, `solePitch.changed`, `studio.changed`, `experiments.changed`.
+`sole.changed`, `solePitch.changed`, `studio.changed`, `experiments.changed`,
+`clock.changed`, `audioEffect.changed`.
 Permission loss / injection-session change finishes an in-flight native scrub
 through the queue (the frontend drops its scrub without sending `scrubEnd`).
 
@@ -104,7 +110,7 @@ through the queue (the frontend drops its scrub without sending `scrubEnd`).
 
 ## Verification
 
-- `tests/run_web_panel_tests.ps1` — 23 groups / 304 assertions (synthetic).
+- `tests/run_web_panel_tests.ps1` — 29 groups / 376 assertions (synthetic).
 - `tests/run_frontend_tests.ps1` — TypeScript typecheck, Vitest unit tests,
   `preview:build`, and `frontend/build.ps1` offline asset verification.
 - `build.ps1 -Target Runtime` — native `GakuMotion.dll` (default `Release`

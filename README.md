@@ -21,8 +21,8 @@ GakuMotion 是运行在 GakuLoader 插件宿主之上的游戏原生演出扩展
 | --- | --- |
 | **Motion** | MMD/VMD 舞蹈动作导入与回放 |
 | **Facial** | 面部表情、眼动及相关表现 |
-| **Camera** | VMD 原生运镜与角色跟随运镜 |
-| **Audio** | 同步播放 16-bit PCM WAV 音频 |
+| **Camera** | VMD 原生运镜、角色跟随运镜及单人摄影棚自动对焦（`摄影棚焦点`） |
+| **Audio** | 同步播放多格式本地音频（`.wav`、`.mp3`、`.flac`、`.ogg`、`.oga`、`.m4a` 等） |
 | **Stage** | 部分场景，以及自定义舞台环境与场景表现 |
 
 GakuMotion 目前处于 Developer Preview 阶段。
@@ -35,8 +35,8 @@ GakuMotion 目前处于 Developer Preview 阶段。
 
 ### 前置要求
 - 操作系统：Windows 10 / 11 64 位（x64）
-- 运行环境：Microsoft Edge WebView2 Evergreen Runtime（用于 GakuLoader 插件内容区的现代 React 界面；缺失或禁用时回退兼容路径）
-- 宿主程序：[GakuLoader](https://github.com/crested-ezios/GakuLoader)（游戏根目录下的 `version.dll` 与 `WebView2Loader.dll`）
+- 运行环境：Microsoft Edge WebView2 Evergreen Runtime（默认用于 GakuLoader 插件内容区的 React WebView2 面板 `GakuMotion.UI/`；旧版 ImGui 仅作为需 `-LegacyImGui` 显式编译的兼容回退路径）
+- 宿主程序：[GakuLoader](https://github.com/Gaku-Mod-Tools/GakuLoader)（游戏根目录下的 `version.dll` 与 `WebView2Loader.dll`）
 - 核心文件：配套版本的 `GakuMotion.dll`、`GakuMotion.VmdImporter.Native.dll` 与插件前端资产目录 `GakuMotion.UI/`
 
 ### 文件放置路径
@@ -65,10 +65,10 @@ GakuMotion 目前处于 Developer Preview 阶段。
         └── motions/MyDance/                     # 每支曲目使用独立子目录
             ├── motion.gkclip                    # 导入后的身体动作
             ├── camera.gkcamera                  # 运镜，可选
-            └── song.wav                         # PCM WAV 音频，可选
+            └── song.wav                         # 音频文件，可选（.wav/.mp3/.flac/.ogg/.oga/.m4a 等）
 ```
 
-可以直接解压候选发布包中的完整安装包，也可以按 [构建指南](BUILD_NOTES.md) 自行编译。升级时覆盖这两个 DLL 即可，不会影响已有曲库素材或个人配置。
+可以直接解压发布包中的完整安装包，也可以按 [构建指南](BUILD_NOTES.md) 自行编译。升级时需同时替换配套的 `GakuMotion.dll`、`GakuMotion.VmdImporter.Native.dll` 与 `GakuMotion.UI/`，不会影响已有曲库素材或个人配置。
 
 ## 使用方法与快捷键
 
@@ -82,12 +82,12 @@ GakuMotion 目前处于 Developer Preview 阶段。
 
 ### 常用操作流程
 1. **呼出面板**：进入偶像摄影棚后，按 **Ctrl+M** 唤出 GakuMotion 控制面板。
-2. **导入资源**：切换到“曲库”页签，可以直接将 VMD 动作文件、表情文件、镜头文件以及 WAV 音频拖入窗口，也可点击“导入”按钮选取文件。
-3. **播放与预览**：在列表中选中曲目后，点击“加载预览”可查看动作第一帧；点击“播放选中”开始正式表演。
+2. **导入资源**：切换到“曲库”页，可直接将 VMD 动作/表情/镜头文件、`.gkcamera` 与 `.wav/.mp3/.flac/.ogg/.oga/.m4a` 等本地音频拖入窗口，也可点击 **“添加到曲库”** 选取文件。
+3. **播放与预览**：在列表中悬停条目或打开右键菜单可点击 **“加载预览”** 查看动作第一帧；点击播放按钮或双击条目直接开演。
 4. **调整控制**：
-   - 播放进度：支持时间轴拖动、帧定位与逐帧查看。
+   - 播放进度：支持底部进度线拖动、时间定位，以及在 **“精细播放控制”** 浮层中进行首帧/末帧/逐帧微调。
    - 速度与时差：支持全局播放倍速调节，以及单独微调音频和动作的秒级时间偏移。
-   - 运镜模式：镜头页与播放器统一提供“游戏 / VMD / 跟随 / 注视”。选择“游戏”释放 Motion 镜头接管并保留参数，恢复游戏手动取景；选择 VMD 播放曲目运镜，无可用轨道时保持机位。旧固定模式配置会在载入时迁移为 VMD。
+   - 运镜与对焦：镜头页与底栏快捷菜单统一提供 `游戏 / VMD / 跟随 / 注视`。选择“游戏”释放 Motion 镜头接管并保留参数，恢复游戏手动取景；选择 VMD 播放曲目运镜，无可用轨道时保持机位（旧固定模式配置会在载入时迁移为 VMD）。单人摄影棚播放带镜头轨的 VMD 时默认启用自动对焦，可在“设置”页调整 **“摄影棚焦点”**（`原生对焦 / 跟踪双眼 / 跟踪头部 / 固定距离`）。
 
 详细的功能说明与进阶设置请查阅 [使用指南](docs/USAGE.md)。
 
@@ -103,9 +103,9 @@ GakuMotion 当前仍在积极开发中。已知问题目录请参考 [已知问�
 2. **接管期间官方拍照按钮无法点击**：
    - 在 GakuMotion 接管角色骨骼期间，为了避免相机和姿态产生冲突，模组会自动屏蔽游戏官方的手动拍照入口。停止播放（按 **F10**）或收起接管后即可恢复。详情见 [页面准入与拍照边界](docs/USAGE.md#打开面板)。
 3. **VR 模式下镜头控制不生效**：
-   - 与 [GakuVRify](https://github.com/crested-ezios/gakumas-VRify) 同时使用时，Motion 运镜仍有已知兼容问题，不能假定镜头会自动让位。遇到镜头冲突时，先选择“游戏”释放 Motion 镜头接管，并在反馈中注明 VR 状态。VR 限制见 [兼容性说明](docs/USAGE.md#已知兼容性)。
+   - 与 [GakuVRify](https://github.com/crested-ezios/gakumas-VRify) 同时使用时，Motion 运镜仍有已知兼容问题，不能假定镜头会自动让位。遇到镜头冲突时，先选择“游戏”释放 Motion 镜头接管，并在反馈中注明 VR 状态。VR 限制见 [使用指南](docs/USAGE.md)。
 4. **播放倍速不为 1.0 时没有声音**：
-   - 当前音频后端不支持拉伸。音乐的有效速度是“全局播放倍速 × 音乐文件速度”，乘积不为 1.0 时静音，恢复为 1.0 后从当前位置起播。例如，全局 0.5 倍、音乐文件 2 倍时仍可有声播放；只把全局倍速调回 1.0，不一定能恢复音乐。详见 [播放时序](docs/PLAYBACK_TIMING.md)。
+   - 若宿主已加载 `GakuAudio`（`gakuaudio.core/v1`），支持有效速度 `0.05x–4.0x` 变速播放；若回退至旧版 Windows MCI 后端，当前无法拉伸音频，音乐的有效速度（`全局播放倍速 × 音乐文件速度`）不为 `1.0` 时静音，恢复为 `1.0` 后从当前位置起播。例如 MCI 模式下全局 0.5 倍、音乐文件 2 倍时仍可有声播放；只把全局倍速调回 1.0 不一定能恢复音乐。详见 [播放时序](docs/PLAYBACK_TIMING.md)。
 5. **更多排错指南**：
    - 若遇到动作导入报错或模型变形，请参考 [常见问题与排查](docs/TROUBLESHOOTING.md)。GakuMotion 会优先处理播放角色为`花海咲季`的相关问题。
 
@@ -124,7 +124,7 @@ GakuMotion 当前仍在积极开发中。已知问题目录请参考 [已知问�
 ### 参考项目与致谢
 GakuMotion 的开发过程中参考了 MMD 动作生态、游戏 Mod 工具及相关研究成果。感谢以下为动作语义验证、兼容性研究和技术设计提供的帮助。
  - [Chinosk - Gakumas Localify](https://git.chinosk6.cn/chinosk/gkms-localify-dmm) — 原生插件兼容生态。
- - [KagaminTheMirror - Gakumas VRify](https://github.com/KagaminTheMirror/gakumas-VRify) — VR 兼容生态。
+ - [KagaminTheMirror - Gakumas VRify](https://github.com/KagaminTheMirror/gakumas-VRify) — 原始 VR 兼容生态（配套分支见 [GakuVRify](https://github.com/crested-ezios/gakumas-VRify)）。
  - [三目YYB - YYB Hatsune Miku_Default](https://www.bilibili.com/video/BV1Bg411D7Me/) — GakuMotion VMD Source Evaluator 研究中的重要 MMD/PMX 参考模型。
  - [樋口優 - MikuMikuDance](https://www.nicovideo.jp/watch/sm2420025) — VMD 的原始执行环境。
  - [Mogg - MikuMikuMoving](https://sites.google.com/site/mikumikumovingeng/) — 另一个独立的 MMD 动作执行环境，作为动作表现验证。
