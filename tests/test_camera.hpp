@@ -3,6 +3,44 @@
 
 static void TestCameraController(const std::string& repoRoot)
 {
+	BeginTest("physical camera focal length and effective gate projection");
+	{
+		const float narrowLens = CameraFocalLengthMm(25.0f, 24.0f);
+		const float wideLens = CameraFocalLengthMm(55.0f, 24.0f);
+		Check(std::fabs(narrowLens - 54.1285f) < 0.001f && std::fabs(wideLens - 23.0518f) < 0.001f,
+		      "narrowing the vertical field of view increases the lens focal length at a fixed gate height");
+		const float fittedGateHeight = CameraGateHeightMm(90.0f, 18.0f);
+		Check(std::fabs(fittedGateHeight - 36.0f) < 0.001f &&
+		      std::fabs(CameraFocalLengthMm(60.0f, fittedGateHeight) - 31.1769f) < 0.001f,
+		      "an observed gate-fit angle recovers the effective height independently of sensor height");
+		Check(std::fabs(CameraVerticalFovFromScale(4.51071f) - 25.0f) < 0.001f &&
+		      std::fabs(CameraVerticalFovFromScale(1.92098f) - 55.0f) < 0.001f,
+		      "vertical projection scale recovers each fixed-pose optical zoom sample");
+		const float nan = std::numeric_limits<float>::quiet_NaN();
+		const float inf = std::numeric_limits<float>::infinity();
+		Check(CameraFocalLengthMm(0, 24) == 0 && CameraFocalLengthMm(180, 24) == 0 &&
+		      CameraFocalLengthMm(nan, 24) == 0 && CameraFocalLengthMm(25, -24) == 0 && CameraFocalLengthMm(25, inf) == 0,
+		      "invalid angles and gate heights cannot provide focal length");
+		Check(CameraGateHeightMm(-1, 18) == 0 && CameraGateHeightMm(180, 18) == 0 &&
+		      CameraGateHeightMm(90, 0) == 0 && CameraGateHeightMm(90, inf) == 0,
+		      "invalid fitted angles and focal lengths cannot provide gate height");
+		Check(CameraVerticalFovFromScale(0) == 0 && CameraVerticalFovFromScale(-1) == 0 &&
+		      CameraVerticalFovFromScale(nan) == 0 && CameraVerticalFovFromScale(inf) == 0,
+		      "an invalid projection scale has no readable vertical field of view");
+	}
+	BeginTest("subject focus depth along the optical axis");
+	{
+		CameraFrame camera;
+		camera.position = {3, 1, -7};
+		camera.rotation = Quaternion::Identity();
+		Check(std::fabs(CameraSubjectDepth(camera, {7, 6, -2}) - 5.0f) < 1e-5f,
+		      "an off-axis subject uses camera-space depth instead of Euclidean distance");
+		camera.rotation = Quaternion::FromEulerDegreesXYZ(0, 90, 0);
+		Check(std::fabs(CameraSubjectDepth(camera, {6, 4, -17}) - 3.0f) < 1e-5f &&
+		      CameraSubjectDepth(camera, {2, 4, -17}) == 0,
+		      "subject depth follows the camera rotation and excludes targets behind the lens");
+	}
+
 	BeginTest("camera ownership / follow / bounds / restore");
 	static CameraFrame actual;
 	static Vector3 hips;
@@ -140,6 +178,234 @@ static void TestCameraController(const std::string& repoRoot)
 	Check(writes == priorWrites && !camera.owned, "destroyed scene camera never restored");
 	alive = true;
 
+	BeginTest("camera handoff and independent restore retries");
+	{
+		CameraController handoff;
+		static CameraController* activeHandoff = nullptr;
+		static int outputRestores = 0;
+		static int auxiliaryRestores = 0;
+		static bool auxiliaryRestored = false;
+		activeHandoff = &handoff;
+		outputRestores = auxiliaryRestores = 0;
+		auxiliaryRestored = false;
+		actual = before;
+		handoff.fnGetCamera = camera.fnGetCamera;
+		handoff.fnGetTransform = camera.fnGetTransform;
+		handoff.fnAlive = camera.fnAlive;
+		handoff.fnRead = camera.fnRead;
+		handoff.fnWrite = camera.fnWrite;
+		handoff.fnActorPose = camera.fnActorPose;
+		handoff.fnRestore = [](void* target, void* transform, const CameraFrame& frame)
+		{
+			Check(!activeHandoff->owned && !activeHandoff->BlocksCamera(target) &&
+			      !activeHandoff->BlocksTransform(transform), "ownership ends before restoring the output");
+			++outputRestores;
+			actual = frame;
+			activeHandoff->BeforeRender(target);
+		};
+		handoff.fnReleaseVcamForCapture = []()
+		{
+			++auxiliaryRestores;
+			return CaptureRestoreStatus{true, auxiliaryRestored};
+		};
+		handoff.captureCheckEnforced = true;
+		handoff.settings.mode = CameraMode::Follow;
+		handoff.Tick(true, 0, .016f, actor);
+		void* const cameraObject = handoff.camera;
+		void* const transformObject = handoff.transform;
+		Check(handoff.owned && handoff.BlocksCamera(cameraObject), "playing makes the camera available to render reapplication");
+		priorWrites = writes;
+		handoff.ReleaseIfOwned();
+		Check(outputRestores == 1 && auxiliaryRestores == 1 && writes == priorWrites &&
+		      !handoff.owned && handoff.captureRestorePending && actual.position.z == before.position.z,
+		      "handoff restores the output once while retaining an unconfirmed auxiliary restore");
+
+		actual.position = {100, 25, 50};
+		handoff.ReleaseIfOwned();
+		handoff.Tick(false, 0, .016f, actor);
+		handoff.LoadTrack(repoRoot + "/build/tests/no-camera-for-handoff", MotionClip{});
+		handoff.InstallTrack("next-camera-track", {});
+		handoff.BeforeRender(cameraObject);
+		Check(outputRestores == 1 && auxiliaryRestores == 1 && writes == priorWrites && actual.position.x == 100,
+		      "idle ticks leave the new native camera pose intact while auxiliary recovery is pending");
+	handoff.Tick(true, 0, .016f, actor);
+	Check(!handoff.owned && outputRestores == 1 && auxiliaryRestores == 1 && writes == priorWrites,
+	      "playback cannot take ownership while an auxiliary restore remains pending");
+		auxiliaryRestored = true;
+		const auto retry = handoff.ReleaseForCapture();
+		Check(retry.modified && retry.confirmed && !handoff.captureRestorePending &&
+		      outputRestores == 1 && auxiliaryRestores == 2 && actual.position.x == 100,
+		      "an explicit auxiliary retry does not replay the already restored output pose");
+
+		handoff.Tick(true, 0, .016f, actor);
+		Check(handoff.owned, "a fresh active session can own the released camera");
+		handoff.settings.enabled = false;
+		actual.position.x = 200;
+		priorWrites = writes;
+		handoff.BeforeRender(cameraObject);
+		Check(!handoff.BlocksCamera(cameraObject) && !handoff.BlocksTransform(transformObject) &&
+		      writes == priorWrites && actual.position.x == 200,
+		      "Game mode makes render and transform hooks passive before release finishes");
+		handoff.ReleaseIfOwned();
+
+	static bool replacedOutput = false;
+	static bool actorPresent = true;
+	replacedOutput = false;
+	actorPresent = true;
+	handoff.fnGetCamera = [] { return reinterpret_cast<void*>(replacedOutput ? 0x11 : 0x10); };
+	handoff.fnGetTransform = [](void* output)
+	{
+		return reinterpret_cast<void*>(output == reinterpret_cast<void*>(0x10) ? 0x20 : 0x21);
+	};
+	handoff.fnAlive = [](void* object)
+	{
+		if (object == reinterpret_cast<void*>(0x30)) return actorPresent;
+		return object && (!replacedOutput || (object != reinterpret_cast<void*>(0x10) &&
+		                                      object != reinterpret_cast<void*>(0x20)));
+	};
+	handoff.settings.enabled = true;
+	handoff.Tick(true, 0, .016f, actor);
+	Check(handoff.owned && handoff.camera == cameraObject, "the original output is owned before replacement");
+	const int beforeReplacementOutput = outputRestores;
+	const int beforeReplacementAux = auxiliaryRestores;
+	replacedOutput = true;
+	actual = before;
+	actual.position.x = 80;
+	handoff.Tick(true, 1, .016f, actor);
+	Check(outputRestores == beforeReplacementOutput && auxiliaryRestores == beforeReplacementAux + 1 &&
+	      !handoff.captureRestorePending && handoff.owned && handoff.camera == reinterpret_cast<void*>(0x11) &&
+	      handoff.saved.position.x == 80,
+	      "replacement after old output destruction restores live auxiliary state and acquires the new output");
+	actorPresent = false;
+	handoff.Tick(true, 2, .016f, actor);
+	Check(outputRestores == beforeReplacementOutput + 1 && auxiliaryRestores == beforeReplacementAux + 2 &&
+	      !handoff.captureRestorePending && !handoff.owned && actual.position.x == 80,
+	      "actor loss releases the surviving camera and restores its saved output and auxiliary state");
+		activeHandoff = nullptr;
+		actual = before;
+	}
+
+	BeginTest("camera authority lease handoff, retry, and reclaim suppression");
+	{
+		CameraController authCam;
+		static int acquireCalls = 0, submitCalls = 0, releaseCalls = 0, confirmCalls = 0, vcamCalls = 0;
+		static uint64_t nextLeaseId = 77;
+		static uint64_t lastReleasedLease = 0, lastConfirmedLease = 0;
+		static bool lastRestoreNative = false;
+		static bool vcamConfirmed = false;
+		acquireCalls = submitCalls = releaseCalls = confirmCalls = vcamCalls = 0;
+		nextLeaseId = 77;
+		lastReleasedLease = lastConfirmedLease = 0;
+		lastRestoreNative = false;
+		vcamConfirmed = false;
+		actual = before;
+		authCam.fnGetCamera = camera.fnGetCamera;
+		authCam.fnGetTransform = camera.fnGetTransform;
+		authCam.fnAlive = camera.fnAlive;
+		authCam.fnRead = camera.fnRead;
+		authCam.fnWrite = camera.fnWrite;
+		authCam.fnActorPose = camera.fnActorPose;
+		authCam.fnAcquireAuthority = [](void*, uint64_t& outLeaseId, uint64_t& outEpoch)
+		{
+			++acquireCalls;
+			outLeaseId = nextLeaseId++;
+			outEpoch = 10 + acquireCalls;
+			return true;
+		};
+		authCam.fnSubmitAuthority = [](uint64_t leaseId, const CameraFrame& frame)
+		{
+			if (leaseId == 0) return false;
+			++submitCalls;
+			actual = frame;
+			return true;
+		};
+		authCam.fnReleaseAuthority = [](uint64_t leaseId, bool restoreNative)
+		{
+			++releaseCalls;
+			lastReleasedLease = leaseId;
+			lastRestoreNative = restoreNative;
+		};
+		authCam.fnConfirmAuthorityRelease = [](uint64_t leaseId, int32_t status)
+		{
+			Check(status == 0, "handoff confirm status is GAKU_OK");
+			++confirmCalls;
+			lastConfirmedLease = leaseId;
+		};
+		authCam.fnReleaseVcamForCapture = []()
+		{
+			++vcamCalls;
+			return CaptureRestoreStatus{true, vcamConfirmed};
+		};
+		authCam.settings.mode = CameraMode::Follow;
+		authCam.Tick(true, 0, .016f, actor);
+		Check(authCam.owned && authCam.authorityLeaseId == 77 && acquireCalls == 1 && submitCalls == 1,
+		      "authority mode acquires lease and submits desired frame");
+
+		Check(!authCam.ReleaseForHandoff(77), "unconfirmed vcam restore defers authority release confirmation");
+		Check(!authCam.owned && authCam.handoffSuspended && authCam.captureRestorePending &&
+		      authCam.pendingHandoffLeaseId == 77 && confirmCalls == 0,
+		      "pending handoff suspends ownership without prematurely confirming");
+
+		authCam.Tick(true, 0.1f, .016f, actor);
+		Check(!authCam.owned && acquireCalls == 1 && submitCalls == 1,
+		      "playing tick cannot reclaim camera while handoff is suspended");
+
+		vcamConfirmed = true;
+		Check(authCam.RetryPendingHandoffRelease(), "retry finishes auxiliary restore and confirms handoff");
+		Check(!authCam.captureRestorePending && authCam.pendingHandoffLeaseId == 0 &&
+		      authCam.authorityLeaseId == 0 && confirmCalls == 1 && lastConfirmedLease == 77 &&
+		      authCam.handoffSuspended,
+		      "confirmed retry clears pending lease while keeping handoff suspension active");
+
+		authCam.Tick(true, 0.2f, .016f, actor);
+		Check(!authCam.owned && acquireCalls == 1,
+		      "playback stays suspended after confirm until coordinator notifies authority available");
+
+		authCam.OnAuthorityAvailable(42);
+		Check(!authCam.handoffSuspended && authCam.authorityEpoch == 42,
+		      "authority available notification lifts handoff suspension and updates epoch");
+		authCam.Tick(true, 0.3f, .016f, actor);
+		Check(authCam.owned && authCam.authorityLeaseId == 78 && acquireCalls == 2 && submitCalls == 2,
+		      "next active tick cleanly re-acquires a fresh lease epoch");
+
+		authCam.Tick(false, 0.4f, .016f, actor);
+		Check(!authCam.owned && authCam.authorityLeaseId == 0 && releaseCalls == 1 &&
+		      lastReleasedLease == 78 && lastRestoreNative,
+		      "stopping playback releases authority lease with restoreNative=true");
+
+		// Batch A: ReleaseForHandoff prefers fnReleaseVcamForHandoff over capture restore (preserves live FOV)
+		// and Authority Release(true) does not pre-write saved before fnReleaseAuthority.
+		static int handoffVcamCalls = 0, captureVcamCalls = 0, preRestoreWrites = 0;
+		handoffVcamCalls = captureVcamCalls = preRestoreWrites = 0;
+		authCam.fnRestore = [](void*, void*, const CameraFrame& frame)
+		{
+			++preRestoreWrites;
+			actual = frame;
+		};
+		authCam.fnReleaseVcamForCapture = []()
+		{
+			++captureVcamCalls;
+			return CaptureRestoreStatus{true, true};
+		};
+		authCam.fnReleaseVcamForHandoff = []()
+		{
+			++handoffVcamCalls;
+			return CaptureRestoreStatus{false, true};
+		};
+		authCam.OnAuthorityAvailable(43);
+		authCam.Tick(true, 0.5f, .016f, actor);
+		Check(authCam.owned && authCam.authorityLeaseId == 79, "reacquired lease 79");
+		Check(authCam.ReleaseForHandoff(79), "handoff uses dedicated fnReleaseVcamForHandoff");
+		Check(handoffVcamCalls == 1 && captureVcamCalls == 0,
+		      "handoff release must not invoke capture-only projection/FOV restore");
+		authCam.OnAuthorityAvailable(44);
+		authCam.Tick(true, 0.6f, .016f, actor);
+		authCam.Tick(false, 0.7f, .016f, actor);
+		Check(preRestoreWrites == 0 && releaseCalls == 2 && lastReleasedLease == 80,
+		      "authority release delegates baseline restoration to coordinator without double-writing saved");
+		actual = before;
+	}
+
 	BeginTest("camera settings validity / placement anchor");
 	{
 		auto valid = CameraSettings{};
@@ -203,20 +469,32 @@ static void TestCameraController(const std::string& repoRoot)
 		anchored.Tick(true, 0, .016f, actor);
 		Check(std::fabs(actual.position.x - 10.4f) < 1e-5f && std::fabs(actual.position.y - 2.23f) < 1e-5f,
 		      "VMD path captures the same XYZ placement anchor as the actor");
-		Check(anchored.settings.vmdRangeScale == 1.0f && actual.orthographicSize == local.orthographicSize,
-		      "default VMD range leaves the original camera path and focus size unchanged");
+		Check(anchored.settings.vmdRangeScale == 1.0f && !anchored.settings.vmdScaleAroundActor &&
+		      !anchored.settings.followPlacementYaw && actual.orthographicSize == local.orthographicSize,
+		      "default VMD range leaves the original camera path, focus size, and yaw behavior unchanged");
 		anchored.settings.vmdRangeScale = 0.5f;
+		anchored.Tick(true, 0, .016f, actor);
+		constexpr float kHalfRadians = 0.00872664626f;
+		const float expectedOpticalFov = std::atan(std::tan(local.fov * kHalfRadians) * 0.5f) / kHalfRadians;
+		Check(std::fabs(actual.position.x - 10.4f) < 1e-5f &&
+		      std::fabs(actual.position.y - 2.23f) < 1e-5f && std::fabs(actual.position.z - 15.38f) < 1e-5f &&
+		      std::fabs(actual.orthographicSize - local.orthographicSize * 0.5f) < 1e-5f &&
+		      std::fabs(actual.fov - expectedOpticalFov) < 1e-4f &&
+		      std::fabs(Quaternion::Dot(actual.rotation, local.rotation)) > .99999f,
+		      "default VMD range optical zoom preserves world position and orientation while scaling FOV and ortho size");
+		anchored.settings.vmdScaleAroundActor = true;
 		anchored.Tick(true, 0, .016f, actor);
 		Check(std::fabs(actual.position.x - 10.4f) < 1e-5f &&
 		      std::fabs(actual.position.y - 1.73f) < 1e-5f && std::fabs(actual.position.z - 17.38f) < 1e-5f &&
 		      std::fabs(actual.orthographicSize - local.orthographicSize * 0.5f) < 1e-5f &&
 		      actual.fov == local.fov && std::fabs(Quaternion::Dot(actual.rotation, local.rotation)) > .99999f,
-		      "VMD range scales around a fixed actor-local pivot and scales focus distance without changing rotation or FOV");
+		      "around-actor VMD range scales around a fixed actor-local pivot without changing rotation or FOV");
 		anchored.settings.vmdOffset = {0.5f, -0.2f, 1.0f};
 		anchored.Tick(true, 0, .016f, actor);
 		Check(std::fabs(actual.position.x - 10.9f) < 1e-5f && std::fabs(actual.position.y - 1.53f) < 1e-5f &&
 		      std::fabs(actual.position.z - 18.38f) < 1e-5f,
 		      "VMD manual position offsets are not scaled with the track");
+		anchored.settings.vmdScaleAroundActor = false;
 		anchored.settings.vmdRangeScale = 1.0f;
 		anchored.settings.vmdOffset = {0.5f, -0.2f, 1.0f};
 		anchored.Tick(true, 0, .016f, actor);
@@ -236,6 +514,26 @@ static void TestCameraController(const std::string& repoRoot)
 		anchored.Tick(true, .048f, .016f, actor);
 		Check(std::fabs(actual.position.x - 13.4f) < 1e-5f,
 		      "hips following includes actual animated root displacement");
+
+		anchored.settings.followActor = false;
+		anchored.Tick(true, 0, .016f, actor, 0, 90.0f);
+		Check(std::fabs(actual.position.x - 11.4f) < 1e-5f && std::fabs(actual.position.z - 15.38f) < 1e-5f,
+		      "placement yaw does not rotate VMD camera when followPlacementYaw is disabled");
+		anchored.settings.followPlacementYaw = true;
+		anchored.Tick(true, 0, .016f, actor, 0, 90.0f);
+		const Quaternion expectedYaw90 = Quaternion::FromEulerDegreesXYZ(0.0f, 90.0f, 0.0f);
+		Check(std::fabs(actual.position.x - (11.4f - 4.0f)) < 1e-4f &&
+		      std::fabs(actual.position.y - 2.23f) < 1e-4f &&
+		      std::fabs(actual.position.z - 19.38f) < 1e-4f &&
+		      std::fabs(Quaternion::Dot(actual.rotation, expectedYaw90)) > .9999f,
+		      "enabling followPlacementYaw dynamically rotates an active VMD camera around the actor anchor");
+		anchored.settings.mode = CameraMode::Follow;
+		anchored.settings.followBehavior = FollowBehavior::FollowMove;
+		anchored.settings.followOffset = {0, 0.6f, 3.0f};
+		anchored.Tick(true, 0, .016f, actor, 0, 90.0f);
+		Check(std::fabs(actual.position.x - (placedHips.x + 3.0f)) < 1e-4f &&
+		      std::fabs(actual.position.z - placedHips.z) < 1e-4f,
+		      "followPlacementYaw rotates Follow mode offset basis around the actor");
 		anchored.Release();
 	}
 

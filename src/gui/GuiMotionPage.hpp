@@ -80,17 +80,17 @@ namespace GakuMotion
 		// 位置 X / Y / Z
 		ImGui::TextUnformatted("世界坐标偏移 (米)");
 		ImGui::SetNextItemWidth(dragItemWidth);
-		if (ImGui::DragFloat("##pos_x", &overlay.initialPositionEdit[0], 0.01f, -10.0f, 10.0f, "X: %.2f"))
+		if (ImGui::DragFloat("##pos_x", &overlay.initialPositionEdit[0], 0.01f, -256.0f, 256.0f, "X: %.2f", ImGuiSliderFlags_AlwaysClamp))
 			posChanged = true;
 
 		ImGui::SameLine();
 		ImGui::SetNextItemWidth(dragItemWidth);
-		if (ImGui::DragFloat("##pos_y", &overlay.initialPositionEdit[1], 0.01f, -10.0f, 10.0f, "Y: %.2f"))
+		if (ImGui::DragFloat("##pos_y", &overlay.initialPositionEdit[1], 0.01f, -256.0f, 256.0f, "Y: %.2f", ImGuiSliderFlags_AlwaysClamp))
 			posChanged = true;
 
 		ImGui::SameLine();
 		ImGui::SetNextItemWidth(dragItemWidth);
-		if (ImGui::DragFloat("##pos_z", &overlay.initialPositionEdit[2], 0.01f, -10.0f, 10.0f, "Z: %.2f"))
+		if (ImGui::DragFloat("##pos_z", &overlay.initialPositionEdit[2], 0.01f, -256.0f, 256.0f, "Z: %.2f", ImGuiSliderFlags_AlwaysClamp))
 			posChanged = true;
 
 		if (posChanged)

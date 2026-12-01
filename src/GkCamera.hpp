@@ -78,6 +78,49 @@ namespace GakuMotion
 
 	static_assert(sizeof(CameraFrame) == 40);
 
+	struct CameraProjectionSample
+	{
+		bool physical{false};
+		float focalLengthMm{0}, sensorWidthMm{0}, sensorHeightMm{0};
+		float gateFittedFov{0}, projectionFov{0};
+	};
+
+	struct CameraFocusSample
+	{
+		float targetDepth{0}, profileDepth{0}, aperture{0};
+		bool locked{false}, overrideState{false};
+	};
+
+	inline float CameraSubjectDepth(const CameraFrame& frame, Vector3 subject)
+	{
+		if (!CameraFinite(frame.position) || !CameraFinite(subject)) return 0;
+		const float norm = Quaternion::Dot(frame.rotation, frame.rotation);
+		if (!std::isfinite(norm) || norm < 1e-8f) return 0;
+		const Vector3 forward = frame.rotation.Normalized().Rotate({0, 0, 1});
+		const Vector3 delta = subject - frame.position;
+		const float depth = delta.x * forward.x + delta.y * forward.y + delta.z * forward.z;
+		return std::isfinite(depth) && depth > 0.05f ? depth : 0;
+	}
+
+	inline constexpr float kCameraDegreesPerRadian = 57.29577951308232f;
+
+	inline float CameraFocalLengthMm(float verticalFov, float gateHeightMm)
+	{
+		if (!(verticalFov > 0 && verticalFov < 180 && std::isfinite(gateHeightMm) && gateHeightMm > 0)) return 0;
+		return gateHeightMm / (2 * std::tan(verticalFov / (2 * kCameraDegreesPerRadian)));
+	}
+
+	inline float CameraGateHeightMm(float verticalFov, float focalLengthMm)
+	{
+		if (!(verticalFov > 0 && verticalFov < 180 && std::isfinite(focalLengthMm) && focalLengthMm > 0)) return 0;
+		return focalLengthMm * (2 * std::tan(verticalFov / (2 * kCameraDegreesPerRadian)));
+	}
+
+	inline float CameraVerticalFovFromScale(float m11)
+	{
+		return std::isfinite(m11) && m11 > 0 ? 2 * std::atan(1 / m11) * kCameraDegreesPerRadian : 0;
+	}
+
 	class CameraTrack
 	{
 	public:
@@ -143,6 +186,7 @@ namespace GakuMotion
 	enum class CameraMode : int { Track = 0, Hold = 1, Follow = 2 };
 	enum class FollowBehavior : int { LookAt = 0, FollowMove = 1 };
 	enum class CameraFollowTarget : int { Hips = 0, Chest = 1, Head = 2 };
+	enum class StudioFocusMode : int { Native = 0, Eyes = 1, Head = 2, FixedDistance = 3 };
 
 	inline const char* CameraFollowTargetName(CameraFollowTarget target)
 	{
@@ -203,17 +247,22 @@ namespace GakuMotion
 		CameraMode mode{CameraMode::Track};
 		FollowBehavior followBehavior{FollowBehavior::FollowMove};
 		CameraFollowTarget followTarget{CameraFollowTarget::Hips};
+		int followSlotIndex{-1}; // -1 = all active actors (group center); 0..N-1 = specific formation slot
 		bool followActor{false}; // also translate the VMD path with the selected actor
+		bool followPlacementYaw{false}; // rotate the camera with the primary actor placement yaw
 		bool limitToScene{false};
 		Vector3 boundsMin{-5, 0.05f, -5}, boundsMax{5, 5, 5}; // world-space AABB, opt-in
 		Vector3 followOffset{0, 0.6f, 3}, targetOffset{0, 0.4f, 0}; // captured hips camera offset / selected part aim offset
 		Vector3 vmdOffset{0, 0, 0}; // initial offset in actor coordinate frame (e.g. height adjustment for shorter idols)
-		float vmdRangeScale{1.0f}; // scale the VMD camera path around an actor-local chest-height anchor
+		float vmdRangeScale{1.0f}; // optical FOV scale by default, or actor-local orbit scale when vmdScaleAroundActor is true
+		bool vmdScaleAroundActor{false}; // false = optical zoom (scale FOV), true = scale position around {0, 1, 0}
 		Vector3 followFactor{1.0f, 1.0f, 1.0f}; // captured camera-local X/Y/Z displacement fractions
 		Vector3 followRate{0.1f, 0.1f, 0.1f}; // per-axis response at 60 Hz: 0 freezes, 1 tracks immediately
 		float followFov{45};
 		bool srpFinalOverwriteFallback{false};
 		int actorShadowExperimentMode{0}; // 0: Default, 1: Anchor near actor, 2: Bypass
+		StudioFocusMode studioFocusMode{StudioFocusMode::Eyes};
+		float studioFocusDistance{2.0f}; // Meters along the camera axis.
 
 		CameraModeTransform transformTrack{{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
 		CameraModeTransform transformFollowMove{{0.0f, 0.6f, 3.0f}, {0.0f, 0.0f, 0.0f}};
@@ -246,8 +295,10 @@ namespace GakuMotion
 		{
 			const int modeValue = static_cast<int>(mode);
 			const int followBehaviorValue = static_cast<int>(followBehavior);
+			const int focusModeValue = static_cast<int>(studioFocusMode);
 			return modeValue >= 0 && modeValue <= 2 && followBehaviorValue >= 0 && followBehaviorValue <= 1 &&
 				CameraFollowTargetBoneId(followTarget) >= 0 &&
+				followSlotIndex >= -1 &&
 				CameraFinite(boundsMin) && CameraFinite(boundsMax) &&
 				boundsMin.x <= boundsMax.x && boundsMin.y <= boundsMax.y && boundsMin.z <= boundsMax.z &&
 				CameraFinite(followOffset) && CameraFinite(targetOffset) &&
@@ -262,6 +313,8 @@ namespace GakuMotion
 				followRate.z >= 0.0f && followRate.z <= 1.0f &&
 				std::isfinite(followFov) && followFov >= 1 && followFov <= 179 &&
 				actorShadowExperimentMode >= 0 && actorShadowExperimentMode <= 2 &&
+				focusModeValue >= 0 && focusModeValue <= 3 && std::isfinite(studioFocusDistance) &&
+				studioFocusDistance >= 0.1f && studioFocusDistance <= 50.0f &&
 				transformTrack.IsValid() &&
 				transformFollowMove.IsValid() &&
 				transformLookAt.IsValid();
@@ -271,13 +324,16 @@ namespace GakuMotion
 		{
 			auto same = [](Vector3 a, Vector3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
 			return enabled == b.enabled && mode == b.mode && followBehavior == b.followBehavior && followTarget == b.followTarget &&
-				followActor == b.followActor &&
+				followSlotIndex == b.followSlotIndex &&
+				followActor == b.followActor && followPlacementYaw == b.followPlacementYaw &&
 				limitToScene == b.limitToScene && same(boundsMin, b.boundsMin) && same(boundsMax, b.boundsMax) &&
 				same(followOffset, b.followOffset) && same(targetOffset, b.targetOffset) &&
 				same(vmdOffset, b.vmdOffset) && vmdRangeScale == b.vmdRangeScale &&
+				vmdScaleAroundActor == b.vmdScaleAroundActor &&
 				same(followFactor, b.followFactor) && same(followRate, b.followRate) && followFov == b.followFov &&
 				srpFinalOverwriteFallback == b.srpFinalOverwriteFallback &&
 				actorShadowExperimentMode == b.actorShadowExperimentMode &&
+				studioFocusMode == b.studioFocusMode && studioFocusDistance == b.studioFocusDistance &&
 				transformTrack == b.transformTrack &&
 				transformFollowMove == b.transformFollowMove &&
 				transformLookAt == b.transformLookAt &&
@@ -299,22 +355,37 @@ namespace GakuMotion
 		Vector3 origin, followOrigin;
 		Quaternion originRotation;
 		bool owned{false};
+		bool handoffSuspended{false};
 		bool captureCheckEnforced{false}, captureRestorePending{false};
 		bool followCaptured{false};
+		uint64_t authorityLeaseId{0};
+		uint64_t authorityEpoch{0};
+		uint64_t pendingHandoffLeaseId{0};
 		std::string loadedDirectory;
 
 		void* (*fnGetCamera)(){nullptr};
 		void* (*fnGetTransform)(void*){nullptr};
 		bool (*fnAlive)(void*){nullptr};
 		bool (*fnRead)(void*, void*, CameraFrame&){nullptr};
+		bool (*fnReadProjection)(void*, CameraProjectionSample&){nullptr};
+		bool (*fnReadFocus)(void*, CameraFocusSample&){nullptr};
 		void (*fnWrite)(void*, void*, const CameraFrame&){nullptr};
+		void (*fnWriteOverrides)(void*, void*, const CameraFrame&){nullptr};
+		// Restore the Unity output without applying any new rig or focus overrides.
+		void (*fnRestore)(void*, void*, const CameraFrame&){nullptr};
 		bool (*fnActorPose)(void*, Vector3&, Quaternion&, Vector3&){nullptr};
 		// Read only on the Unity-thread tick; Hips already comes from fnActorPose.
 		bool (*fnFollowTarget)(void*, CameraFollowTarget, Vector3&){nullptr};
 		void (*fnReleaseVcam)(bool){nullptr};
 		// Includes virtual-camera/brain/focus mutations beyond CameraFrame.
 		CaptureRestoreStatus (*fnReleaseVcamForCapture)(){nullptr};
+		CaptureRestoreStatus (*fnReleaseVcamForHandoff)(){nullptr};
 		void (*fnWriteFovFallback)(void*, float){nullptr};
+		bool (*fnAcquireAuthority)(void* camera, uint64_t& outLeaseId, uint64_t& outEpoch){nullptr};
+		void (*fnReleaseAuthority)(uint64_t leaseId, bool restoreNative){nullptr};
+		void (*fnConfirmAuthorityRelease)(uint64_t leaseId, int32_t status){nullptr};
+		bool (*fnGetAuthorityLeaseState)(uint64_t leaseId, uint32_t& outState, uint64_t& outEpoch){nullptr};
+		bool (*fnSubmitAuthority)(uint64_t leaseId, const CameraFrame& desired){nullptr};
 
 		struct Snapshot
 		{
@@ -346,12 +417,25 @@ namespace GakuMotion
 		void Release(bool restore = true)
 		{
 			if (restore && captureCheckEnforced) { ReleaseForCapture(); return; }
-			// Destroyed cameras are never written during a scene transition.
-			if (owned && restore && fnAlive && fnAlive(camera) && fnAlive(transform) && fnWrite)
-				fnWrite(camera, transform, saved);
-			if (fnReleaseVcam) fnReleaseVcam(restore);
+			const bool wasOwned = owned;
 			owned = false;
-			captureRestorePending = false;
+			handoffSuspended = false;
+			pendingHandoffLeaseId = 0;
+			const auto restoreOutput = fnRestore ? fnRestore : fnWrite;
+			const bool hasAuthorityRelease = (authorityLeaseId != 0 && fnReleaseAuthority);
+			// Destroyed cameras are never written during a scene transition.
+			// When Camera Authority owns the baseline, defer output restoration to fnReleaseAuthority
+			// to avoid a double-write or overwriting the true native baseline with a handoff pose.
+			if (wasOwned && restore && !hasAuthorityRelease && fnAlive && fnAlive(camera) && fnAlive(transform) && restoreOutput)
+				restoreOutput(camera, transform, saved);
+			if (fnReleaseVcam) fnReleaseVcam(restore);
+			if (hasAuthorityRelease)
+			{
+				fnReleaseAuthority(authorityLeaseId, restore);
+			}
+			authorityLeaseId = 0;
+			ownedGroupMode_ = false;
+			captureRestorePending = outputRestorePending_ = false;
 			camera = transform = actor = nullptr;
 			followCaptured = false;
 			followLocal_ = {};
@@ -360,18 +444,98 @@ namespace GakuMotion
 			Publish();
 		}
 
+		void ReleaseIfOwned()
+		{
+			// Idle ticks cannot reclaim a camera that has already been handed back.
+			if (owned) Release();
+		}
+
+		bool ReleaseForHandoff(uint64_t leaseId)
+		{
+			if (leaseId == 0) leaseId = authorityLeaseId;
+			owned = false;
+			handoffSuspended = true;
+			CaptureRestoreStatus extra{false, true};
+			try
+			{
+				if (fnReleaseVcamForHandoff) extra = fnReleaseVcamForHandoff();
+				else if (fnReleaseVcamForCapture) extra = fnReleaseVcamForCapture();
+				else if (fnReleaseVcam) fnReleaseVcam(true);
+			}
+			catch (...) { extra.confirmed = false; }
+			captureRestorePending = !extra.confirmed;
+			outputRestorePending_ = false;
+			followCaptured = false;
+			followLocal_ = {};
+			lastFollowFrame_ = 0;
+			followTargetError_.clear();
+			if (extra.confirmed)
+			{
+				pendingHandoffLeaseId = 0;
+				if (authorityLeaseId == leaseId) authorityLeaseId = 0;
+				if (fnConfirmAuthorityRelease && leaseId != 0) fnConfirmAuthorityRelease(leaseId, 0);
+			}
+			else
+			{
+				pendingHandoffLeaseId = leaseId;
+			}
+			Publish();
+			return extra.confirmed;
+		}
+
+		bool RetryPendingHandoffRelease()
+		{
+			if (pendingHandoffLeaseId == 0) return true;
+			if (fnGetAuthorityLeaseState)
+			{
+				uint32_t state = 0;
+				uint64_t epoch = 0;
+				// GAKU_CAMERA_LEASE_ACTIVE == 2
+				if (fnGetAuthorityLeaseState(pendingHandoffLeaseId, state, epoch) && state != 2u)
+				{
+					const uint64_t staleLeaseId = pendingHandoffLeaseId;
+					pendingHandoffLeaseId = 0;
+					if (authorityLeaseId == staleLeaseId) authorityLeaseId = 0;
+					owned = false;
+					captureRestorePending = false;
+					outputRestorePending_ = false;
+					try
+					{
+						if (fnReleaseVcamForHandoff) fnReleaseVcamForHandoff();
+						else if (fnReleaseVcam) fnReleaseVcam(false);
+					}
+					catch (...) {}
+					Publish();
+					return true;
+				}
+			}
+			return ReleaseForHandoff(pendingHandoffLeaseId);
+		}
+
+		void OnAuthorityAvailable(uint64_t epoch)
+		{
+			handoffSuspended = false;
+			authorityEpoch = epoch;
+			Publish();
+		}
+
 		CaptureRestoreStatus ReleaseForCapture()
 		{
 			CaptureRestoreStatus result{owned || captureRestorePending, true};
+			outputRestorePending_ |= owned;
+			owned = false;
+			handoffSuspended = false;
+			pendingHandoffLeaseId = 0;
+			const auto restoreOutput = fnRestore ? fnRestore : fnWrite;
 			try
 			{
-				if (owned || captureRestorePending)
+				if (outputRestorePending_)
 				{
-					if (!fnAlive || !fnAlive(camera) || !fnAlive(transform) || !fnRead || !fnWrite)
+					if (!fnAlive || !camera || !transform || !fnRead || !restoreOutput)
 						result.confirmed = false;
-					else
+					else if (fnAlive(camera) && fnAlive(transform))
 					{
-						fnWrite(camera, transform, saved);
+						restoreOutput(camera, transform, saved);
 						CameraFrame after;
 						const auto closeValue = [](float a, float b) { return std::isfinite(a) && std::isfinite(b) && std::fabs(a-b) <= 1e-4f; };
 						const auto unit = [](const Quaternion& q) {
@@ -384,19 +548,32 @@ namespace GakuMotion
 							!unit(after.rotation) || !unit(saved.rotation) ||
 							std::fabs(Quaternion::Dot(after.rotation, saved.rotation)) < 1.0f-1e-4f) result.confirmed=false;
 					}
+					outputRestorePending_ = !result.confirmed;
 				}
+			}
+			catch (...) { result.confirmed = false; }
+			try
+			{
 				if (fnReleaseVcamForCapture)
 				{
 					const auto extra = fnReleaseVcamForCapture();
 					result.modified |= extra.modified;
 					result.confirmed &= extra.confirmed;
 				}
-				else if ((owned || captureRestorePending) && fnReleaseVcam) { fnReleaseVcam(true); result.confirmed = false; }
+				else if (result.modified && fnReleaseVcam) { fnReleaseVcam(true); result.confirmed = false; }
 			}
 			catch (...) { result.confirmed = false; }
-			owned = false;
+			ownedGroupMode_ = false;
 			captureRestorePending = !result.confirmed;
-			if (result.confirmed) camera = transform = actor = nullptr;
+			if (result.confirmed)
+			{
+				if (authorityLeaseId != 0 && fnReleaseAuthority)
+				{
+					fnReleaseAuthority(authorityLeaseId, true);
+				}
+				authorityLeaseId = 0;
+				camera = transform = actor = nullptr;
+			}
 			followCaptured = false;
 			followLocal_ = {};
 			lastFollowFrame_ = 0;
@@ -429,7 +606,7 @@ namespace GakuMotion
 		}
 		void InstallTrack(const std::string& directory, CameraTrack next)
 		{
-			if (loadedDirectory != directory) Release();
+			if (loadedDirectory != directory) ReleaseIfOwned();
 			loadedDirectory = directory;
 			trackDirty_ = false;
 			track = std::move(next);
@@ -439,7 +616,7 @@ namespace GakuMotion
 		void LoadTrack(const std::string& directory, const MotionClip& clip, bool forceReload = false)
 		{
 			if (loadedDirectory == directory && !trackDirty_ && !forceReload) return;
-			if (loadedDirectory != directory) Release();
+			if (loadedDirectory != directory) ReleaseIfOwned();
 			loadedDirectory = directory;
 			trackDirty_ = false;
 			track.frames.clear();
@@ -461,47 +638,156 @@ namespace GakuMotion
 			Publish();
 		}
 
-		void Tick(bool active, float time, float dt, void* targetActor, uint64_t physicalFrame = 0)
+		void Tick(bool active, float time, float dt, void* targetActor, uint64_t physicalFrame = 0,
+		          float placementYawDegrees = 0.0f)
 		{
-			if (!active || !settings.enabled || !settings.IsValid() || !targetActor)
+			if (!targetActor)
 			{
-				Release();
+				ReleaseIfOwned();
+				return;
+			}
+			std::vector<void*> single{targetActor};
+			TickMulti(active, time, dt, single, targetActor, physicalFrame, placementYawDegrees);
+		}
+
+		void TickMulti(bool active, float time, float dt, const std::vector<void*>& targetActors,
+		               void* anchorActor, uint64_t physicalFrame = 0, float placementYawDegrees = 0.0f)
+		{
+			if (handoffSuspended) return;
+			if (!active || !settings.enabled || !settings.IsValid() || targetActors.empty())
+			{
+				ReleaseIfOwned();
 				return;
 			}
 			if (!fnGetCamera || !fnGetTransform || !fnAlive || !fnRead || !fnWrite || !fnActorPose) return;
 			void* next = fnGetCamera();
 			if (!next || !fnAlive(next))
 			{
-				Release(false);
+				ReleaseIfOwned();
 				return;
 			}
-			if (owned && (camera != next || actor != targetActor || !fnAlive(transform))) Release();
-			Vector3 actorOrigin, hips;
-			Quaternion actorRotation;
-			if (!fnActorPose(targetActor, actorOrigin, actorRotation, hips))
+			std::vector<void*> aliveActors;
+			aliveActors.reserve(targetActors.size());
+			for (void* candidate : targetActors)
+			{
+				if (candidate && fnAlive(candidate)) aliveActors.push_back(candidate);
+			}
+			if (aliveActors.empty())
+			{
+				ReleaseIfOwned();
+				return;
+			}
+			const bool isGroupMode = aliveActors.size() > 1;
+			void* primaryActor = aliveActors.front();
+			if (owned && (camera != next || !fnAlive(transform) || isGroupMode != ownedGroupMode_ ||
+				(!isGroupMode && actor != primaryActor)))
 			{
 				Release();
+			}
+			if (captureRestorePending) return;
+			Vector3 sumOrigin{}, sumHips{};
+			int validPoses = 0;
+			Vector3 firstOrigin{}, firstHips{};
+			Quaternion firstRotation = Quaternion::Identity();
+			for (void* candidate : aliveActors)
+			{
+				Vector3 candidateOrigin{}, candidateHips{};
+				Quaternion candidateRotation{};
+				if (fnActorPose(candidate, candidateOrigin, candidateRotation, candidateHips) &&
+					CameraFinite(candidateOrigin) && CameraFinite(candidateHips))
+				{
+					if (validPoses == 0)
+					{
+						firstOrigin = candidateOrigin;
+						firstHips = candidateHips;
+						firstRotation = candidateRotation;
+					}
+					sumOrigin = sumOrigin + candidateOrigin;
+					sumHips = sumHips + candidateHips;
+					++validPoses;
+				}
+			}
+			if (validPoses == 0)
+			{
+				ReleaseIfOwned();
 				return;
 			}
-			Vector3 followTarget = hips;
-			if (settings.mode == CameraMode::Follow && settings.followTarget != CameraFollowTarget::Hips &&
-				(!fnFollowTarget || !fnFollowTarget(targetActor, settings.followTarget, followTarget) || !CameraFinite(followTarget)))
+			const float invPoseCount = 1.0f / static_cast<float>(validPoses);
+			Vector3 actorOrigin = Vector3{sumOrigin.x * invPoseCount, sumOrigin.y * invPoseCount, sumOrigin.z * invPoseCount};
+			const Vector3 hips = Vector3{sumHips.x * invPoseCount, sumHips.y * invPoseCount, sumHips.z * invPoseCount};
+			Quaternion actorRotation = firstRotation;
+			if (anchorActor && fnAlive(anchorActor))
 			{
-				followTargetError_ = std::string("跟随部位（") + CameraFollowTargetLabel(settings.followTarget) +
-					"）当前不可用；" + (owned ? "保持上次镜头，等待目标恢复。" : "等待目标恢复后接管镜头。");
-				if (owned) fnWrite(camera, transform, desired);
-				Publish();
-				return;
+				Vector3 anchorOrigin{}, anchorHips{};
+				Quaternion anchorRot{};
+				if (fnActorPose(anchorActor, anchorOrigin, anchorRot, anchorHips) && CameraFinite(anchorOrigin))
+				{
+					actorOrigin = anchorOrigin;
+					actorRotation = anchorRot;
+				}
+			}
+			Vector3 followTarget = hips;
+			if (settings.mode == CameraMode::Follow && settings.followTarget != CameraFollowTarget::Hips)
+			{
+				if (!fnFollowTarget)
+				{
+					followTargetError_ = std::string("跟随部位（") + CameraFollowTargetLabel(settings.followTarget) +
+						"）当前不可用；" + (owned ? "保持上次镜头，等待目标恢复。" : "等待目标恢复后接管镜头。");
+					if (owned) fnWrite(camera, transform, desired);
+					Publish();
+					return;
+				}
+				Vector3 sumTarget{};
+				int validTargets = 0;
+				for (void* candidate : aliveActors)
+				{
+					Vector3 sample{};
+					if (fnFollowTarget(candidate, settings.followTarget, sample) && CameraFinite(sample))
+					{
+						sumTarget = sumTarget + sample;
+						++validTargets;
+					}
+				}
+				if (validTargets == 0)
+				{
+					followTargetError_ = std::string("跟随部位（") + CameraFollowTargetLabel(settings.followTarget) +
+						"）当前不可用；" + (owned ? "保持上次镜头，等待目标恢复。" : "等待目标恢复后接管镜头。");
+					if (owned) fnWrite(camera, transform, desired);
+					Publish();
+					return;
+				}
+				const float invTargetCount = 1.0f / static_cast<float>(validTargets);
+				followTarget = Vector3{sumTarget.x * invTargetCount, sumTarget.y * invTargetCount, sumTarget.z * invTargetCount};
 			}
 			followTargetError_.clear();
 			if (!owned)
 			{
+				if (fnAcquireAuthority)
+				{
+					uint64_t nextLease = 0, nextEpoch = 0;
+					if (!fnAcquireAuthority(next, nextLease, nextEpoch) || nextLease == 0)
+					{
+						Publish();
+						return;
+					}
+					authorityLeaseId = nextLease;
+					authorityEpoch = nextEpoch;
+				}
 				void* tr = fnGetTransform(next);
 				CameraFrame initial;
-				if (!tr || !fnAlive(tr) || !fnRead(next, tr, initial)) return;
+				if (!tr || !fnAlive(tr) || !fnRead(next, tr, initial))
+				{
+					if (authorityLeaseId != 0 && fnReleaseAuthority)
+					{
+						fnReleaseAuthority(authorityLeaseId, true);
+						authorityLeaseId = 0;
+					}
+					return;
+				}
 				camera = next;
 				transform = tr;
-				actor = targetActor;
+				actor = primaryActor;
+				ownedGroupMode_ = isGroupMode;
 				saved = desired = initial;
 				origin = actorOrigin;
 				originRotation = actorRotation;
@@ -509,6 +795,12 @@ namespace GakuMotion
 				followCaptured = true;
 				owned = true;
 			}
+			// Placement yaw turns the pose without changing the actor transform.
+			// Apply the same world-up rotation to the camera basis, around its actor anchor.
+			const Quaternion placementYaw = settings.followPlacementYaw && std::isfinite(placementYawDegrees)
+				? Quaternion::FromEulerDegreesXYZ(0.0f, placementYawDegrees, 0.0f)
+				: Quaternion::Identity();
+			const Quaternion viewBasis = placementYaw * originRotation;
 			CameraFrame frame = saved;
 			bool hasTrack = settings.mode == CameraMode::Track && track.Sample(time, frame);
 			if (hasTrack)
@@ -517,27 +809,14 @@ namespace GakuMotion
 				// translation must move the VMD path as well. Full hips following
 				// already includes that translation, so use the captured anchor
 				// in that mode to avoid applying placement twice.
-				const CameraModeTransform tf = settings.EffectiveTrackTransform();
-				const Quaternion qRot = Quaternion::FromEulerDegreesXYZ(tf.rotation.x, tf.rotation.y, tf.rotation.z);
-				if (settings.vmdRangeScale != 1.0f)
-				{
-					// A fixed actor-local anchor avoids scaling the track towards the floor.
-					// Preserve orientation and scale the implied focus distance with the pose.
-					const Vector3 pivot{0.0f, 1.0f, 0.0f};
-					const Vector3 delta = frame.position - pivot;
-					frame.position = pivot + Vector3{delta.x * settings.vmdRangeScale,
-						delta.y * settings.vmdRangeScale, delta.z * settings.vmdRangeScale};
-					frame.orthographicSize *= settings.vmdRangeScale;
-				}
-				frame.position = (settings.followActor ? origin : actorOrigin) + originRotation.Rotate(frame.position + tf.position);
-				frame.rotation = (originRotation * frame.rotation * qRot).Normalized();
+				TransformTrackFrame(frame, settings.followActor ? origin : actorOrigin, viewBasis);
 			}
 			else if (settings.mode == CameraMode::Track)
 			{
 				const CameraModeTransform tf = settings.EffectiveTrackTransform();
 				const Quaternion qRot = Quaternion::FromEulerDegreesXYZ(tf.rotation.x, tf.rotation.y, tf.rotation.z);
-				frame.position = saved.position + originRotation.Rotate(tf.position);
-				frame.rotation = (saved.rotation * qRot).Normalized();
+				frame.position = actorOrigin + placementYaw.Rotate(saved.position - actorOrigin) + viewBasis.Rotate(tf.position);
+				frame.rotation = (placementYaw * saved.rotation * qRot).Normalized();
 			}
 			const bool followMode = settings.mode == CameraMode::Follow;
 			Vector3 followDelta{};
@@ -566,11 +845,11 @@ namespace GakuMotion
 				{
 					const CameraModeTransform tf = settings.EffectiveFollowMoveTransform();
 					const Quaternion qRot = Quaternion::FromEulerDegreesXYZ(tf.rotation.x, tf.rotation.y, tf.rotation.z);
-					const Vector3 basePos = followOrigin + originRotation.Rotate(tf.position);
+					const Vector3 basePos = followOrigin + viewBasis.Rotate(tf.position);
 					frame.position = basePos + followDelta;
-					Vector3 baseForward = originRotation.Rotate(settings.targetOffset - Vector3{0.0f, 0.6f, 3.0f});
+					Vector3 baseForward = viewBasis.Rotate(settings.targetOffset - Vector3{0.0f, 0.6f, 3.0f});
 					if (baseForward.x == 0.0f && baseForward.y == 0.0f && baseForward.z == 0.0f)
-						baseForward = originRotation.Rotate(Vector3{0.0f, 0.0f, -1.0f});
+						baseForward = viewBasis.Rotate(Vector3{0.0f, 0.0f, -1.0f});
 					frame.rotation = (CameraLookRotation(baseForward) * qRot).Normalized();
 					frame.fov = settings.followFov;
 					frame.flags = 0;
@@ -579,8 +858,8 @@ namespace GakuMotion
 				{
 					const CameraModeTransform tf = settings.EffectiveLookAtTransform();
 					const Quaternion qRot = Quaternion::FromEulerDegreesXYZ(tf.rotation.x, tf.rotation.y, tf.rotation.z);
-					const Vector3 basePos = followOrigin + originRotation.Rotate(tf.position);
-					const Vector3 baseLook = followOrigin + originRotation.Rotate(settings.targetOffset);
+					const Vector3 basePos = followOrigin + viewBasis.Rotate(tf.position);
+					const Vector3 baseLook = followOrigin + viewBasis.Rotate(settings.targetOffset);
 					followLookTarget = baseLook + followDelta;
 					frame.position = basePos;
 					frame.rotation = (CameraLookRotation(followLookTarget - frame.position) * qRot).Normalized();
@@ -605,36 +884,92 @@ namespace GakuMotion
 				}
 			}
 			desired = frame;
-			fnWrite(camera, transform, desired);
+			bool submittedViaAuthority = false;
+			if (fnSubmitAuthority && authorityLeaseId != 0)
+			{
+				if (!fnSubmitAuthority(authorityLeaseId, desired))
+				{
+					authorityLeaseId = 0;
+					ReleaseForHandoff(0);
+					return;
+				}
+				submittedViaAuthority = true;
+			}
+			if (submittedViaAuthority)
+			{
+				if (fnWriteOverrides) fnWriteOverrides(camera, transform, desired);
+			}
+			else
+			{
+				fnWrite(camera, transform, desired);
+			}
 			Publish();
 		}
 
 		// Called at the render boundary after all actor/Cinemachine updates.
 		void BeforeRender(void* renderingCamera)
 		{
-			if (owned && fnAlive && (!fnAlive(camera) || !fnAlive(transform) || !fnAlive(actor)))
+			if (!settings.enabled || handoffSuspended) return;
+			if (owned && fnAlive && (!fnAlive(camera) || !fnAlive(transform) || (!ownedGroupMode_ && !fnAlive(actor))))
 			{
-				Release(false);
+				Release();
 				return;
 			}
 			if (owned && renderingCamera == camera && fnAlive && fnAlive(camera) && fnAlive(transform))
 			{
-				if (fnWrite) fnWrite(camera, transform, desired);
-				if (settings.srpFinalOverwriteFallback && fnWriteFovFallback)
+				if (fnSubmitAuthority && authorityLeaseId != 0 && fnWriteOverrides)
 				{
-					fnWriteFovFallback(camera, desired.fov);
+					fnWriteOverrides(camera, transform, desired);
+				}
+				else
+				{
+					if (fnWrite) fnWrite(camera, transform, desired);
+					if (settings.srpFinalOverwriteFallback && fnWriteFovFallback)
+					{
+						fnWriteFovFallback(camera, desired.fov);
+					}
 				}
 			}
 		}
 
-		bool BlocksTransform(void* tr) const { return owned && tr == transform; }
-		bool BlocksCamera(void* c) const { return owned && c == camera; }
+		bool BlocksTransform(void* tr) const { return settings.enabled && owned && tr == transform; }
+		bool BlocksCamera(void* c) const { return settings.enabled && owned && c == camera; }
 
 	private:
+		void TransformTrackFrame(CameraFrame& frame, Vector3 trackOrigin, Quaternion viewBasis) const
+		{
+			const CameraModeTransform tf = settings.EffectiveTrackTransform();
+			const Quaternion qRot = Quaternion::FromEulerDegreesXYZ(tf.rotation.x, tf.rotation.y, tf.rotation.z);
+			if (settings.vmdScaleAroundActor)
+			{
+				if (settings.vmdRangeScale != 1.0f)
+				{
+					// A fixed actor-local anchor avoids scaling the track towards the floor.
+					const Vector3 pivot{0.0f, 1.0f, 0.0f};
+					const Vector3 delta = frame.position - pivot;
+					const float scale = settings.vmdRangeScale;
+					frame.position = pivot + Vector3{delta.x * scale, delta.y * scale, delta.z * scale};
+					frame.orthographicSize *= scale;
+				}
+			}
+			else if (settings.vmdRangeScale != 1.0f)
+			{
+				// Optical zoom preserves the authored center ray and camera position.
+				constexpr float halfRadians = 0.00872664626f;
+				frame.fov = (std::max)(1.0f, std::atan(std::tan(frame.fov * halfRadians) *
+					settings.vmdRangeScale) / halfRadians);
+				frame.orthographicSize = (std::max)(0.001f, frame.orthographicSize * settings.vmdRangeScale);
+			}
+			frame.position = trackOrigin + viewBasis.Rotate(frame.position + tf.position);
+			frame.rotation = (viewBasis * frame.rotation * qRot).Normalized();
+		}
+
 		Vector3 followLocal_{}; // filtered displacement in the captured camera basis
 		uint64_t lastFollowFrame_{0};
 		std::string followTargetError_;
 		bool trackDirty_{false};
+		bool ownedGroupMode_{false};
+		bool outputRestorePending_{false};
 		mutable std::mutex snapshotMutex_;
 		Snapshot snapshot_;
 	};

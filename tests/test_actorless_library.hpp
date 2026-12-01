@@ -166,5 +166,30 @@ static void TestActorlessLibraryCommands(const std::string& repoRoot)
             core.cameraNotice == "synthetic camera finished" && !core.currentActor,
             "camera file import starts and finishes once on host frames without binding a dancer");
     }
+    {
+        GakuMotion::Core core;
+        configure(core);
+        starts = polls = 0;
+        GakuMotion::MotionEntry entry;
+        entry.name = "active-song";
+        entry.title = "Active Song";
+        entry.dir = (root / "motions" / "active-song").string();
+        core.motions.push_back(entry);
+        core.loadedMotionKey = "active-song";
+        core.player.currentMotionDir = entry.dir;
+        core.player.state = GakuMotion::PlaybackState::Playing;
+        GakuMotion::MotionImportRequest editReq;
+        editReq.editKey = "active-song";
+        editReq.title = "Blocked Edit";
+        core.StartImport(editReq);
+        Check(starts == 0 && !core.importBusy && core.importProgress.finished &&
+            !core.importProgress.succeeded &&
+            core.importProgress.errorDetail.find("当前曲目正在播放") != std::string::npos,
+            "Core::StartImport refuses editing an actively playing track before launching importer");
+        core.player.state = GakuMotion::PlaybackState::Stopped;
+        core.StartImport(editReq);
+        Check(starts == 1 && core.importBusy,
+            "Core::StartImport allows editing the track once playback stops");
+    }
     fs::remove_all(root); // Unique synthetic fixture owned by this test.
 }

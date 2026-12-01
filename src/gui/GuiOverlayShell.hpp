@@ -184,6 +184,9 @@ namespace GakuMotion
 
 		// ---- 下半部：底部全局常驻播放控制器（横跨 Sidebar + Content） ----
 		DrawTransportBar(overlay, ctx);
+
+		// 顶层全局导入进度/错误弹窗（跨标签页强制置顶）
+		DrawImportProgressModal(overlay, ctx);
 	}
 } // namespace GakuMotion
 #endif

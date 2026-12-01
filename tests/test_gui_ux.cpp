@@ -11,8 +11,6 @@
 #include <string>
 #include <vector>
 
-namespace GakuMotion::Log { void Write(Level, const char*, ...) {} }
-
 using namespace GakuMotion;
 
 namespace
@@ -47,6 +45,32 @@ namespace
 		++actorSelections;
 		selectedActorToken = token;
 		selectedActorEpoch = epoch;
+	}
+	std::vector<studio::Settings> studioRequests;
+	int studioResets{0}, studioPickerStarts{0}, studioPickerKind{-1};
+	std::string studioPickedVideo;
+	void RecordStudioSettings(void* self, const studio::Settings& settings)
+	{
+		studioRequests.push_back(settings);
+		static_cast<Core*>(self)->QueueStudioSettings(settings);
+	}
+	void RecordStudioReset(void* self)
+	{
+		++studioResets;
+		static_cast<Core*>(self)->QueueStudioReset();
+	}
+	bool BeginStudioVideoPick(int kind, std::string& notice)
+	{
+		++studioPickerStarts;
+		studioPickerKind = kind;
+		notice.clear();
+		return true;
+	}
+	int PollStudioVideoPick(std::string& path, std::string& notice)
+	{
+		path = studioPickedVideo;
+		notice.clear();
+		return 1;
 	}
 
 	// A host extension boundary fake. The production library submits the whole
@@ -492,6 +516,73 @@ namespace
 			app.Text().find("镜头: 游戏") != std::string::npos,
 			"page Game selection releases takeover, synchronizes the player and disables inactive camera parameters");
 	}
+
+	void TestStageStudioControls(const std::filesystem::path& root)
+	{
+		auto& io = ImGui::GetIO();
+		const auto display = io.DisplaySize;
+		io.DisplaySize = ImVec2(1120, 1800);
+		Harness app(root);
+		app.windowHeight = 1800;
+		app.core.configRoot = (app.fixture / "config").string();
+		app.core.enforceInjectionPolicy = true;
+		app.core.gui.developerMode = false;
+		studioRequests.clear(); studioResets = studioPickerStarts = 0; studioPickerKind = -1;
+		studioPickedVideo = MotionPathToUtf8(std::filesystem::absolute(app.fixture / MotionPathFromUtf8("视频 输入.mp4")));
+		app.contextPatch = [](GuiContext& context) {
+			context.fnSetStudioSettings = RecordStudioSettings;
+			context.fnResetStudioSettings = RecordStudioReset;
+			context.fnBeginPickFile = BeginStudioVideoPick;
+			context.fnPollPickFile = PollStudioVideoPick;
+		};
+		app.Settle();
+		Check(!app.ItemWithLabel("启用自定义布光") && !app.ItemWithLabel("启用视频输入"),
+			"studio controls remain hidden on the ordinary denied page");
+		if (!app.ItemWithLabel("开发者模式")) { app.Click("开发者选项"); app.Settle(); }
+		app.Click("开发者模式"); app.Settle();
+		app.Click("布光与视频（实验）"); app.Settle();
+		Check(app.ItemWithLabel("启用自定义布光") && app.ItemWithLabel("应用布光设置") &&
+			!app.core.studioSettings.lighting.enabled && !app.core.studioSettings.video.enabled && !app.core.InjectionAllowed(),
+			"denied developer page offers disabled-by-default studio presets without granting Photography admission");
+		app.Click("启用自定义布光"); app.Settle();
+		Check(studioRequests.empty() && !app.core.studioSettings.lighting.enabled && app.core.gui.studioDraft.lighting.enabled,
+			"editing the light enable checkbox remains a draft until Apply is clicked");
+		app.Click("应用布光设置"); app.Settle();
+		Check(studioRequests.size() == 1 && studioRequests.back().lighting.enabled &&
+			app.core.studioSettings.lighting.enabled && !app.core.studioSettings.video.enabled && !app.core.InjectionAllowed(),
+			"actual light Apply callback persists only the requested light preset through the denied Core consumer");
+		const auto lighting = app.core.studioSettings.lighting;
+		app.Click("视频输入/幕布实验"); app.Settle();
+		app.Click("浏览本地视频"); app.Settle();
+		Check(studioPickerStarts == 1 && studioPickerKind == 3 && app.core.gui.browsePendingKind == -1 &&
+			app.core.gui.studioDraft.video.path == studioPickedVideo && studioRequests.size() == 1,
+			"video Browse uses asynchronous kind three and returns its Unicode path to the video draft without applying it");
+		app.Click("启用视频输入");
+		app.Click("暂停视频");
+		app.Click("循环视频"); app.Settle();
+		app.Click("应用视频设置"); app.Settle();
+		Check(studioRequests.size() == 2 && studioRequests.back().video.enabled && studioRequests.back().video.paused &&
+			!studioRequests.back().video.loop && app.core.studioSettings.video.path == studioPickedVideo &&
+			app.core.studioSettings.lighting == lighting && app.core.player.state == PlaybackState::Paused,
+			"video Apply dispatches file, enable, pause and loop choices while preserving lights and transport");
+		app.Click("停用视频输入"); app.Settle();
+		Check(studioRequests.size() == 3 && !app.core.studioSettings.video.enabled &&
+			app.core.studioSettings.video.path == studioPickedVideo && app.core.studioSettings.lighting == lighting,
+			"actual video stop preserves the chosen input and independent light preset");
+		app.Click("布光"); app.Settle();
+		app.Click("停用自定义布光"); app.Settle();
+		Check(studioRequests.size() == 4 && !app.core.studioSettings.lighting.enabled &&
+			app.core.studioSettings.video.path == studioPickedVideo,
+			"actual light stop preserves the independent video input selection");
+		app.Click("恢复布光与视频默认值"); app.Settle();
+		Check(studioResets == 1 && app.core.studioSettings == studio::Settings{} && !app.core.InjectionAllowed(),
+			"real Restore button clears both experimental presets through Core without granting scene admission");
+		app.Click("开发者模式"); app.Settle();
+		Check(!app.ItemWithLabel("启用自定义布光") && !app.ItemWithLabel("启用视频输入") &&
+			studioRequests.size() == 4 && studioResets == 1,
+			"turning developer mode off hides studio controls without submitting another mutation");
+		io.DisplaySize = display;
+	}
 }
 
 void ImGuiTestEngineHook_ItemAdd(ImGuiContext* context, ImGuiID id, const ImRect& rect, const ImGuiLastItemData* data)
@@ -525,6 +616,10 @@ const char* ImGuiTestEngine_FindItemDebugLabel(ImGuiContext*, ImGuiID id)
 	return found == items.end() ? nullptr : found->second.label.c_str();
 }
 
+namespace GakuMotion::Log { void Write(Level, const char*, ...) {} }
+
+#include "test_ensemble_gui.hpp"
+
 int main(int argc, char** argv)
 {
 	const auto root = argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::current_path();
@@ -542,6 +637,8 @@ int main(int argc, char** argv)
 	TestCameraPursuitControls(root);
 	TestCameraFollowTargetControls(root);
 	TestUnifiedCameraModeControls(root);
+	TestEnsembleGui(root);
+	TestStageStudioControls(root);
 	{
 		const ImGuiConfigFlags originalConfigFlags = io.ConfigFlags;
 		io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard; // Escape closes native combo popups.
@@ -608,12 +705,9 @@ int main(int argc, char** argv)
 			"developer motion experiments stay hidden while developer mode is off");
 		app.core.gui.developerMode = true;
 		app.Settle(); app.Click("动作", 1); app.Settle();
-		const auto* waistCheckbox = app.ItemWithLabel("实验：腰部支撑（默认开启）");
-		Check(waistCheckbox && (waistCheckbox->status & ImGuiItemStatusFlags_Checked), "developer waist support is checked by default");
-		app.Click("实验：腰部支撑（默认开启）");
-		Check(!app.core.player.controller.IsExperimentalWaistSupportEnabled(), "developer waist checkbox disables support");
-		app.Click("实验：腰部支撑（默认开启）");
-		Check(app.core.player.controller.IsExperimentalWaistSupportEnabled(), "developer waist checkbox reenables support");
+		Check(!app.ItemWithLabel("实验：腰部支撑（默认开启）") && !app.ItemWithLabel("BeforeQuartz 实验 (优先于 Quartz 阶段估算)"),
+			"internalized waist support and BeforeQuartz toggles are removed from developer motion tab");
+		Check(app.core.player.controller.IsExperimentalWaistSupportEnabled(), "internalized waist support remains enabled by default");
 		const auto* fitCheckbox = app.ItemWithLabel("实验：Miku 嘴形拟合");
 		Check(fitCheckbox && (fitCheckbox->status & ImGuiItemStatusFlags_Checked) && app.core.player.controller.facialMikuMouthFit,
 			"developer Motion tab exposes the Miku experiment checked by default");
@@ -1120,6 +1214,73 @@ int main(int argc, char** argv)
         preview.importBusy = false;
         context.fnPlaylistAction(context.self, static_cast<int>(GuiPlaylistAction::DeleteFiles), secondKey.c_str(), 1);
         Check(preview.motions.size() == 2, "standalone mock deletes after import is no longer busy");
+    }
+
+    // Issue #5: 播放中编辑曲目拦截、草稿保留、停止播放并保存、顶层进度/独立错误弹窗与缩放
+    {
+        Harness app(root);
+        app.core.player.state = PlaybackState::Playing;
+        app.contextPatch = [&](GuiContext& context)
+        {
+            context.fnImportMotion = [](void* self, const MotionImportRequest& req)
+            {
+                (void)self;
+                (void)req;
+            };
+        };
+        app.Settle();
+        app.Click("管理选中");
+        app.Settle();
+        std::snprintf(g_libraryModal.titleInput, sizeof(g_libraryModal.titleInput), "%s", "Edited While Playing");
+        app.Settle();
+        app.Click("保存修改");
+        app.Settle();
+        Check(g_libraryModal.isOpen && std::string(g_libraryModal.titleInput) == "Edited While Playing" &&
+            g_libraryModal.activeTrackWarning.find("尚未丢失") != std::string::npos,
+            "saving an actively playing track keeps manage modal open and preserves unsaved edits");
+
+        ImRect stopSaveBtn;
+        Check(app.Find("停止播放并保存", stopSaveBtn),
+            "manage modal exposes one-click stop-and-save action when blocked by active playback");
+        app.contextPatch = [&](GuiContext& context)
+        {
+            context.fnImportMotion = CaptureTimingGuiImport;
+        };
+        timingGuiSubmitCount = 0;
+        app.Click("停止播放并保存");
+        app.Settle();
+        app.Settle();
+        Check(timingGuiSubmitCount == 1 && timingGuiSubmittedRequest.editKey == "A" &&
+            timingGuiSubmittedRequest.title == "Edited While Playing" && !g_libraryModal.isOpen,
+            "stop-and-save stops playback and submits preserved edits");
+
+        // 即使前一次 importProgress 残留 finished=true & succeeded=true，新提交也应在最短展示窗口内保持可见
+        app.core.importProgress = {};
+        app.core.importProgress.finished = true;
+        app.core.importProgress.succeeded = true;
+        app.core.gui.isImporting = true;
+        app.core.gui.awaitingImportStart = true;
+        app.core.gui.importStartTime = ImGui::GetTime();
+        app.core.gui.importMinDisplayUntil = app.core.gui.importStartTime + 0.55;
+        app.core.gui.activePage = GuiPage::Settings; // 切离曲库页也应可见并置顶
+        app.Settle();
+        const auto* progressWin = ImGui::FindWindowByName("导入曲目中##import_progress_modal");
+        Check(progressWin && progressWin->Active && app.core.gui.isImporting,
+            "import progress modal renders top-level across tabs and stays visible during short import window");
+
+        // 导入失败应切换到独立更大的错误弹窗
+        app.core.importProgress.finished = true;
+        app.core.importProgress.succeeded = false;
+        app.core.importProgress.errorDetail = "测试错误信息：资源替换失败，请停止播放后重试。";
+        app.core.gui.awaitingImportStart = false;
+        app.Settle();
+        const auto* errorWin = ImGui::FindWindowByName("导入失败##import_error_modal");
+        Check(!app.core.gui.isImporting && app.core.gui.importErrorModalOpen &&
+            errorWin && errorWin->Active && errorWin->Size.x >= 500.0f && errorWin->Size.y >= 280.0f,
+            "import failure opens independent larger error modal");
+        app.Click("关闭");
+        app.Settle();
+        Check(!app.core.gui.importErrorModalOpen, "closing error modal clears error modal state");
     }
 	ImGui::DestroyContext();
 	std::printf("GUI UX interaction checks: %d passed, %d failed\n", passed, failed);

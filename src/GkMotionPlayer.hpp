@@ -1,8 +1,10 @@
 #pragma once
 
 #include "GkMotionData.hpp"
+#include "GkMouthSource.hpp"
 #include "GkAudioPlayback.hpp"
 #include "GkIdolController.hpp"
+#include "GkPerformanceClock.hpp"
 #include "GkRuntimeConfig.hpp"   // MotionEntry：曲目库索引与「上一曲/下一曲」
 #include "GkTransportTime.hpp"
 #include <chrono>
@@ -87,6 +89,8 @@ namespace GakuMotion
 		}
 		bool audioStarted{false};
 		std::string currentMotionDir;
+		int currentMotionSlot{1};
+		std::string currentSlotDir;
 
 		// The performance clock advances at this rate; each file maps that clock
 		// through its own speed and offset. MCI cannot stretch audio.
@@ -95,6 +99,20 @@ namespace GakuMotion
 		float cameraSourceDuration{0.0f};
 		float audioSourceDuration{0.0f};
 		bool audioWaitingForTiming{false};
+		std::string audioFileName{"song.wav"};
+		performance::ClockConfiguration clockConfig{};
+		performance::Manual engineClock_{};
+		performance::FixedStep fixedClock_{};
+		double preciseTimeSeconds{0.0};
+		double lastStepDeltaSeconds{0.0};
+		uint64_t evaluatedFrameSerial{0};
+		bool waitingForRenderComplete{false};
+		bool gateRecordingByRenderComplete{false};
+		uint64_t recordingLeaseId{0};
+		std::string recordingLeaseOwner;
+		// Session-owned tail supplied by additional actor tracks. Zero preserves
+		// the single-actor duration contract; actor samplers never advance it.
+		float additionalPerformanceDuration{0.0f};
 
 		float MotionSourceTime() const { return TrackSourceTime(currentTime, timing.motion); }
 		float FacialSourceTime() const { return TrackSourceTime(currentTime, timing.facial); }
@@ -110,31 +128,68 @@ namespace GakuMotion
 				duration = (std::max)(duration, TrackTimelineDuration(cameraSourceDuration, timing.camera));
 			if (audioSourceDuration > 0.0f)
 				duration = (std::max)(duration, TrackTimelineDuration(audioSourceDuration, timing.audio));
-			return duration;
+			return (std::max)(duration, additionalPerformanceDuration);
+		}
+		double EffectiveAudioPlaybackRate() const noexcept
+		{
+			return static_cast<double>(playbackSpeedMultiplier) * timing.audio.speed;
 		}
 		bool AudioRateSupported() const
 		{
-			return ValidTrackTiming(timing.audio) && std::isfinite(playbackSpeedMultiplier) &&
-				std::fabs(static_cast<double>(playbackSpeedMultiplier) * timing.audio.speed - 1.0) <= 1e-6;
+			if (!ValidTrackTiming(timing.audio) || !std::isfinite(playbackSpeedMultiplier))
+				return false;
+			const double eff = EffectiveAudioPlaybackRate();
+			if (fnSupportsAudioPlaybackRate && fnSupportsAudioPlaybackRate())
+				return eff >= 0.05 && eff <= 4.0;
+			return std::fabs(eff - 1.0) <= 1e-6;
 		}
 		bool AudioEligible() const
 		{
+			if (clockConfig.runMode == performance::PlaybackRunMode::ForRecording)
+				return false;
 			return !muted && AudioRateSupported() && currentTime >= timing.audio.offsetSeconds &&
 				(audioSourceDuration <= 0.0f || AudioSourceTime() < audioSourceDuration);
+		}
+		bool (*fnSupportsAudioPlaybackRate)(){nullptr};
+		void (*fnSetAudioPlaybackRate)(float){nullptr};
+		void SyncAudioPlaybackRate() const
+		{
+			if (fnSupportsAudioPlaybackRate && fnSupportsAudioPlaybackRate() &&
+				fnSetAudioPlaybackRate && AudioRateSupported())
+			{
+				fnSetAudioPlaybackRate(static_cast<float>(EffectiveAudioPlaybackRate()));
+			}
+		}
+		void SyncClockState(double seconds) noexcept
+		{
+			preciseTimeSeconds = std::isfinite(seconds) ? (std::max)(0.0, seconds) : 0.0;
+			currentTime = static_cast<float>(preciseTimeSeconds);
+			engineClock_.Seek(performance::PerformanceTime{preciseTimeSeconds});
+			fixedClock_.Seek(performance::PerformanceTime{preciseTimeSeconds});
+		}
+		void ReconcileExternalCurrentTime() noexcept
+		{
+			if (std::fabs(static_cast<double>(currentTime) - preciseTimeSeconds) > 1e-5)
+			{
+				audioPllErrorFiltered_ = 0.0;
+				SyncClockState(static_cast<double>(currentTime));
+			}
 		}
 		void ResetAudioClock()
 		{
 			audioSeekOffset = 0.0f;
 			audioSyncSettleFrames = fnGetAudioTime ? kAudioSettleFrames : 0;
+			audioPllErrorFiltered_ = 0.0;
 		}
 		bool StartAudioAtCurrentTime()
 		{
-			if (!AudioEligible()) { audioWaitingForTiming = !muted; return true; }
+			if (!AudioEligible()) { audioWaitingForTiming = !muted && clockConfig.runMode == performance::PlaybackRunMode::Realtime; return true; }
 			if (fnPlayAudio && fnCanOpenAudio && !fnCanOpenAudio(audioOpenGuardContext)) return false;
 			audioWaitingForTiming = false;
 			if (fnPlayAudio)
 			{
 				fnPlayAudio(AudioPath());
+				SyncAudioPlaybackRate();
 				audioStarted = true;
 				RefreshAudioStarted();
 			}
@@ -148,7 +203,7 @@ namespace GakuMotion
 			{
 				if (audioStarted && fnStopAudio) fnStopAudio();
 				audioStarted = false;
-				audioWaitingForTiming = !muted;
+				audioWaitingForTiming = !muted && clockConfig.runMode == performance::PlaybackRunMode::Realtime;
 				audioSyncSettleFrames = 0;
 			}
 			else if (audioWaitingForTiming && state == PlaybackState::Playing && !scrubbing)
@@ -162,6 +217,15 @@ namespace GakuMotion
 			speed = std::clamp(speed, 0.1f, 5.0f);
 			if (playbackSpeedMultiplier == speed) return;
 			playbackSpeedMultiplier = speed;
+			engineClock_.SetPlaybackRate(speed);
+			fixedClock_.SetPlaybackRate(speed);
+			audioPllErrorFiltered_ = 0.0;
+			if (fnSupportsAudioPlaybackRate && fnSupportsAudioPlaybackRate() && audioStarted && AudioRateSupported())
+			{
+				SyncAudioPlaybackRate();
+				UpdateAudioTiming();
+				return;
+			}
 			if (audioStarted && fnStopAudio) fnStopAudio();
 			audioStarted = false;
 			audioWaitingForTiming = true;
@@ -194,6 +258,9 @@ namespace GakuMotion
 		// Optional confirmed backend state. Legacy callbacks remain source-compatible,
 		// but callback presence alone is never evidence for native-BGM suppression.
 		audio::Observation (*fnObserveAudio)(){nullptr};
+		// Optional combined observation + position callback so audio-clock frames do
+		// not acquire the audio engine lock and query cursor position twice per tick.
+		bool (*fnObserveAudioWithTime)(audio::Observation* outObs, float* outTimeSeconds){nullptr};
 		audio::Observation ObserveAudio() const
 		{
 			return fnObserveAudio ? fnObserveAudio() : audio::Observation{};
@@ -225,21 +292,65 @@ namespace GakuMotion
 		// 音频时钟回退容差（方案 B）：MCI position 偶发回退（毫秒量化抖动）时，
 		// 低于当前时间减去本容差的采样被视为抖动而不采信，避免动作瞬间倒退。
 		static constexpr float kAudioBackwardToleranceSeconds = 0.01f;
+		// Phase-locked audio clock parameters for absolute audio backends.
+		// Audio mixer cursors advance in discrete ~10-25ms WASAPI buffer chunks;
+		// tracking smoothed phase error with bounded rate nudging eliminates
+		// per-frame quantization stutter while staying locked to audio time.
+		static constexpr double kAudioPllHardSnapSeconds = 0.080;
+		static constexpr double kAudioPllBackwardHoldSeconds = 0.080;
+		static constexpr double kAudioPllFilterTauSeconds = 0.15;
+		static constexpr double kAudioPllGainPerSecond = 4.0;
+		static constexpr double kAudioPllMaxRateAdjust = 0.08;
 		float audioSeekOffset{0.0f};
 		int audioSyncSettleFrames{0};
+		double audioPllErrorFiltered_{0.0};
 		float lastSyncCorrectionSeconds{0.0f}; // 最近一次跳转的校正量（诊断用）
 		int seekCount{0}; // 累计跳转次数（诊断用）
 
-		std::string AudioPath() const { return currentMotionDir + "/song.wav"; }
+		std::string AudioPath() const
+		{
+			return currentMotionDir + "/" + (audioFileName.empty() ? std::string("song.wav") : audioFileName);
+		}
+
+		const std::string& CurrentSlotDirectory() const
+		{
+			return currentSlotDir.empty() ? currentMotionDir : currentSlotDir;
+		}
+
+		std::string SlotBoneOverridesPath() const
+		{
+			const auto& dir = CurrentSlotDirectory();
+			return dir.empty() ? std::string() : dir + "/bone_overrides.json";
+		}
+
+		std::string SlotAuxReplayPath() const
+		{
+			const auto& dir = CurrentSlotDirectory();
+			return dir.empty() ? std::string() : dir + "/aux_replay.json";
+		}
+
+		std::string SlotRootHeightCalibrationPath() const
+		{
+			const auto& dir = CurrentSlotDirectory();
+			return dir.empty() ? std::string() : dir + "/root_height_calibration.json";
+		}
 
 		// Absolute path of the clip actually loaded (diagnostics / panel display)
 		std::string loadedMotionFile{""};
+		std::string mouthSourceStatus;
 
 		bool LoadMotion(const std::string& motionDirectory)
 		{
+			return LoadMotionSlot(motionDirectory, 1);
+		}
+
+		bool LoadMotionSlot(const std::string& trackDirectory, int slot)
+		{
+			const int normalizedSlot = slot < 1 ? 1 : slot;
+			const std::string slotDir = ResolveMotionSlotDirectory(trackDirectory, normalizedSlot);
 			// Format-agnostic discovery: gkclip (role-agnostic) wins, then
 			// gk_world_dump, then the legacy .gkmotion.
-			std::string motionFile = FindMotionFile(motionDirectory);
+			std::string motionFile = FindMotionFile(slotDir);
 			if (motionFile.empty())
 			{
 				return false;
@@ -249,7 +360,7 @@ namespace GakuMotion
 			{
 				return false;
 			}
-			AdoptLoadedMotion(motionDirectory, motionFile, std::move(nextClip));
+			AdoptLoadedMotionSlot(trackDirectory, slotDir, normalizedSlot, motionFile, std::move(nextClip));
 			return true;
 		}
 
@@ -257,33 +368,96 @@ namespace GakuMotion
 		// Core uses this when atomically reloading body and camera from one version.
 		void AdoptLoadedMotion(const std::string& motionDirectory, const std::string& motionFile, MotionClip nextClip)
 		{
+			AdoptLoadedMotionSlot(motionDirectory, motionDirectory, 1, motionFile, std::move(nextClip));
+		}
+
+		void AdoptLoadedMotionSlot(const std::string& trackDirectory, const std::string& slotDirectory, int slot,
+			const std::string& motionFile, MotionClip nextClip)
+		{
+			const int normalizedSlot = slot < 1 ? 1 : slot;
+			const std::string resolvedSlotDir = slotDirectory.empty()
+				? ResolveMotionSlotDirectory(trackDirectory, normalizedSlot)
+				: slotDirectory;
+			jsonlite::Value metadata;
+			std::string metadataError;
+			const bool hasMetadata = ParseTrackInfoJsonFile(MotionPathFromUtf8(trackDirectory) / "info.json", metadata, metadataError);
+			const jsonlite::Value* mouthMetadata = nullptr;
+			const jsonlite::Value* slotMeta = nullptr;
+			if (hasMetadata)
+			{
+				mouthMetadata = &metadata;
+				if (const auto* positions = metadata.Find("positions"); positions && positions->IsArray())
+				{
+					for (const auto& item : positions->arrayItems)
+					{
+						if (!item.IsObject()) continue;
+						const auto* slotField = item.Find("slot");
+						if (slotField && slotField->IsNumber() &&
+							static_cast<int>(std::llround(slotField->numberValue)) == normalizedSlot)
+						{
+							slotMeta = &item;
+							break;
+						}
+					}
+					if (!slotMeta && static_cast<size_t>(normalizedSlot - 1) < positions->arrayItems.size())
+					{
+						const auto& candidate = positions->arrayItems[static_cast<size_t>(normalizedSlot - 1)];
+						if (candidate.IsObject() && candidate.Find("slot") == nullptr)
+							slotMeta = &candidate;
+					}
+					if (normalizedSlot >= 2 && slotMeta &&
+						(slotMeta->Find("source_fps") || slotMeta->Find("source_morph_fps")))
+						mouthMetadata = slotMeta;
+				}
+			}
+			mouthSourceStatus = mouth_source::Restore(
+				nextClip,
+				resolvedSlotDir,
+				mouthMetadata);
+			if (mouth_source::report) mouth_source::report(resolvedSlotDir.c_str(), mouthSourceStatus.c_str());
 			// Release the old pose before replacing its clip, including callers
 			// that bypass Core::SelectMotionByIndex. Keep the original actor rest
 			// snapshot; recapturing immediately after Rebind samples old animation.
 			if (state != PlaybackState::Stopped) Stop();
-			currentMotionDir = motionDirectory;
+			currentMotionDir = trackDirectory;
+			currentSlotDir = resolvedSlotDir;
+			currentMotionSlot = normalizedSlot;
+			additionalPerformanceDuration = 0.0f;
 			clip = std::move(nextClip);
 			loadedMotionFile = motionFile;
 			// Reload even when absent/invalid: another song's trim must not leak.
-			controller.LoadRootHeightCalibration(motionDirectory + "/root_height_calibration.json", clip);
+			controller.LoadRootHeightCalibration(resolvedSlotDir + "/root_height_calibration.json", clip);
 			audioStarted = false;
 			audioWaitingForTiming = false;
-			jsonlite::Value metadata;
-			std::string metadataError;
-			timing = jsonlite::ParseFile(motionDirectory + "/info.json", metadata, metadataError)
-				? ReadPerformanceTiming(metadata) : PerformanceTiming{};
+			timing = hasMetadata ? ReadPerformanceTiming(metadata) : PerformanceTiming{};
+			if (hasMetadata && slotMeta)
+			{
+				ReadSlotTrackTimings(*slotMeta, timing, timing.motion, timing.facial);
+			}
 			cameraSourceDuration = 0.0f;
-			audioSourceDuration = audio::PcmWavDuration(MotionPathFromUtf8(AudioPath()));
+			const std::string hintedAudio = hasMetadata ? metadata.StringPath("audio_file", "") : std::string();
+			const std::string resolvedAudio = audio::ResolveTrackAudioFileName(
+				MotionPathFromUtf8(trackDirectory), hintedAudio);
+			audioFileName = resolvedAudio.empty() ? std::string("song.wav") : resolvedAudio;
+			audioSourceDuration = audio::AudioFileDuration(MotionPathFromUtf8(AudioPath()));
+			if (audioSourceDuration <= 0.0f && hasMetadata)
+			{
+				const float hintedDur = metadata.FloatPath("audio_duration", 0.0f);
+				if (std::isfinite(hintedDur) && hintedDur > 0.0f) audioSourceDuration = hintedDur;
+			}
 			scrubbing = false;
 			finished = false;
+			waitingForRenderComplete = false;
+			lastStepDeltaSeconds = 0.0;
 
-			currentTime = 0.0f;
+			SyncClockState(0.0);
 			navigationFrame = -1;
 			// 载入后进入 Preview：静止保持第 0 帧姿态（不推进时钟、不播音频），
 			// 这样「选中动作」立刻看到首帧造型，而不是官方待机动画。
 			state = (!fnCanPlay || fnCanPlay()) ? PlaybackState::Preview : PlaybackState::Stopped;
 			audioSeekOffset = 0.0f;
 			audioSyncSettleFrames = 0;
+			audioPllErrorFiltered_ = 0.0;
 			lastSyncCorrectionSeconds = 0.0f;
 			seekCount = 0;
 
@@ -297,7 +471,7 @@ namespace GakuMotion
 		{
 			if (index < 0 || index >= static_cast<int>(library.size())) return false;
 			if (!LoadMotion(library[index].dir)) return false;
-			timing = library[index].timing;
+			timing = ResolveSlotPerformanceTiming(&library[index], 1, library[index].timing);
 			return true;
 		}
 
@@ -306,8 +480,12 @@ namespace GakuMotion
 			if (clip.total_frames == 0 || (fnCanPlay && !fnCanPlay())) return;
 			finished = false;
 			scrubbing = false;
+			waitingForRenderComplete = false;
+			lastStepDeltaSeconds = 0.0;
 			if (!StartAudioAtCurrentTime()) return;
 			state = PlaybackState::Playing;
+			engineClock_.Resume();
+			fixedClock_.Resume();
 		}
 
 		void Pause()
@@ -315,6 +493,11 @@ namespace GakuMotion
 			if (state == PlaybackState::Playing)
 			{
 				state = PlaybackState::Paused;
+				waitingForRenderComplete = false;
+				lastStepDeltaSeconds = 0.0;
+				audioPllErrorFiltered_ = 0.0;
+				engineClock_.Pause();
+				fixedClock_.Pause();
 				if (fnPauseAudio) fnPauseAudio();
 			}
 		}
@@ -323,6 +506,10 @@ namespace GakuMotion
 		{
 			if (state != PlaybackState::Paused || (fnCanPlay && !fnCanPlay())) return;
 			state = PlaybackState::Playing;
+			engineClock_.Resume();
+			fixedClock_.Resume();
+			waitingForRenderComplete = false;
+			lastStepDeltaSeconds = 0.0;
 
 			// 修复既有缺陷：原实现调用 fnPlayAudio（内部为 "play ... from 0"），
 			// 导致「暂停后继续」实际是从曲子开头重放，音画立即失步。
@@ -343,8 +530,10 @@ namespace GakuMotion
 				fnPlayAudio(AudioPath());
 				if (AudioSourceTime() > 0.001f && fnSeekAudio) fnSeekAudio(AudioSourceTime());
 			}
+			SyncAudioPlaybackRate();
 			RefreshAudioStarted();
 			audioSyncSettleFrames = (fnGetAudioTime != nullptr) ? kAudioSettleFrames : 0;
+			audioPllErrorFiltered_ = 0.0;
 		}
 
 		void Stop()
@@ -354,13 +543,19 @@ namespace GakuMotion
 			scrubbing = false;
 			finished = false;
 			audioStarted = false;
+			waitingForRenderComplete = false;
+			lastStepDeltaSeconds = 0.0;
 			state = PlaybackState::Stopped;
-			currentTime = 0.0f;
+			engineClock_.Pause();
+			fixedClock_.Pause();
+			SyncClockState(0.0);
 			audioSeekOffset = 0.0f;
 			audioSyncSettleFrames = 0;
+			audioPllErrorFiltered_ = 0.0;
 			if (fnStopAudio) fnStopAudio();
 			// 保留 clip 剪辑缓存，杜绝下次播放必须重新读盘
 			controller.RestoreMute();
+			controller.fallbackMuteAnimator = false;
 		}
 
 		void OnActorChanged(void* newActor)
@@ -373,12 +568,17 @@ namespace GakuMotion
 			audioWaitingForTiming = false;
 			navigationFrame = -1;
 			state = PlaybackState::Stopped;
-			currentTime = 0.0f;
+			engineClock_.Pause();
+			fixedClock_.Pause();
+			SyncClockState(0.0);
 			scrubbing = false;
 			audioStarted = false;
 			finished = false;
+			waitingForRenderComplete = false;
+			lastStepDeltaSeconds = 0.0;
 			audioSeekOffset = 0.0f;
 			audioSyncSettleFrames = 0;
+			audioPllErrorFiltered_ = 0.0;
 			if (fnStopAudio) fnStopAudio();
 			controller.DiscardBindings();
 			controller.SetTargetActor(nullptr);
@@ -424,15 +624,18 @@ namespace GakuMotion
 			if (!std::isfinite(timeSeconds) || !std::isfinite(upperBound) || upperBound < 0.0f) return;
 			navigationFrame = -1;
 			scrubbing = false;
+			waitingForRenderComplete = false;
+			lastStepDeltaSeconds = 0.0;
 			if (clip.total_frames == 0)
 			{
-				currentTime = 0.0f;
+				SyncClockState(0.0);
 				return;
 			}
 			const float clamped = std::max(0.0f, std::min(upperBound, timeSeconds));
-			currentTime = clamped;
+			SyncClockState(clamped);
 			audioSeekOffset = 0.0f;
 			audioSyncSettleFrames = (fnGetAudioTime != nullptr) ? kAudioSettleFrames : 0;
+			audioPllErrorFiltered_ = 0.0;
 			++seekCount;
 
 			// Playing scrub temporarily pauses the backend, so seek mode follows
@@ -507,9 +710,12 @@ namespace GakuMotion
 			if (state == PlaybackState::Stopped) state = PlaybackState::Preview;
 			if (!muted && state == PlaybackState::Playing && fnPauseAudio) fnPauseAudio();
 			const float clamped = std::max(0.0f, std::min(TimelineDuration(), timeSeconds));
-			currentTime = clamped;
+			SyncClockState(clamped);
+			waitingForRenderComplete = false;
+			lastStepDeltaSeconds = 0.0;
 			audioSeekOffset = 0.0f;
 			audioSyncSettleFrames = 0;
+			audioPllErrorFiltered_ = 0.0;
 			Probe("[GakuMotion][ProbeS1][PLY] BEGIN req=%.3f -> set=%.3f dur=%.3f state=%d scrubbing=1",
 			      timeSeconds, clamped, clip.duration_seconds, static_cast<int>(state));
 		}
@@ -525,7 +731,7 @@ namespace GakuMotion
 				return;
 			}
 			const float clamped = std::max(0.0f, std::min(TimelineDuration(), timeSeconds));
-			currentTime = clamped;
+			SyncClockState(clamped);
 		}
 
 		void EndScrub(float timeSeconds)
@@ -546,12 +752,82 @@ namespace GakuMotion
 			muted = value;
 			audioSeekOffset = 0;
 			audioSyncSettleFrames = kAudioSettleFrames;
+			audioPllErrorFiltered_ = 0.0;
 			if (value)
 			{
 				audioStarted = false;
 				if (fnStopAudio) fnStopAudio();
 			}
 			else if (state == PlaybackState::Playing && !StartAudioAtCurrentTime()) muted = true;
+		}
+
+		void SetClockConfiguration(const performance::ClockConfiguration& next)
+		{
+			clockConfig = next;
+			if (!clockConfig.fixedFrameRate.Valid())
+				clockConfig.fixedFrameRate = {60, 1};
+			fixedClock_.SetFrameRate(clockConfig.fixedFrameRate);
+			audioPllErrorFiltered_ = 0.0;
+			if (clockConfig.runMode == performance::PlaybackRunMode::ForRecording)
+			{
+				if (audioStarted && fnStopAudio) fnStopAudio();
+				audioStarted = false;
+				audioWaitingForTiming = false;
+			}
+			else
+			{
+				waitingForRenderComplete = false;
+				UpdateAudioTiming();
+			}
+		}
+
+		bool StepRecordingFrames(uint32_t advanceFrames, double* outNewTimeSeconds = nullptr, bool* outFinished = nullptr)
+		{
+			if (clip.total_frames == 0 || state != PlaybackState::Playing)
+			{
+				if (outNewTimeSeconds) *outNewTimeSeconds = preciseTimeSeconds;
+				if (outFinished) *outFinished = finished;
+				return false;
+			}
+			ReconcileExternalCurrentTime();
+			fixedClock_.SetPlaybackRate(playbackSpeedMultiplier);
+			fixedClock_.SetFrameRate(clockConfig.fixedFrameRate);
+			fixedClock_.Resume();
+			const double prev = preciseTimeSeconds;
+			if (advanceFrames > 0)
+			{
+				fixedClock_.AdvanceFrames(static_cast<int64_t>(advanceFrames));
+				SyncClockState(fixedClock_.Time().seconds);
+				lastStepDeltaSeconds = (std::max)(0.0, preciseTimeSeconds - prev);
+			}
+			else
+			{
+				lastStepDeltaSeconds = 0.0;
+			}
+			waitingForRenderComplete = false;
+
+			const double dur = static_cast<double>(TimelineDuration());
+			if (dur > 0.0 && preciseTimeSeconds >= dur)
+			{
+				if (loop)
+				{
+					SyncClockState(0.0);
+					waitingForRenderComplete = false;
+				}
+				else
+				{
+					Stop();
+					finished = true;
+				}
+			}
+			if (outNewTimeSeconds) *outNewTimeSeconds = preciseTimeSeconds;
+			if (outFinished) *outFinished = finished;
+			return true;
+		}
+
+		void MarkCurrentFrameRendered() noexcept
+		{
+			waitingForRenderComplete = false;
 		}
 
 		// Called every frame during LateUpdate / Pre-Physics Hook
@@ -579,36 +855,64 @@ namespace GakuMotion
 				controller.DefensiveMute(actor, animator, playableDirector);
 			}
 
+			if (advanceClock) AdvancePerformance(deltaTime);
+			if (state == PlaybackState::Stopped) return;
+
+			// Apply pose
+			if (actorBound)
+			{
+				controller.ApplyMotion(clip, MotionSourceTime(), actor, FacialSourceTime());
+				++evaluatedFrameSerial;
+				if (advanceClock && state == PlaybackState::Playing &&
+					clockConfig.runMode == performance::PlaybackRunMode::ForRecording &&
+					recordingLeaseId == 0 &&
+					clockConfig.source != performance::ClockSource::External &&
+					gateRecordingByRenderComplete)
+				{
+					waitingForRenderComplete = true;
+				}
+			}
+		}
+
+		// A session calls this once before ANY actor sampling. It intentionally
+		// does not depend on which (possibly non-participating) actor ticks first.
+		void AdvancePerformance(float deltaTime)
+		{
 			if (state == PlaybackState::Playing && !scrubbing)
 			{
-				if (advanceClock)
-				{
-					AdvanceClock(deltaTime);
+				AdvanceClock(deltaTime);
 
-					// Loop handling
-					if (currentTime >= TimelineDuration())
+				// Loop handling
+				if (currentTime >= TimelineDuration())
+				{
+					if (loop)
 					{
-						if (loop)
-						{
-							currentTime = 0.0f;
-							audioSeekOffset = 0.0f;
-							audioSyncSettleFrames = (fnGetAudioTime != nullptr) ? kAudioSettleFrames : 0;
-							if (fnStopAudio) fnStopAudio();
-							audioStarted = false;
-							if (!StartAudioAtCurrentTime()) { Pause(); return; }
-						}
-						else
-						{
-							Stop();
-							finished = true;
-							return;
-						}
+						SyncClockState(0.0);
+						audioSeekOffset = 0.0f;
+						audioSyncSettleFrames = (fnGetAudioTime != nullptr) ? kAudioSettleFrames : 0;
+						audioPllErrorFiltered_ = 0.0;
+						if (fnStopAudio) fnStopAudio();
+						audioStarted = false;
+						if (!StartAudioAtCurrentTime()) { Pause(); return; }
+					}
+					else
+					{
+						Stop();
+						finished = true;
+						return;
 					}
 				}
 			}
+		}
 
-			// Apply pose
-			if (actorBound) controller.ApplyMotion(clip, MotionSourceTime(), actor, FacialSourceTime());
+		// No audio callbacks, local clock advancement, loop or playlist ownership.
+		void SampleAtPerformanceTime(float time, PlaybackState sessionState, bool sessionScrubbing,
+			void* actor, void* animator = nullptr, void* director = nullptr)
+		{
+			SyncClockState(time);
+			state = sessionState;
+			scrubbing = sessionScrubbing;
+			Tick(0.0f, actor, animator, director, false);
 		}
 
 		// 主时钟推进：音频可用时以音频为基准，并处理跳转后的 settle 校正。
@@ -619,51 +923,197 @@ namespace GakuMotion
 		//
 		// PROBE S1：每次改写 currentTime 都记录「是谁改的」。若拖动提交后
 		// currentTime 被拉回，日志里紧跟 END 的那一行会直接指出凶手分支。
-		void AdvanceClock(float deltaTime)
+		void AdvanceAbsoluteAudioClock(double deltaTime, double rawAudioTime, double prevTime) noexcept
 		{
-			if (!std::isfinite(deltaTime) || deltaTime < 0.0f) return;
-			const float advanced = currentTime + deltaTime * playbackSpeedMultiplier;
-			UpdateAudioTiming();
+			const double speed = static_cast<double>(playbackSpeedMultiplier);
+			const double audioSpeed = static_cast<double>(timing.audio.speed);
+			const double audioTime = rawAudioTime / audioSpeed + static_cast<double>(timing.audio.offsetSeconds);
+			const double nominalStep = (std::max)(0.0, engineClock_.Time().seconds - prevTime);
+			const double predictedTime = prevTime + nominalStep;
+			const double rawError = audioTime - predictedTime;
 
-			if (!fnGetAudioTime || !AudioEligible() || (fnObserveAudio && !ObserveAudio().EffectivePlaying()))
+			// Scale snap/hold thresholds with timeline speed so high playback rates
+			// absorb ~10-40ms wall-clock mixer steps smoothly without false snaps.
+			const double rateScale = (std::max)(0.25, speed);
+			const double snapThreshold = kAudioPllHardSnapSeconds * rateScale;
+			const double holdThreshold = kAudioPllBackwardHoldSeconds * rateScale;
+
+			if (rawError > snapThreshold)
 			{
-				currentTime = advanced;
-				UpdateAudioTiming();
-				lastClockSource = "local(no-audio)";
-				return;
+				audioPllErrorFiltered_ = 0.0;
+				SyncClockState(audioTime);
+				lastClockSource = "audio";
 			}
-
-			// MCI position is the absolute file time. Calibrating against the local
-			// frame clock after startup folds any first-frame stall into a permanent
-			// offset. Follow the actual source position instead, including on seeks.
-			if (audioPositionIsAbsolute)
+			else if (rawError < -holdThreshold)
 			{
-				const float rawAudioTime = fnGetAudioTime();
-				if (std::isfinite(rawAudioTime) && rawAudioTime >= 0.0f)
+				audioPllErrorFiltered_ = 0.0;
+				lastClockSource = "audio(backward-held)";
+			}
+			else
+			{
+				if (deltaTime > 0.0 && nominalStep > 0.0)
 				{
-					const float audioTime = rawAudioTime / timing.audio.speed + timing.audio.offsetSeconds;
-					if (audioTime >= currentTime - kAudioBackwardToleranceSeconds)
-					{
-						currentTime = audioTime;
-						lastClockSource = "audio";
-					}
-					else lastClockSource = "audio(backward-held)";
-					audioSeekOffset = 0.0f;
-					audioSyncSettleFrames = 0;
-					lastSyncCorrectionSeconds = 0.0f;
+					const double alpha = 1.0 - std::exp(-deltaTime / kAudioPllFilterTauSeconds);
+					audioPllErrorFiltered_ += alpha * (rawError - audioPllErrorFiltered_);
+					const double maxAdjust = kAudioPllMaxRateAdjust * nominalStep;
+					const double gain = (std::min)(0.5, deltaTime * kAudioPllGainPerSecond);
+					const double correction = std::clamp(audioPllErrorFiltered_ * gain, -maxAdjust, maxAdjust);
+					const double nextTime = (std::max)(prevTime, predictedTime + correction);
+					SyncClockState(nextTime);
 				}
 				else
 				{
-					currentTime = advanced;
+					SyncClockState(prevTime);
+				}
+				lastClockSource = "audio";
+			}
+
+			audioSeekOffset = 0.0f;
+			audioSyncSettleFrames = 0;
+			lastSyncCorrectionSeconds = 0.0f;
+		}
+
+		void AdvanceClock(float deltaTime)
+		{
+			if (!std::isfinite(deltaTime) || deltaTime < 0.0f) return;
+			ReconcileExternalCurrentTime();
+			engineClock_.SetPlaybackRate(playbackSpeedMultiplier);
+			fixedClock_.SetPlaybackRate(playbackSpeedMultiplier);
+			fixedClock_.SetFrameRate(clockConfig.fixedFrameRate);
+			const double prevTime = preciseTimeSeconds;
+
+			if (clockConfig.runMode == performance::PlaybackRunMode::ForRecording)
+			{
+				if (audioStarted && fnStopAudio)
+				{
+					fnStopAudio();
+					audioStarted = false;
+				}
+				audioWaitingForTiming = false;
+				if (recordingLeaseId != 0 || clockConfig.source == performance::ClockSource::External)
+				{
+					lastStepDeltaSeconds = 0.0;
+					lastClockSource = "recording(external-lease)";
+					return;
+				}
+				if (waitingForRenderComplete)
+				{
+					lastStepDeltaSeconds = 0.0;
+					lastClockSource = "recording(waiting-render)";
+					return;
+				}
+				fixedClock_.Resume();
+				fixedClock_.AdvanceFrames(1);
+				SyncClockState(fixedClock_.Time().seconds);
+				lastStepDeltaSeconds = (std::max)(0.0, preciseTimeSeconds - prevTime);
+				lastClockSource = "recording(fixed-step)";
+				return;
+			}
+
+			if (clockConfig.source == performance::ClockSource::External)
+			{
+				lastStepDeltaSeconds = 0.0;
+				lastClockSource = "realtime(external-hold)";
+				return;
+			}
+
+			if (clockConfig.source == performance::ClockSource::FixedStep)
+			{
+				if (deltaTime > 0.0f)
+				{
+					fixedClock_.Resume();
+					fixedClock_.AdvanceFrames(1);
+					SyncClockState(fixedClock_.Time().seconds);
+				}
+				lastStepDeltaSeconds = (std::max)(0.0, preciseTimeSeconds - prevTime);
+				UpdateAudioTiming();
+				lastClockSource = "realtime(fixed-step)";
+				return;
+			}
+
+			engineClock_.Seek(performance::PerformanceTime{preciseTimeSeconds});
+			engineClock_.Resume();
+			engineClock_.Advance(static_cast<double>(deltaTime));
+			const float advanced = static_cast<float>(engineClock_.Time().seconds);
+
+			if (clockConfig.source == performance::ClockSource::EngineDelta)
+			{
+				SyncClockState(advanced);
+				UpdateAudioTiming();
+				lastStepDeltaSeconds = (std::max)(0.0, preciseTimeSeconds - prevTime);
+				lastClockSource = "realtime(engine-delta)";
+				return;
+			}
+
+			UpdateAudioTiming();
+
+			const auto fallbackLocalNoAudio = [&]() {
+				audioPllErrorFiltered_ = 0.0;
+				SyncClockState(advanced);
+				UpdateAudioTiming();
+				lastStepDeltaSeconds = (std::max)(0.0, preciseTimeSeconds - prevTime);
+				lastClockSource = "local(no-audio)";
+			};
+
+			float combinedAudioTime = -1.0f;
+			bool hasCombinedAudioTime = false;
+			if (!fnGetAudioTime || !AudioEligible())
+			{
+				fallbackLocalNoAudio();
+				return;
+			}
+			if (fnObserveAudioWithTime)
+			{
+				audio::Observation obs{};
+				float obsTime = -1.0f;
+				if (fnObserveAudioWithTime(&obs, &obsTime))
+				{
+					if (!obs.EffectivePlaying())
+					{
+						fallbackLocalNoAudio();
+						return;
+					}
+					combinedAudioTime = obsTime;
+					hasCombinedAudioTime = true;
+				}
+				else if (fnObserveAudio && !ObserveAudio().EffectivePlaying())
+				{
+					fallbackLocalNoAudio();
+					return;
+				}
+			}
+			else if (fnObserveAudio && !ObserveAudio().EffectivePlaying())
+			{
+				fallbackLocalNoAudio();
+				return;
+			}
+
+			// Absolute backends (GakuAudio / MCI) report file position in discrete
+			// mixer/device chunks. Phase-locking a continuous local integrator to the
+			// smoothed audio error removes frame-to-frame stair-step judder while
+			// catching up immediately on startup/seek stalls and holding on backsteps.
+			if (audioPositionIsAbsolute)
+			{
+				const float rawAudioTime = hasCombinedAudioTime ? combinedAudioTime : fnGetAudioTime();
+				if (std::isfinite(rawAudioTime) && rawAudioTime >= 0.0f)
+				{
+					AdvanceAbsoluteAudioClock(static_cast<double>(deltaTime), static_cast<double>(rawAudioTime), prevTime);
+				}
+				else
+				{
+					audioPllErrorFiltered_ = 0.0;
+					SyncClockState(advanced);
 					lastClockSource = "local(audio-query-fail)";
 				}
+				lastStepDeltaSeconds = (std::max)(0.0, preciseTimeSeconds - prevTime);
 				return;
 			}
 
 			if (audioSyncSettleFrames > 0)
 			{
 				--audioSyncSettleFrames;
-				currentTime = advanced;
+				SyncClockState(advanced);
+				lastStepDeltaSeconds = (std::max)(0.0, preciseTimeSeconds - prevTime);
 				lastClockSource = "local(settle)";
 				if (audioSyncSettleFrames == 0)
 				{
@@ -698,7 +1148,7 @@ namespace GakuMotion
 			// 音频主时钟 + 回退容差：
 			//   - 采样时间不早于「当前时间 - 容差」才采信，随音频前进；
 			//   - 采样时间回退（MCI 抖动）时保持 currentTime 不变，等待音频追上；
-			//   - 音频查询失败（未打开/设备忙）时退回本地墙钟推进。
+			//   - 音频查询失败（未打开/设备忙）时退回本地推进。
 			const float rawAudioT = fnGetAudioTime();
 			const float audioT = rawAudioT >= 0.0f ? rawAudioT / timing.audio.speed + timing.audio.offsetSeconds : -1.0f;
 			if (audioT >= 0.0f)
@@ -715,7 +1165,7 @@ namespace GakuMotion
 						      audioT, audioSeekOffset, audioT + audioSeekOffset, currentTime,
 						      seekCount, fnSeekAudio ? 1 : 0);
 					}
-					currentTime = audioT + audioSeekOffset;
+					SyncClockState(audioT + audioSeekOffset);
 					lastClockSource = "audio";
 				}
 				else
@@ -725,9 +1175,10 @@ namespace GakuMotion
 			}
 			else
 			{
-				currentTime = advanced;
+				SyncClockState(advanced);
 				lastClockSource = "local(audio-query-fail)";
 			}
+			lastStepDeltaSeconds = (std::max)(0.0, preciseTimeSeconds - prevTime);
 		}
 
 		// ---- 诊断/面板用的只读访问 ----

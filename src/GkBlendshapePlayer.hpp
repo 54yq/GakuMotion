@@ -33,6 +33,7 @@ namespace GakuMotion
 		bool (*writeTalk)(void* talk, bool enabled){nullptr};
 		std::string (*getModelName)(void* model){nullptr}; // Existing Unity Object identity, bind-time only.
 		void (*reportFacialFit)(const char* component, const char* decision, const char* faceName){nullptr};
+		void (*reportMouthFit)(const char* decision, const char* faceName, const char* tableSha256, uint32_t qualityGrade){nullptr};
 
 		bool Ready() const { return getModel && getCount && getName && getWeight && setWeight; }
 	};
@@ -88,6 +89,9 @@ namespace GakuMotion
 		std::vector<float> ownedSavedWeights;
 		bool written{false};
 		bool ownsEyes{false};
+		bool boundIdleBlinkEnabled{false};
+		int idleBlinkIndex{-1};
+		std::chrono::steady_clock::time_point idleBlinkSince{};
 		void* facial{nullptr};
 		bool blinkCaptured{false}, blinkSuppressed{false};
 		bool savedUseBlink{false}, savedAutoDisabled{false};
@@ -103,6 +107,7 @@ namespace GakuMotion
 		// The provider registers after this plugin activates on a real install,
 		// so a binding made before that must notice the later appearance.
 		unsigned boundFacialFitGeneration{0};
+		const MotionClip* boundClip{nullptr};
 		std::string boundFaceName;
 		MikuFitDecision mikuFitDecision{MikuFitDecision::Disabled};
 		MikuFitDecision mikuEyeDecision{MikuFitDecision::Disabled};
@@ -111,6 +116,7 @@ namespace GakuMotion
 		// 1..N = compiled per-character table, N+1 = published profile, 0 = none.
 		unsigned fitRole{0};
 		ExternalFacialFit externalFit;
+		PublishedMouthFit publishedMouthFit;
 		const CharacterBaselineProfile* activeProfile{nullptr};
 		std::chrono::steady_clock::time_point observerUntil{};
 		uint64_t diagnosticSequence{0}, diagnosticTicks{0};
@@ -244,14 +250,15 @@ namespace GakuMotion
 		// Capture the original face BEFORE Animator detach/disable/Rebind. New
 		// bindings only read; identity changes first release any existing ownership.
 		// Reused after Stop even when the bone binding itself remains valid.
-		void Prepare(void* actor, const MotionClip& clip, const FaceApi& api)
+		void Prepare(void* actor, const MotionClip& clip, const FaceApi& api, bool enableIdleBlink = false)
 		{
 			if (!api.Ready()) return;
+			facial_fit::Ensure();
 			void* current = api.getModel(actor);
-			if (current != model || names != clip.blendshape_names || boundCharacterOverride != characterOverride ||
+			if (current != model || boundClip != &clip || names != clip.blendshape_names || boundCharacterOverride != characterOverride ||
 				boundMikuMouthFit != enableMikuMouthFit || boundMikuEyeFit != enableMikuEyeFit ||
 				boundFacialFitAllowUnverified != facialFitAllowUnverified ||
-				boundFacialFitGeneration != facial_fit::generation)
+				boundFacialFitGeneration != facial_fit::generation || boundIdleBlinkEnabled != enableIdleBlink)
 			{
 				// Preserve this observer frame across the binding reset. Stop() still
 				// clears it, so an old write cannot masquerade as active playback.
@@ -271,10 +278,12 @@ namespace GakuMotion
 				diagnosticTime = clipTime;
 				diagnosticUnityFrame = unityFrame;
 				diagnosticModel = current;
-				if (!current || clip.blendshape_names.empty()) return;
+				if (!current || (clip.blendshape_names.empty() && !enableIdleBlink)) return;
 				const int count = api.getCount(current);
 				if (count <= 0 || count > 1024) return;
 				model = current;
+				boundClip = &clip;
+				boundIdleBlinkEnabled = enableIdleBlink;
 				names = clip.blendshape_names;
 				boundCharacterOverride = characterOverride;
 				boundMikuMouthFit = enableMikuMouthFit;
@@ -291,11 +300,14 @@ namespace GakuMotion
 				{
 					// A replacement can retain the scene actor's original name. Adapt
 					// the loaded face first, as the scene-role menu does.
-					charId = DetectIdolCharacterCode(boundFaceName);
+					const auto identity = facial_fit::ResolveIdentity(boundFaceName);
+					charId = identity.character;
+					if (charId.empty()) charId = DetectIdolCharacterCode(boundFaceName);
 					if (charId.empty() && api.getActorName) charId = DetectIdolCharacterCode(api.getActorName(actor));
+					detectedCharacter = charId;
 				}
+				else detectedCharacter = DetectIdolCharacterCode(charId);
 				activeProfile = FindCharacterBaseline(charId);
-				detectedCharacter = DetectIdolCharacterCode(charId);
 
 				// Name matching is per actor, per face model. File order and game
 				// blendshape indices are intentionally unrelated.
@@ -333,14 +345,34 @@ namespace GakuMotion
 						complete = complete && std::count(modelNames.begin(), modelNames.end(), name) == 1;
 					if (complete) families |= 4;
 				}
-				// Published profile (rinha.facial-fit). Claiming a family means a
-				// later Apply may replace it wholesale, so the claim itself is
-				// gated on the profile being applicable to this clip.
-				externalFit = BindExternalFacialFit(boundFaceName, names, modelNames, facialFitAllowUnverified);
-				if (externalFit.face)
+				// Claim both parts of an applicable eye/brow fit, including keys
+				// that have no legacy mapped counterpart in the clip.
+				externalFit = BindExternalFacialFit(boundFaceName, names, modelNames,
+					clip.blendshape_weights, facialFitAllowUnverified);
+				publishedMouthFit = BindPublishedMouthFit(boundFaceName, names, modelNames);
+				if (enableMikuMouthFit && publishedMouthFit.claim) families |= 4;
+				if (externalFit.face && (characterOverride.empty() || characterOverride == "auto" ||
+					characterOverride == externalFit.character))
 				{
-					if (externalFit.mouthClaim) families |= 4;
-					if (externalFit.eyeClaim) { families |= 2; ownsEyes = true; }
+					if (enableMikuMouthFit && externalFit.mouthClaim) families |= 4;
+					if (enableMikuEyeFit && externalFit.eyeClaim) { families |= 3; ownsEyes = true; }
+				}
+				if (enableIdleBlink && !ownsEyes &&
+				    std::count(modelNames.begin(), modelNames.end(), "b_eye.eye_001") == 1)
+				{
+					const bool authoredEyes = std::any_of(names.begin(), names.end(), [](const std::string& name) {
+						const auto* semantic = FacialSemantic(name);
+						if (name.starts_with("b_eye.") || (semantic && semantic->family == 2)) return true;
+						return name.starts_with(kMikuRawEyePrefix) &&
+							std::none_of(std::begin(kMikuRawEyeMarkers), std::end(kMikuRawEyeMarkers),
+								[&](const char* marker) { return name == marker; });
+					});
+					if (!authoredEyes) {
+						idleBlinkIndex = static_cast<int>(std::find(modelNames.begin(), modelNames.end(),
+							"b_eye.eye_001") - modelNames.begin());
+						families |= 2;
+						ownsEyes = true;
+					}
 				}
 				for (int j = 0; j < count; ++j)
 				{
@@ -354,21 +386,27 @@ namespace GakuMotion
 					ownedSavedWeights.push_back(std::isfinite(saved) ? saved : 0.0f);
 				}
 				ResolveExternalFitSlots(externalFit, ownedNames);
+				ResolvePublishedMouthSlots(publishedMouthFit, ownedNames);
 				fitRole = 0;
 				if (const auto* compiled = FindMikuMouthFace(boundFaceName))
 					fitRole = static_cast<unsigned>(compiled - kMikuMouthFits.data()) + 1;
-				else if (externalFit.face)
+				else if (externalFit.face || publishedMouthFit.face)
 					fitRole = static_cast<unsigned>(kMikuMouthFits.size()) + 1;
 				if (api.beginBinding) api.beginBinding();
 			}
 			if (model) CaptureBlink(actor, api);
 		}
 
-		void Apply(void* actor, const MotionClip& clip, float time, const FaceApi& api)
+		static float IdleBlinkWeight(float seconds)
 		{
-			// No-op once the provider is known; otherwise a throttled re-query
-			// that rebinds through the generation check in Prepare().
-			facial_fit::Ensure();
+			const float phase = std::fmod(seconds, 3.7f);
+			if (phase < 3.5f) return 0.f;
+			const float elapsed = phase - 3.5f;
+			return std::clamp(elapsed < .075f ? elapsed / .075f : (0.2f - elapsed) / .125f, 0.f, 1.f);
+		}
+
+		void Apply(void* actor, const MotionClip& clip, float time, const FaceApi& api, bool enableIdleBlink = false)
+		{
 			mikuFitDecision = !enableMikuMouthFit ? MikuFitDecision::Disabled
 				: HasMikuRawSource(clip.blendshape_names) ? MikuFitDecision::UnknownFace : MikuFitDecision::MissingRawSource;
 			mikuEyeDecision = !enableMikuEyeFit ? MikuFitDecision::Disabled
@@ -403,16 +441,24 @@ namespace GakuMotion
 				diagnosticModel = current;
 				diagnosticStatus = current ? GAKU_FACE_COUNT_INVALID : GAKU_FACE_MODEL_MISSING;
 			}
-			Prepare(actor, clip, api);
+			Prepare(actor, clip, api, enableIdleBlink);
 			if (!model) return;
 			SuppressBlink(actor, api);
+			float idleBlink = 0.f;
+			if (idleBlinkIndex >= 0) {
+				const auto now = std::chrono::steady_clock::now();
+				if (idleBlinkSince == std::chrono::steady_clock::time_point{}) idleBlinkSince = now;
+				idleBlink = IdleBlinkWeight(std::chrono::duration<float>(now - idleBlinkSince).count());
+			}
 			if (observe) diagnosticStatus = GAKU_FACE_BOUND;
 			std::vector<float> weights;
 			clip.SampleBlendshapes(time, weights);
 			auto adapted = EvaluateFacialAdapter(clip.blendshape_names, weights, ownedNames,
 			                                         activeProfile, enableBaseline, baselineMultiplier);
 			mikuFitDecision = enableMikuMouthFit
-				? (externalFit.mouthPresent
+				? (publishedMouthFit.face
+					? TryApplyPublishedMouthFit(publishedMouthFit, weights, characterOverride, ownedNames, adapted)
+					: externalFit.mouthPresent
 					? TryApplyExternalMouthFit(externalFit, clip.blendshape_names, weights, characterOverride,
 						facialFitAllowUnverified, ownedNames, adapted)
 					: TryApplyMikuMouthFit(clip.blendshape_names, weights, ownedNames, boundFaceName, characterOverride, adapted))
@@ -420,13 +466,16 @@ namespace GakuMotion
 			mikuEyeDecision = enableMikuEyeFit
 				? (externalFit.eyesPresent
 					? TryApplyExternalEyeFit(externalFit, clip.blendshape_names, weights, characterOverride,
-						facialFitAllowUnverified, ownedNames, adapted)
+						ownedNames, adapted)
 					: MikuFitDecision::UnknownFace)
 				: MikuFitDecision::Disabled;
 			const uint32_t decisionBit = 1u << static_cast<unsigned>(mikuFitDecision);
 			if (enableMikuMouthFit && api.reportFacialFit && !(mikuReportedDecisions & decisionBit))
 			{
 				api.reportFacialFit("mouth", MikuFitDecisionName(mikuFitDecision), boundFaceName.c_str());
+				if (publishedMouthFit.face && api.reportMouthFit)
+					api.reportMouthFit(MikuFitDecisionName(mikuFitDecision), boundFaceName.c_str(),
+						publishedMouthFit.face->tableSha256, publishedMouthFit.face->qualityGrade);
 				mikuReportedDecisions |= decisionBit;
 			}
 			const uint32_t eyeDecisionBit = 1u << static_cast<unsigned>(mikuEyeDecision);
@@ -439,7 +488,9 @@ namespace GakuMotion
 			for (size_t i = 0; i < ownedIndices.size(); ++i)
 			{
 				const int slot = ownedClipSlots[i];
-				const float target = NativeWeight(facialWeights.Apply(ownedNames[i], adapted[i]));
+				const bool idleEye = idleBlinkIndex >= 0 && ExpressionFamily(ownedNames[i]) == 2;
+				const float target = idleEye ? NativeWeight(ownedIndices[i] == idleBlinkIndex ? idleBlink : 0.f)
+					: NativeWeight(facialWeights.Apply(ownedNames[i], adapted[i]));
 				size_t diagnosticSlot = slot >= 0 ? static_cast<size_t>(slot) : diagnosticChannels.size();
 				if (observe && slot < 0 && diagnosticChannels.size() < GAKU_FACE_DIAGNOSTICS_CAPACITY)
 				{

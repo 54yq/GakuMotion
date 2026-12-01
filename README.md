@@ -11,7 +11,7 @@ GakuMotion 是运行在 GakuLoader 插件宿主之上的游戏原生演出扩展
 
 它利用《学园偶像大师》原生角色、服装、材质、动画与渲染环境，为玩家提供外部动作回放、面部表现、摄像机运镜及舞台控制能力。
 
-[安装指南](docs/INSTALLATION.md) · [使用指南](docs/USAGE.md) · [常见问题排查](docs/TROUBLESHOOTING.md) · [源码构建](BUILD_NOTES.md) · [全部文档索引](docs/README.md) · [学马仕模组索引](https://github.com/Gaku-Mod-Tools/Mod-Directory)
+[安装指南](docs/INSTALLATION.md) · [使用指南](docs/USAGE.md) · [常见问题排查](docs/TROUBLESHOOTING.md) · [源码构建](BUILD_NOTES.md) · [全部文档索引](docs/README.md)
 
 ## 支持范围
 
@@ -35,8 +35,9 @@ GakuMotion 目前处于 Developer Preview 阶段。
 
 ### 前置要求
 - 操作系统：Windows 10 / 11 64 位（x64）
-- 宿主程序：[GakuLoader](https://github.com/Gaku-Mod-Tools/GakuLoader)（游戏根目录下的 `version.dll`）
-- 核心文件：配套版本的 `GakuMotion.dll` 与 `GakuMotion.VmdImporter.Native.dll`
+- 运行环境：Microsoft Edge WebView2 Evergreen Runtime（用于 GakuLoader 插件内容区的现代 React 界面；缺失或禁用时回退兼容路径）
+- 宿主程序：[GakuLoader](https://github.com/crested-ezios/GakuLoader)（游戏根目录下的 `version.dll` 与 `WebView2Loader.dll`）
+- 核心文件：配套版本的 `GakuMotion.dll`、`GakuMotion.VmdImporter.Native.dll` 与插件前端资产目录 `GakuMotion.UI/`
 
 ### 文件放置路径
 
@@ -46,10 +47,14 @@ GakuMotion 目前处于 Developer Preview 阶段。
 <游戏根目录>/
 ├── gakumas.exe
 ├── version.dll                                  # GakuLoader 宿主
+├── WebView2Loader.dll                           # GakuLoader 伴生 WebView2 SDK loader
 └── GakuLoader/
     ├── plugins/
     │   ├── GakuMotion.dll                       # 动作播放插件
     │   ├── GakuMotion.VmdImporter.Native.dll     # VMD 原生导入器
+    │   ├── GakuMotion.UI/                       # GakuMotion React 前端离线构建产物
+    │   │   ├── index.html
+    │   │   └── assets/
     │   └── GakuBurstBridge.dll                  # 可选物理伴生库
     ├── Configs/gakumotion/                      # Motion 配置
     ├── Logs/
@@ -86,6 +91,8 @@ GakuMotion 目前处于 Developer Preview 阶段。
 
 详细的功能说明与进阶设置请查阅 [使用指南](docs/USAGE.md)。
 
+可选的 `chara-adapter` v1 服务可为实际载入的脸部提供角色身份、显示名与表情拟合表。GakuMotion 也兼容现有的 `rinha.facial-fit` v1。眼眉拟合依据整段曲线判断实际使用的键，零权重的未验收曲线不会阻止已验收曲线。其他插件可通过 `gakumotion.actor/v1` 读取当前选中角色的身份与脸部快照；接口声明在 [GakuMotionActor.h](include/GakuMotionActor.h)。
+
 ## 常见问题与排查
 
 GakuMotion 当前仍在积极开发中。已知问题目录请参考 [已知问题](docs/KNOWN_ISSUES.md)。
@@ -104,9 +111,9 @@ GakuMotion 当前仍在积极开发中。已知问题目录请参考 [已知问�
 
 ## 源码构建
 
-源码构建需要 Windows x64 系统，并安装 Visual Studio 2022（或更高版本，包含 MSVC C++20 工具集）以及 .NET 8 SDK。
+源码构建需要 Windows x64 系统，并安装 Visual Studio 2022（或更高版本，包含 MSVC C++20 工具集）、.NET 8 SDK 以及 Node.js 24（用于构建 `frontend/` 中的 React 界面）。
 
-发布源码和开发源码的构建入口、参数及产物目录不同。请按所在仓库使用 [构建指南](BUILD_NOTES.md) 中对应的命令。编译完成后，将配套的两个 DLL 放入游戏的 `GakuLoader/plugins/`，并重启游戏。
+请按所在仓库使用 [构建指南](BUILD_NOTES.md) 中对应的命令。编译完成后，将 `GakuMotion.dll`、`GakuMotion.VmdImporter.Native.dll` 与 `GakuMotion.UI/` 一并放入游戏的 `GakuLoader/plugins/`，并重启游戏。
 
 ## 相关项目
 ### 依赖项目
@@ -114,10 +121,6 @@ GakuMotion 当前仍在积极开发中。已知问题目录请参考 [已知问�
 - [KineTexture](https://github.com/crested-ezios/KineTexture)：提供底层正向运动学、数学计算与动作采样能力。
 - [GakuBurstBridge](https://github.com/crested-ezios/GakuBurstBridge)：可选的原生物理伴生库，用于让官方 Burst 物理读取动作输入。
 - 模组源码遵循 [MIT 许可证](LICENSE)，第三方组件遵循各自许可证，详见 [第三方通知](THIRD_PARTY_NOTICES.md)。
-
-### 社区生态
-- [GakuModTools Mod-Directory](https://github.com/Gaku-Mod-Tools/Mod-Directory)：面向学园偶像大师 PC（DMM）生态的开源 Mod、插件、加载器及开发工具索引，欢迎社区共同维护。
-
 ### 参考项目与致谢
 GakuMotion 的开发过程中参考了 MMD 动作生态、游戏 Mod 工具及相关研究成果。感谢以下为动作语义验证、兼容性研究和技术设计提供的帮助。
  - [Chinosk - Gakumas Localify](https://git.chinosk6.cn/chinosk/gkms-localify-dmm) — 原生插件兼容生态。

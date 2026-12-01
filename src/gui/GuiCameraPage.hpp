@@ -94,6 +94,10 @@ namespace GakuMotion
 		}
 		if (overlay.cameraSettingsPending) ImGui::TextDisabled("正在应用镜头设置…");
 		ImGui::TextWrapped("选择“游戏”恢复游戏手动镜头，并保留 GakuMotion 镜头参数。");
+		ImGui::BeginDisabled(!settings.enabled);
+		if (ImGui::Checkbox("镜头随主角色朝向", &settings.followPlacementYaw)) changed = true;
+		ImGui::EndDisabled();
+		ImGui::TextWrapped("开启后，镜头位置和方向跟随主角色的站位朝向；可通过下方保存镜头设置保留。");
 		if (userMode == 0 && !ctx.cameraSnapshot.hasTrack)
 		{
 			ImGui::PushStyleColor(ImGuiCol_Text, GuiTheme::WarningColor());
@@ -115,8 +119,11 @@ namespace GakuMotion
 			if (userMode == 0)
 			{
 				ImGui::SetNextItemWidth((std::min)(240.0f, ImGui::GetContentRegionAvail().x));
+				if (ImGui::Checkbox("按角色中心缩放轨迹", &settings.vmdScaleAroundActor)) changed = true;
 				if (ImGui::SliderFloat("VMD 运镜范围", &settings.vmdRangeScale, 0.3f, 1.0f, "%.2f 倍")) changed = true;
-				ImGui::TextWrapped("以角色附近为中心缩小轨迹；会改变构图，不能保证避免穿模。点击下方保存镜头设置可保留。");
+				ImGui::TextWrapped(settings.vmdScaleAroundActor
+					? "以角色附近为中心缩小轨迹；会改变构图，不能保证避免穿模。点击下方保存镜头设置可保留。"
+					: "默认光学变焦（按等效焦距缩放视野并保持机位不变）；勾选上方可改为围绕角色缩放轨迹。");
 			}
 
 			CameraModeTransform* activeTf = nullptr;
