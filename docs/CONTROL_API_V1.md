@@ -2,7 +2,7 @@
 
 本文档说明 GakuMotion `gakumotion.control/v1` 进程内 C++ 控制契约、Web Panel 语义对齐、单向依赖边界、无死锁线程模型，以及通过 `GkAutoToolsAdapter.hpp` 暴露给 `GakuAutoTools` / MCP 的 16 个自动化工具映射。
 
-> 契约权威源文件：[`include/GakuMotionControlV1.h`](../include/GakuMotionControlV1.h) · 内核执行实现：[`src/GkControlV1Core.inl`](../src/GkControlV1Core.inl) · 适配器实现：[`src/plugin/GkAutoToolsAdapter.hpp`](../src/plugin/GkAutoToolsAdapter.hpp)
+> 契约权威源文件：[`include/GakuMotionControlV1.h`](../include/GakuMotionControlV1.h) · 内核执行实现：[`src/GkControlV1Core.inl`](../src/GkControlV1Core.inl) · 适配器实现：[`src/plugin/GkAutoToolsAdapter.hpp`](../src/plugin/GkAutoToolsAdapter.hpp) · 面向 Agent 的工具调用手册：[`MCP_TOOLS.md`](MCP_TOOLS.md)
 
 ---
 

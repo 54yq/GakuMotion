@@ -31,6 +31,8 @@ flowchart LR
 | [`deps/KineTexture/`](../deps/KineTexture/) | 通用动作计算、采样、变换与重定向核心 |
 | [`frontend/`](../frontend/) | WebView2 React 前端界面（`src/motion/`）、Mock 预览、单测与离线构建产物 `GakuMotion.UI/` |
 | [`src/GkWebPanelBridge.hpp`](../src/GkWebPanelBridge.hpp) | `gakumotion.web-panel/v1` Native Bridge 协议实现 |
+| [`src/GkControlV1Core.inl`](../src/GkControlV1Core.inl) & [`include/GakuMotionControlV1.h`](../include/GakuMotionControlV1.h) | `gakumotion.control/v1` 进程内 POD 控制契约与主线程执行核心 |
+| [`src/plugin/GkAutoToolsAdapter.hpp`](../src/plugin/GkAutoToolsAdapter.hpp) & [`include/GakuMotionDiagnostics.h`](../include/GakuMotionDiagnostics.h) | `gakuautotools.registry/v1` 零核心依赖适配器（暴露 16 个 MCP 自动化工具与诊断接口） |
 | [`src/gui/`](../src/gui/) | Legacy ImGui 回退界面（默认构建关闭，需 `-LegacyImGui` 显式启用） |
 
 ## 导入边界
@@ -60,5 +62,6 @@ Core 在宿主 LateUpdate 中消费声明式配置和排队的用户操作。ImG
 ## 深入开发
 
 - 构建命令、依赖前提和离线测试见 [构建与验证](../BUILD_NOTES.md)。
+- 进程内控制契约与 MCP 自动化工具见 [Control API v1](CONTROL_API_V1.md) 与 [MCP 工具手册](MCP_TOOLS.md)。
 - 格式维护见 [动作与镜头格式](formats/ACTION_FORMATS.md) 与 [原生表情尾部](formats/NATIVE_FACIAL_TAIL.md)。
 - Agent 工作规则见 [根指引](../AGENTS.md)；具体仓库中的历史记录保留原版本范围。
