@@ -15,6 +15,10 @@ const HOTKEY_ROWS: Array<[string, string, string]> = [
   ['F10', '停止并恢复游戏状态', '停止表演，复位进度并恢复原生角色控制'],
   [', / .', '上一曲 / 下一曲', '切换播放列表中的曲目'],
   ['- / =', '后退 / 前进 5 秒', '相对当前位置跳转'],
+  ['F8', '切换辅助骨驱动模式', '循环切换 NORMAL → SILENCE → IDENTITY → REPLAY'],
+  ['\\', '切换视线模式', '循环切换 Auto → ForceOff → DesktopOn'],
+  ['[ / ]', '微调臂部 Roll 偏移', '实时减少 / 增加 5° 臂部 Roll 偏移'],
+  [';', '切换静息姿态对齐', '切换 useRestRotations 开关'],
   ['Shift + F11', '重新加载骨骼微调', '从磁盘重新载入骨骼覆盖设置'],
   ['Ctrl + F11', '切换骨骼微调启用', '开启或暂时旁路骨骼覆盖'],
 ]
@@ -149,7 +153,7 @@ export function SettingsPage() {
         }
         description="全局热键在输入框聚焦时自动抑制，防止打字误触发播放或切歌"
         defaultOpen
-        summary="7 项全局热键 · 4 项面板快捷键"
+        summary={`${HOTKEY_ROWS.length} 项全局热键 · ${PANEL_SHORTCUTS.length} 项面板快捷键`}
       >
         <div className="space-y-3.5">
           <div className="overflow-hidden rounded-md border bg-background/60">

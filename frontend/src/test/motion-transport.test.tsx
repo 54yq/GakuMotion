@@ -160,14 +160,17 @@ describe('TransportBar', () => {
     const user = userEvent.setup()
     renderBar()
     await user.click(screen.getByRole('button', { name: '音量控制' }))
-    const slider = screen.getByRole('slider', { name: '音乐音量' })
+    const slider = await screen.findByRole('slider', { name: '音乐音量' })
     expect(slider).toHaveAttribute('aria-orientation', 'vertical')
     slider.focus()
     await user.keyboard('{ArrowDown}')
     const methods = spy.mock.calls.map((call) => call[0])
     expect(methods).toContain('player.setVolume')
     expect(methods).toContain('player.saveVolume')
-    expect(motionStore.getState().player.volume).toBeLessThan(1)
+    await waitFor(() => {
+      expect(motionStore.getState().player.volume).toBeLessThan(1)
+      expect(bridge.savedVolume()).toBeLessThan(1)
+    })
   })
 
   it('opens speed popover and applies speed preset', async () => {
