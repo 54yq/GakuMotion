@@ -122,7 +122,7 @@ $testArgs = @('-nologo', '/std:c++20', '/utf-8', '/O1', '/W3', '/EHsc', '/D_CRT_
               "-I$srcDir", "-I$incDir", "-I$KineTextureInclude", "-I$PSScriptRoot",
               $testSource, "-Fe:$testExe", "-Fo:$testObj")
 
-Write-Host "=== [1/3] Build and run offline unit tests (MSVC) ===" -ForegroundColor Cyan
+Write-Host "=== [1/4] Build and run offline unit tests (MSVC) ===" -ForegroundColor Cyan
 & $compiler @testArgs
 if ($LASTEXITCODE -ne 0) { throw "Unit test build failed (exit=$LASTEXITCODE)" }
 Write-Host "  built: $testExe" -ForegroundColor Green
@@ -142,7 +142,18 @@ $mikuRunnerArgs = @('-nologo', '/std:c++20', '/utf-8', '/O2', '/EHsc', '/MT', '/
 & $compiler @mikuRunnerArgs
 if ($LASTEXITCODE -ne 0) { throw "Miku fit JSONL runner build failed (exit=$LASTEXITCODE)" }
 
-Write-Host "=== [2/3] Stage-load detour forwarding and metadata ===" -ForegroundColor Cyan
+Write-Host "=== [2/4] Standalone AutoTools adapter compile & contract proof ===" -ForegroundColor Cyan
+$standaloneExe = Join-Path $buildDir 'test_autotools_adapter_standalone.exe'
+$standaloneArgs = @('-nologo', '/std:c++20', '/utf-8', '/EHsc', '/MT', '/W4', '/D_CRT_SECURE_NO_WARNINGS',
+    "/I$srcDir", "/I$incDir", (Join-Path $PSScriptRoot 'test_autotools_adapter_standalone.cpp'),
+    "/Fe:$standaloneExe", "/Fo:$(Join-Path $objDir 'test_autotools_adapter_standalone.obj')")
+& $compiler @standaloneArgs
+if ($LASTEXITCODE -ne 0) { throw "Standalone AutoTools adapter build failed (exit=$LASTEXITCODE)" }
+& $standaloneExe
+if ($LASTEXITCODE -ne 0) { throw "Standalone AutoTools adapter tests failed (exit=$LASTEXITCODE)" }
+Write-Host "  standalone AutoTools adapter passed (zero Core/KineTexture dependency)" -ForegroundColor Green
+
+Write-Host "=== [3/4] Stage-load detour forwarding and metadata ===" -ForegroundColor Cyan
 $stageLoadExe = Join-Path $buildDir 'test_stage_load_runtime.exe'
 $stageLoadArgs = @('-nologo', '/std:c++20', '/utf-8', '/EHsc', '/MT', '/W4',
     "/I$srcDir", "/I$incDir", (Join-Path $PSScriptRoot 'test_stage_load_runtime.cpp'),
@@ -152,7 +163,7 @@ if ($LASTEXITCODE -ne 0) { throw "Stage-load detour test build failed (exit=$LAS
 & $stageLoadExe
 if ($LASTEXITCODE -ne 0) { throw "Stage-load detour tests failed (exit=$LASTEXITCODE)" }
 
-Write-Host "=== [3/3] ImGui overlay skeleton syntax check ===" -ForegroundColor Cyan
+Write-Host "=== [4/4] ImGui overlay skeleton syntax check ===" -ForegroundColor Cyan
 if (Test-Path (Join-Path $ImGuiInclude 'imgui.h')) {
     $syntaxArgs = @('-nologo', '/std:c++20', '/utf-8', '/Zs', '/W3', '/EHsc', '/DGKMOTION_ENABLE_IMGUI',
                     "/I$srcDir", "/I$incDir", "/I$KineTextureInclude", "/I$ImGuiInclude", $syntaxSource)

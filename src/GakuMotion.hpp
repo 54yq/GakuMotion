@@ -251,6 +251,7 @@ namespace GakuMotion
 		std::recursive_mutex stateMutex; // Host LateUpdate and render share this guard.
 		std::deque<GuiCommand> guiCommands;
 		control_v0::Requests controlRequests;
+		control_v1::Requests controlV1Requests;
 		bool controlActive{false};
 		uint64_t controlSession{1}, controlObservedInjectionSession{0};
 
@@ -270,6 +271,7 @@ namespace GakuMotion
 		}
 
 #include "GkControlCore.inl"
+#include "GkControlV1Core.inl"
 #include "GkEnsembleCore.inl"
 
 		void QueueSelectMotion(int index, bool autoplay);
@@ -302,7 +304,28 @@ namespace GakuMotion
 		void QueueExperimentalWaistSupport(bool enabled);
 		void QueueBeforeQuartzExperiment(bool enabled);
 		void QueueMuteNativeSoundEffects(bool enabled);
+		struct LiveExperimentUpdate
+		{
+			bool hasSecondaryPhysicsBackend{false};
+			int secondaryPhysicsBackend{2};
+			bool hasBeforeQuartz{false};
+			bool beforeQuartz{false};
+			bool hasPreserveAnimator{false};
+			bool preserveAnimator{false};
+			bool hasMikuMouthFit{false};
+			int mikuMouthFitTri{-1};
+			bool hasMikuEyeFit{false};
+			int mikuEyeFitTri{-1};
+			bool hasMikuFitAllowUnverified{false};
+			int mikuFitAllowUnverifiedTri{-1};
+			bool hasWaistSupport{false};
+			bool waistSupport{true};
+			bool hasMuteNativeSoundEffects{false};
+			bool muteNativeSoundEffects{false};
+		};
+		bool ApplyLiveExperiments(const LiveExperimentUpdate& update);
 		void QueueStageSettings(const StageSettings& settings);
+		void ApplyStageSettingsWithSideEffects(StageSettings parsed, bool queueMode);
 		void QueueStageLoadReplacement(const std::string& key);
 		bool QueueStudioSettings(const studio::Settings& settings);
 		void QueueStudioReset() { QueueGui({GuiAction::StudioReset}); }

@@ -318,6 +318,18 @@
 			return true;
 		}
 
+		void SyncFormationTracksToPlayer(bool includeScrubbing = false)
+		{
+			for (auto& kv : formationTracks)
+			{
+				if (!kv.second) continue;
+				kv.second->SyncClockState(player.currentTime);
+				kv.second->state = player.state;
+				kv.second->SetPlaybackSpeed(player.playbackSpeedMultiplier);
+				if (includeScrubbing) kv.second->scrubbing = player.scrubbing;
+			}
+		}
+
 		std::vector<SceneActorEntry> CollectDrivableSceneActors() const
 		{
 			std::vector<SceneActorEntry> drivable;

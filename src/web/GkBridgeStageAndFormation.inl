@@ -60,32 +60,7 @@ namespace GakuMotion::webpanel
 		std::string error;
 		if (!ParseStageSettings(*settings, parsed, error))
 			return CmdResult::Err("invalid_params", error);
-		// Cross-domain side effects formerly owned by the ImGui stage page.
-		bool lightingChanged = false;
-		bool restoreSkybox = false;
-		{
-			std::lock_guard<std::mutex> stageLock(core_.stageManager.stageMutex);
-			lightingChanged = parsed.lightingEffectsEnabled != core_.stageManager.settings.lightingEffectsEnabled;
-			restoreSkybox = core_.stageManager.settings.hideBackground && !parsed.hideBackground;
-		}
-		if (parsed.hideBackground)
-		{
-			parsed.greenScreenActive = true;
-			parsed.overrideCameraClear = true;
-		}
-		else
-		{
-			parsed.greenScreenActive = false;
-			parsed.overrideCameraClear = false;
-		}
-		if (lightingChanged)
-		{
-			CameraSettings cameraSettings = core_.camera.settings;
-			cameraSettings.actorShadowExperimentMode = parsed.lightingEffectsEnabled ? 1 : 2;
-			core_.QueueCameraSettings(cameraSettings);
-		}
-		core_.QueueStageSettings(parsed);
-		if (restoreSkybox) core_.QueueRestoreCameraSkybox();
+		core_.ApplyStageSettingsWithSideEffects(parsed, true);
 		return CmdResult::Ok();
 	}
 
