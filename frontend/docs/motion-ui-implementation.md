@@ -8,22 +8,22 @@
 | 路径 | 内容 |
 |---|---|
 | `src/bridge/core.ts` | 通用 WebView2 传输（`v/id/type/method/params`、`ok/result/error`、事件 `name/seq/sid`、超时/AbortSignal/`sid` 失效） |
-| `src/motion/protocol.ts` | Motion 领域协议类型与常量默认值（与 native `GkWebPanelBridge.hpp` 对齐的权威前端定义） |
+| `src/motion/protocol.ts` | Motion 领域协议统一导出入口（聚合 `src/motion/protocol/` 下的 `coreTypes.ts`、`phase2Types.ts`、`rpc.ts`、`defaults.ts`、`bones.ts`，与 native `src/web/GkBridgeTypes.hpp` 对齐） |
 | `src/motion/bridge.ts` | `MotionWebView2Client` 与 `getMotionBridge`/`setMotionBridge`；生产构建在 WebView2 外无桥时显示不可用，不出假数据 |
-| `src/motion/mock.ts` | **仅 dev / 预览 / 测试** 的有状态 mock（支持 `'full'` 全能力与 `'phase1'` 降级双配置，含导入/拖放/骨骼/多人舞台/场景树/摄影棚模拟） |
-| `src/motion/store.ts` | `MotionStore`：快照/事件订阅、capability 门控、scrub 三段式、`seekRelative`、camera 草稿-expected-pending、`libraryRevision`/`actorEpoch` 守卫、单选/范围/批量多选与顺序批量删除、音量/表情节流+commit |
+| `src/motion/mock.ts` | **仅 dev / 预览 / 测试** 的有状态 mock（聚合 `src/motion/mock/` 模块，支持 `'full'` 全能力与 `'phase1'` 降级双配置，含导入/封面/拖放/骨骼/编排/场景树/摄影棚/时钟/音效模拟） |
+| `src/motion/store.ts` | `MotionStore`（聚合 `src/motion/store/` 切片）：快照/事件订阅、capability 门控、scrub 三段式、`seekRelative`、camera 草稿-expected-pending、`libraryRevision`/`actorEpoch` 守卫、封面与立绘异步缓存、音量/表情节流+commit |
 | `src/motion/hooks.ts` | 外观主题与 `uiScale` 同步（`useMotionAppearanceEffect`）、文本焦点上报与失焦重置（`useMotionTextInputBridge`）、面板内无冲突快捷键（`useMotionKeyboardShortcuts`） |
 | `src/motion/time.ts` | `GkTransportTime.hpp` 纯函数移植（0-based 帧、float 噪声吸附、`mm:ss.mmm` 解析/格式化） |
 | `src/motion/cameraMode.ts` | `GuiCameraMode.hpp` 移植与 legacy transform 自动升级 |
-| `src/components/ui/popover.tsx` | 自研轻量锚点定位 `Popover`（跟随 CSS `zoom` 缩放，支持 `pinned` 固定模式，兼容 Radix `Select` Portal 外部点击判定） |
-| `src/components/ui/slider.tsx` | 支持横向与 `orientation="vertical"` 竖向拖拽的统一 `Slider` 原语 |
-| `src/motion/components/` | `MotionApp`、`MotionSidebar`、`MotionStatusBar`、`PermissionGate`、`TransportBar`（全局三区 Player Bar）、`PrecisionControlPanel`（可固定精细控制面板）、`PropertyGroup`（`PropertySection`/`CollapsiblePropertySection`/`PropertyRow`）、`ContextMenu`、`NumberField`、`Unsupported`、`EnsembleSection`、`BoneSection`、`DropOverlay`、`ImportProgressModal`、`MotionErrorBoundary` |
-| `src/motion/pages/` | `LibraryPage`（纯列表曲库与批量操作 + `ImportDialog`）、`MotionPage`、`CameraPage`、`StagePage`、`SettingsPage`、`DeveloperPage` |
+| `src/components/ui/popover.tsx` | 基于 `@base-ui/react/popover` 的 `Popover`（支持 `pinned` 固定模式，并屏蔽嵌套 portaled `Select` Listbox 内的外部点击关闭判定） |
+| `src/components/ui/slider.tsx` | 基于 `@base-ui/react/slider` 的统一 `Slider` 原语，支持横向与 `orientation="vertical"` 竖向拖拽 |
+| `src/motion/components/` | `MotionApp`、`MotionSidebar`、`MotionStatusBar`、`PermissionGate`、`TransportBar`（含 `transport/` 子模块）、`PrecisionControlPanel`（含 `precision/` 子模块）、`PropertyGroup`、`ContextMenu`、`NumberField`、`DragFloat`、`RotaryKnobCard`、`ActorSlotStrip`、`AlbumCover`、`CoverEditorModal`、`Unsupported`、`BoneSection`、`DropOverlay`、`ImportProgressModal`、`MotionErrorBoundary` |
+| `src/motion/pages/` | `LibraryPage`（含 `library/`、`import/` 子模块与 `ImportDialog`）、`MotionPage`、`CameraPage`、`StagePage`、`SettingsPage`、`DeveloperPage` |
 | `docs/motion-bridge-protocol.md` | 与 GakuMotion native web-panel 服务（`gakumotion.web-panel/v1`）的完整协议契约 |
 
 ## 现代化 UI/UX 与业务实现清单
 
-- **设计规范与主题**：参照 Apple Design 桌面控件体系与网易云音乐桌面列表秩序，保留 GakuLoader 全部 5 套主题（`Dark`、`Sapphire`、`Paper & Ink`、`Apple Light`、`Apple Dark`）与 `uiScale`（`75%–150%`）。采用中性分层表面、1px 细边框、`6px`/`8px` 克制圆角与克制单主色，移除无实际封面的伪渐变占位与重阴影仪表盘卡片；未引入额外第三方运行时 UI 组件库。
+- **设计规范与主题**：参照 Apple Design 桌面控件体系与网易云音乐桌面列表秩序，基于 `@base-ui/react` 无头原语与 Tailwind CSS 构建，保留 GakuLoader 全部 5 套主题（`Dark`、`Sapphire`、`Paper & Ink`、`Apple Light`、`Apple Dark`）与 `uiScale`（`75%–150%`）。采用中性分层表面、1px 细边框、`6px`/`8px` 克制圆角与单主色；在无封面数据时使用中性图标占位，支持读取音频内嵌封面与自定义封面编辑。
 - **Shell 与全局布局**：
   - `MotionSidebar`：紧凑单色几何品牌标识 + 分组导航入口（`曲库`、`动作`、`镜头`、`舞台` + 系统区 `设置` 及开发者模式 `[开发]`），带选中细指示条与高对比度文本层级。
   - `MotionStatusBar`：轻量单行状态顶栏，展示驱动/绑定角色、多人舞台标记、当前场景名、曲目、源文件告警与 `[允许控制]` / `[已禁用]` 状态。
@@ -41,16 +41,16 @@
   - 输入框焦点通过 `shell.setTextInputActive` 通知原生端抑制 Win32 热键，并在窗口 `blur` 时兜底复位。
   - 面板内快捷键仅使用不与 `GakuMotionPlugin.cpp` 原生热键冲突的按键（`Space`、`←/→`、`Shift+←/→`、`Ctrl+K` / `/`）；原生热键（`F9`、`F10`、`,`、`.`、`-`、`=` 等）仅在独立 Mock 预览模式下由前端模拟。
 - **业务页面架构统一**：
-  - `LibraryPage`：纯高密度表格列表布局（`勾选列 / 状态 / 演出曲目 / 包含内容 / 时长`）；支持单选、`Ctrl/Cmd` 多选、`Shift` 范围选、表头全选、列头点击及下拉排序、轨道筛选条、悬停/聚焦内联快捷操作、右键桌面 `ContextMenu`、恒定高度单选/批量操作栏（避免双击抖动）、大列表虚拟窗口化、单曲与顺序批量删除的 `libraryRevision` 守卫弹窗、拖放导入及四轨 `ImportDialog`。
-  - `MotionPage`：轻量当前曲目条、分组属性面板（驱动角色与站位偏移、4 路表情幅度分项条）及渐进折叠的多人舞台（`EnsembleSection`）与 51 骨微调器（`BoneSection`）。
-  - `CameraPage`：紧凑 4 段式模式切换条、位置与旋转偏移、跟随目标与追随速率、渐进折叠高级设置及 `camera.json` 保存。
-  - `StagePage`：当前舞台环境与角色阵容属性行、光影与场景背景开关行、纯色幕布色板预设及节点搜索树（`stage-node-tree`）。
-  - `SettingsPage` & `DeveloperPage`：统一使用 `PropertySection`/`CollapsiblePropertySection`/`PropertyRow` 呈现物理后端、快捷键对照、曲库目录、开发者开关及 6 个实验子页。
+  - `LibraryPage`：高密度列表布局（`# / 演出曲目 / 包含内容 / 时长`）；支持单选、搜索与按轨道筛选、列头排序、行内悬停快捷操作（播放/暂停、加载预览、管理、删除）、右键桌面 `ContextMenu`、大列表虚拟窗口化、删除的 `libraryRevision` 守卫弹窗、封面编辑器（`CoverEditorModal`）、拖放导入及多位置/多格式 `ImportDialog`（含 `fix-issue-5` 播放中编辑保护与“停止并保存”）。
+  - `MotionPage`：动态站位编排条（`ActorSlotStrip`，支持立绘加载、水平窗口滚动及拖拽互换角色）、当前曲目条、分组属性面板（初始角色位置偏移 `-10..10m` 与 Yaw `-360°..360°`、动作来源复用、`RotaryKnobCard` 2x2 表情幅度旋钮）及渐进折叠的 51 骨微调器（`BoneSection`）。
+  - `CameraPage`：紧凑 4 段式模式切换条、镜头随主角色朝向、VMD 运镜范围（光学变焦 / 按角色中心缩放）、位置与旋转偏移、跟随槽位与目标及追随速率、渐进折叠高级设置及 `camera.json` 保存。
+  - `StagePage`：当前舞台环境与渲染模式行、光影与场景背景开关行、纯色幕布色板预设及节点搜索树（`stage-node-tree`）。
+  - `SettingsPage` & `DeveloperPage`：统一使用 `PropertySection`/`CollapsiblePropertySection`/`PropertyRow` 呈现物理引擎、摄影棚焦点（单人摄影棚自动对焦）、常用快捷键对照、曲库目录、开发者开关及 6 个实验子页。
 
 ## 验证与独立预览说明
 
 - 独立浏览器预览模式（`?preview=1` / `dist-preview/`）：默认提供 `'full'` 完整能力 Mock，支持 5 套主题、缩放（`75%–150%`）、能力集切换、模拟文件拖入、模拟禁用控制与重置会话；可通过 `frontend/scripts/visual-check.mjs` 自动捕获并审查多主题及交互态截图。
-- 前端全套自动化验证：`powershell -NoProfile -File tests\run_frontend_tests.ps1`（`tsc -b --noEmit`、`vitest run` 8 个文件 67 项测试、`preview:build`、`frontend/build.ps1` 离线资产门禁）。
-- 原生桥接协议测试：`powershell -NoProfile -File tests\run_web_panel_tests.ps1`（C++ 合成契约 23 组 304 项断言）。
+- 前端全套自动化验证：`powershell -NoProfile -File tests\run_frontend_tests.ps1`（`tsc -b --noEmit`、`vitest run` 10 个测试文件、`preview:build`、`frontend/build.ps1` 离线资产门禁）。
+- 原生桥接协议测试：`powershell -NoProfile -File tests\run_web_panel_tests.ps1`（C++ 合成契约 29 组 376 项断言）。
 - 真实 WebView2 宿主联调：`webview2_live_verify` 加载生产 `build/native/GakuMotion.UI`（5 主题与缩放切换、文本焦点热键抑制、精细控制、播放/快进与镜头模式触发共 27 项通过）。
 - 实机游戏进程内验收（`gakumas.exe` 运行时、真实游戏 VMD/GKCamera/WAV 播放、Explorer OLE 文件拖入 WebView2 及实际画质帧率同步）仍需在游戏环境中人工确认。

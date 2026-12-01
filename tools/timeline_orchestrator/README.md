@@ -95,7 +95,7 @@ python -m unittest discover -s tools/timeline_orchestrator/tests -v
 
 此处的 `scene_epoch` 是宿主提供的不透明身份，不能由时间线指定。宿主加载耗时与 PerformanceTime 如何冻结或恢复，由未来适配器负责；Harness 在切换前后均保持 8 秒，展示无需从零重放即可正确绑定新场景。
 
-本独立原型的 `loop=True` 按 JSON `duration` 取模并保留越界余量；[Clock 原型](../../DevAgents/systems/runtime/PERFORMANCE_CLOCK_V0.md) 的 `RestartLoop` 则到尾归零并丢弃余量。接入时由单一宿主 transport 负责回绕，向 Timeline 传入回绕后的 PerformanceTime 并使用 `loop=False`；时间线只求值，不自行推进或再次回绕。JSON 时长仍限制状态采样范围，宿主需显式决定它与表演周期的关系。
+本独立原型的 `loop=True` 按 JSON `duration` 取模并保留越界余量；[Clock 原型](../../docs/PERFORMANCE_CLOCK_V0.md) 的 `RestartLoop` 则到尾归零并丢弃余量。接入时由单一宿主 transport 负责回绕，向 Timeline 传入回绕后的 PerformanceTime 并使用 `loop=False`；时间线只求值，不自行推进或再次回绕。JSON 时长仍限制状态采样范围，宿主需显式决定它与表演周期的关系。
 
 ## Mock 宿主契约与未来适配缺口
 
@@ -133,7 +133,7 @@ Control ticket 的 `Pending` 仅表示入队，不能映射为同步 `apply` 已
 | [GkCamera.hpp](../../src/GkCamera.hpp) | 现有 `CameraMode` 为 Track/Hold/Follow，原型沿用名称；生产模式应用仍需宿主提供有限入口。 |
 | [GakuMotion.hpp](../../src/GakuMotion.hpp) | `Core::AbandonScene()` 会停止播放器并丢弃旧场景绑定。未来持续跨场景编排需独立保留编排会话，并以宿主 ready 信号重建绑定，不能假定播放器自动跨场景延续。 |
 
-仓库已包含独立 [Performance Clock 模块](../../DevAgents/systems/runtime/PERFORMANCE_CLOCK_V0.md) 与进程内 [Control API v0](../../docs/CONTROL_API_V0.md)；本目录仍无互联 Adapter。现有 Control v0 不提供对象可见性、连续 RGBA、完整 scope 原子应用及基线租约，不能直接满足本原型。本目录不新增 Hook、网络服务或 GUI。
+仓库已包含独立 [Performance Clock 模块](../../docs/PERFORMANCE_CLOCK_V0.md) 与进程内 [Control API v0](../../docs/CONTROL_API_V0.md)；本目录仍无互联 Adapter。现有 Control v0 不提供对象可见性、连续 RGBA、完整 scope 原子应用及基线租约，不能直接满足本原型。本目录不新增 Hook、网络服务或 GUI。
 
 ## 验证边界
 

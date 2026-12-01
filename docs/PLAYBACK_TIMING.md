@@ -17,8 +17,8 @@
 | `camera` | 运镜 |
 | `audio` | 音乐 |
 
-每项含 `speed` 和 `offset_seconds`。当前音频后端无法拉伸音乐，有效速度不为 1 时静音，恢复原速时从当前位置起播。音乐结束不会阻塞较长的动作或镜头。
+每项含 `speed` 和 `offset_seconds`。当宿主加载 `GakuAudio`（`gakuaudio.core/v1`）后端时，支持 `0.05x–4.0x` 有效速度（`全局播放倍速 × 音乐文件速度`）播放；回退至旧版 Windows MCI 后端时无法拉伸音乐，有效速度不为 `1.0` 时静音、恢复 `1.0` 后从当前位置起播。音乐结束不会阻塞较长的动作或镜头。
 
-本版 Runtime 与 NativeAOT 必须成对更新：身体导入 ABI 3、镜头 ABI 1。
+本版 Runtime 与 NativeAOT 必须成对更新：身体导入 ABI 4（Body ABI 4）、镜头 ABI 1（Camera ABI 1）、口型源读取 ABI（MouthSource v1 / Extra v1 / v2）。
 
 返回[使用指南](USAGE.md)。

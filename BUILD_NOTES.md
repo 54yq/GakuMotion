@@ -7,7 +7,7 @@ GakuMotion 由 C++ 插件 `GakuMotion.dll`、C# NativeAOT 导入器 `GakuMotion.
 - Windows x64、PowerShell，以及安装了桌面 C++ 工作负载和 Windows SDK 的 Visual Studio 2022 或更新版本。
 - NativeAOT 导入器构建需要 .NET 8 SDK、MSVC 和 Windows SDK；首次恢复依赖可能需要访问配置的 NuGet 源。运行预编译导入器不需要安装 .NET 运行时。
 - WebView2 前端（`frontend/`）构建与预览需要 Node.js（CI 使用 Node 24）与 npm；依赖锁文件为 `frontend/package-lock.json`。
-- 构建前确认仓库所需的 Dear ImGui、MinHook、KineTexture 与 Candidate B 来源文件均已就位。
+- 构建前确认仓库所需的 MinHook、KineTexture 与 Candidate B 来源文件均已就位（仅当传入 `-LegacyImGui` 构建已退役的旧 ImGui 回退界面时需要 `deps/imgui`）。
 - 仓库根目录的 `global.json` 选择稳定的 .NET 8.0.427 feature band，允许该 band 中的更新补丁。
 
 ## 构建
@@ -53,7 +53,7 @@ WebStorm / JetBrains IDE 原生运行配置已存放在 `.idea/runConfigurations
 | 前端检查全集 | `powershell -NoProfile -File tests\run_frontend_tests.ps1` | TypeScript 类型检查、Vitest 单元测试、`preview:build` 与生产离线资产门禁 |
 | 舞台加载契约 | `powershell -NoProfile -File build.ps1 -Target Contracts` | 舞台加载 detour 转发与元数据 |
 
-此外仓库还提供 `tests/run_layout_tests.ps1`、`tests/test_layout_migration.ps1` 与 `tests/run_unicode_path_tests.ps1`。
+此外仓库还提供 `tests/run_layout_tests.ps1`、`tests/test_layout_migration.ps1`、`tests/run_unicode_path_tests.ps1`、`tests/run_gui_ux_tests.ps1`、`tests/run_performance_clock_harness.ps1` 与 `tests/run_studio_runtime_tests.ps1`。
 
 ## 常见问题
 
