@@ -35,10 +35,18 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($RinhaRoot)) {
-    # staging_releases/GakuMotion -> staging_releases -> repo root -> inventory
-    $parent = Split-Path -Parent $RepoRoot
-    $grandParent = Split-Path -Parent $parent
-    $RinhaRoot = Join-Path $grandParent 'inventory\RinhaReplacement'
+    # Probe sibling checkouts under git-work/ and legacy-2/ from either
+    # git-work/GakuMotion/<branch> or a single-level GakuMotion checkout.
+    $candidates = @(
+        [IO.Path]::GetFullPath((Join-Path $RepoRoot '..\..\RinhaReplacement')),
+        [IO.Path]::GetFullPath((Join-Path $RepoRoot '..\..\..\legacy-2\RinhaReplacement')),
+        [IO.Path]::GetFullPath((Join-Path $RepoRoot '..\RinhaReplacement')),
+        [IO.Path]::GetFullPath((Join-Path $RepoRoot '..\..\legacy-2\RinhaReplacement'))
+    )
+    $RinhaRoot = ($candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($RinhaRoot)) {
+        $RinhaRoot = $candidates[1]
+    }
 }
 
 Write-Host "GakuMotion : $RepoRoot"

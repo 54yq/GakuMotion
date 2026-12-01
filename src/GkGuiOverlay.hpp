@@ -3,9 +3,9 @@
 // =============================================================================
 // GkGuiOverlay.hpp — GakuMotion 图形化控制面板（ImGui）
 // =============================================================================
-// 构建脚本默认启用 ImGui。面板通过 GakuLoader 的 gakuloader.desktop-ui 协商
-// 版本、结构布局、context 和 allocator；本插件不拥有 Present/WndProc/backend。
-// 无 ImGui 的离线编译配置仍然可用。
+// 构建脚本默认启用 WebView2 React UI，仅在传入 -LegacyImGui 时启用此 ImGui 面板。
+// 面板通过 GakuLoader 的 gakuloader.desktop-ui 协商版本、结构布局、context 和
+// allocator；本插件不拥有 Present/WndProc/backend。无 ImGui 的离线编译配置仍然可用。
 //
 // 面板通过 GuiContext 与 Core 解耦：
 //   - 只读数据用裸指针暴露（nullptr 安全）；
