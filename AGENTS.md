@@ -1,43 +1,43 @@
-# GakuMotion Agent Guidelines
+# GakuMotion 代理开发指南
 
-## Branch & Release Model
+## 分支与发布模型
 
-GakuMotion follows a 5-tier branch and release progression (see [CONTRIBUTING.md](CONTRIBUTING.md)):
+GakuMotion 遵循五层分支与发布递进流程（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）：
 
-- `feature/*` (`feat/<name>`, `fix/<name>`) -> `dev` -> `main` -> `vX.Y.Z` tag -> GitHub Release.
-- Land validated integration work on `dev`, merge `dev` into `main` regularly, and keep any hotfixes merged back into `dev`.
-- Never commit build outputs, caches, credentials, or unauthorized game assets.
+- `feature/*`（`feat/<name>`、`fix/<name>`）-> `dev` -> `main` -> `vX.Y.Z` Tag -> GitHub Release。
+- 经过验证的集成工作合入 `dev`，定期将 `dev` 合并至 `main`，并确保所有热修复（hotfix）同步回并至 `dev`。
+- 严禁提交构建产物、缓存文件、凭据或未经授权的游戏资源。
 
-## Build & Verification Entrypoints
+## 构建与验证入口
 
-- **Native & Importer Builds (`build.ps1`)**:
-  - `powershell -NoProfile -File build.ps1 -Target Runtime` — C++ runtime plugin (`build/native/GakuMotion.dll`).
-  - `powershell -NoProfile -File build.ps1 -Target NativeAOT` — C# NativeAOT VMD importer (`build/nativeaot/GakuMotion.VmdImporter.Native.dll`).
-  - `powershell -NoProfile -File build.ps1 -Target Contracts` — Stage-load contract inputs/checks.
-  - `powershell -NoProfile -File build.ps1 -Target All` (or `Frontend`, `Preflight`) — Full plugin, importer, and React UI build (see [BUILD_NOTES.md](BUILD_NOTES.md)).
-- **Frontend Build & Tests**:
-  - `powershell -NoProfile -File frontend\build.ps1 -Dependencies Ci` — Offline production build for `GakuMotion.UI/` with relative-path and source-map checks.
-  - `powershell -NoProfile -File tests\run_frontend_tests.ps1` — TypeScript typecheck, Vitest unit tests, `preview:build`, and production asset gate.
-- **Offline C++ & Bridge Contract Tests**:
-  - `powershell -NoProfile -File tests\run_web_panel_tests.ps1` — Headless `gakumotion.web-panel/v1` bridge contract tests.
-  - `powershell -NoProfile -File tests\run_gui_ux_tests.ps1` — Legacy ImGui UX test suite (`GKMOTION_ENABLE_IMGUI`).
-  - `powershell -NoProfile -File tests\run_release_tests.ps1` — Synthetic core, stage-load boundary, and ImGui skeleton syntax checks.
-- **Cross-Repo Contract Parity**:
-  - `powershell -NoProfile -File tools\check_loader_contracts.ps1` — Verify SHA-256 parity of vendored `GakuLoader` SDK headers.
-  - `powershell -NoProfile -File tools\check_contract_parity.ps1` — Verify SHA-256 parity of shared `GakuCharaAdapter` / `RinhaFacialFit` contracts and eye-key tables.
+- **原生插件与导入器构建（`build.ps1`）**：
+  - `powershell -NoProfile -File build.ps1 -Target Runtime` — 构建 C++ 运行时插件（`build/native/GakuMotion.dll`）。
+  - `powershell -NoProfile -File build.ps1 -Target NativeAOT` — 构建 C# NativeAOT VMD 导入器（`build/nativeaot/GakuMotion.VmdImporter.Native.dll`）。
+  - `powershell -NoProfile -File build.ps1 -Target Contracts` — 舞台加载（stage-load）契约输入与校验。
+  - `powershell -NoProfile -File build.ps1 -Target All`（或 `Frontend`、`Preflight`）— 完整构建插件、导入器与 React UI（详见 [BUILD_NOTES.md](BUILD_NOTES.md)）。
+- **前端构建与测试**：
+  - `powershell -NoProfile -File frontend\build.ps1 -Dependencies Ci` — 对 `GakuMotion.UI/` 执行离线生产构建，并校验相对路径与 Source Map。
+  - `powershell -NoProfile -File tests\run_frontend_tests.ps1` — 运行 TypeScript 类型检查、Vitest 单元测试、`preview:build` 与生产资源门禁检查。
+- **离线 C++ 与桥接契约测试**：
+  - `powershell -NoProfile -File tests\run_web_panel_tests.ps1` — 无头（Headless）`gakumotion.web-panel/v1` 桥接契约测试。
+  - `powershell -NoProfile -File tests\run_gui_ux_tests.ps1` — 旧版 ImGui UX 测试套件（`GKMOTION_ENABLE_IMGUI`）。
+  - `powershell -NoProfile -File tests\run_release_tests.ps1` — 合成核心逻辑、舞台加载边界及 ImGui 骨架语法检查。
+- **跨仓库契约一致性校验**：
+  - `powershell -NoProfile -File tools\check_loader_contracts.ps1` — 校验本地随附（vendored）的 `GakuLoader` SDK 头文件 SHA-256 一致性。
+  - `powershell -NoProfile -File tools\check_contract_parity.ps1` — 校验共享的 `GakuCharaAdapter` / `RinhaFacialFit` 契约与眼部键表（eye-key tables）SHA-256 一致性。
 
-## Documentation & Handoff Hygiene
+## 文档与交接规范
 
-- Keep long-term architecture, API, format, and user documentation in `docs/` (indexed by [docs/README.md](docs/README.md)).
-- Do not add `docs/history/` or point-in-time handoff/review notes to tracked Git.
-- Store local-only session handoffs, investigation notes, and point-in-time summaries in `DevAgents/handoffs/` (gitignored via `.gitignore`).
+- 将长期有效的架构、API、格式及用户文档保留在 `docs/` 中（由 [docs/README.md](docs/README.md) 索引）。
+- 不要将 `docs/history/` 或阶段性交接/评审记录提交至 Git 跟踪范围。
+- 仅限本地保存的会话交接、调研笔记与阶段性总结请存放在 `DevAgents/handoffs/` 中（已通过 `.gitignore` 忽略）。
 
-## Safety, Provenance & Boundaries
+## 安全、溯源与操作边界
 
-- Retain dependency licenses and attribution notices (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Keep source and parameter provenance accurate.
-- Do not deploy to game directories, control a running game, access real user motions/models/captures, publish a Release, or push/modify remote repositories unless explicitly authorized by the current user request.
-- Keep user data and unrelated working changes intact. Use synthetic inputs for isolated offline tests.
-- Record offline build/test results separately from in-game loading and visual acceptance.
-- Make local Git checkpoints after validating requested changes.
+- 保留依赖项的许可证与归属声明（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)），确保代码来源与参数出处准确无误。
+- 除非当前用户请求明确授权，否则严禁部署至游戏目录、控制运行中的游戏进程、访问真实用户的动作/模型/截图数据、发布 Release，或推送/修改远程仓库。
+- 保持用户数据及无关工作区改动完好无损；隔离离线测试必须使用合成输入数据。
+- 离线构建/测试结果与游戏内实机加载及视觉验收结果必须分开记录。
+- 在验证所请求的变更后，及时创建本地 Git 检查点（commit）。
 
-This repository has no automatic game-deployment step.
+本仓库不包含自动部署至游戏目录的步骤。
