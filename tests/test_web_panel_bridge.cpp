@@ -1333,6 +1333,20 @@ static void TestAudioPluginClientQueryCopiesStruct()
 	Check(client.SetVolume(0.5f) && fake.volumeCalled, "SetVolume invokes queried service");
 	Check(client.SetActivePreset("concert_arena") && fake.lastPreset == "concert_arena",
 		"SetActivePreset forwards to copied service table");
+
+	fake.svc.getPresetCount = [](void*) -> uint32_t { return 2; };
+	fake.svc.getPreset = [](void*, uint32_t idx, GakuAudioEffectPresetV1* out) -> GakuStatus {
+		if (!out || idx >= 2) return GAKU_E_INVALID_ARGUMENT;
+		*out = GakuAudioEffectPresetV1{};
+		out->abiVersion = GAKU_AUDIO_VERSION;
+		out->structSize = sizeof(*out);
+		std::snprintf(out->id, sizeof(out->id), "%s", idx == 0 ? "off" : "livehouse");
+		return GAKU_OK;
+	};
+	GakuMotion::audio::AudioPluginClient normalizedClient;
+	normalizedClient.BindHost(&host);
+	Check(normalizedClient.SetActivePreset("flat") && fake.lastPreset == "off",
+		"SetActivePreset normalizes legacy flat alias to GakuAudio off");
 }
 
 static void TestPlayingTickThrottlingAndClockEvents()

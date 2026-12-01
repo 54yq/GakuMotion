@@ -68,7 +68,7 @@ export function TransportRightControls({
     () => audioEffect.presets.find((p) => p.id === audioEffect.activeId) ?? audioEffect.presets[0] ?? { id: 'flat', name: '原声', category: 'flat', description: '' },
     [audioEffect.presets, audioEffect.activeId],
   )
-  const effectModified = audioEffect.activeId !== 'flat'
+  const effectModified = audioEffect.activeId !== 'off' && audioEffect.activeId !== 'flat'
   const showVolumeNotice = musicVolumeSupport < 0 || musicVolumeNotice !== ''
   const VolumeIcon = volumePercent === 0 ? RiVolumeMuteFill : volumePercent < 50 ? RiVolumeDownFill : RiVolumeUpFill
   const speedModified = Math.abs(speed - 1) > 0.01
