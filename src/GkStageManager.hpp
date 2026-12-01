@@ -271,6 +271,51 @@ namespace GakuMotion
 			return settings.loadReplacementKey;
 		}
 
+		struct CameraRangeRequest
+		{
+			bool active{false};
+			float targetDistance{0.0f};
+			bool disableOcclusion{false};
+		};
+
+		static CameraRangeRequest EvaluateCameraRangeRequest(
+			bool hasMountedStage, bool hideBackgroundOrNodes, bool cameraOwned, float anchorDist) noexcept
+		{
+			if (!hasMountedStage && !hideBackgroundOrNodes && !cameraOwned) return {};
+			float targetDistance = 0.0f;
+			if ((hasMountedStage || cameraOwned) && std::isfinite(anchorDist) && anchorDist >= 0.0f)
+			{
+				targetDistance = (hasMountedStage ? 120.0f : 0.0f) + anchorDist + 10.0f;
+			}
+			// Unity's baked Umbra occlusion culling still culls actors/sub-meshes
+			// when background GameObjects are deactivated or when a VMD/Follow
+			// camera moves behind baked room boundaries at close range (<25m).
+			return {true, targetDistance, true};
+		}
+
+		void ReadCameraRangeInputs(bool& hasMountedStage, bool& hideBackgroundOrNodes,
+			float& stagePosX, float& stageFloorY, float& stagePosZ) const
+		{
+			std::lock_guard<std::mutex> lock(stageMutex);
+			hasMountedStage = !mountedStageKey.empty();
+			hideBackgroundOrNodes = hasMountedStage || sceneNodesLease_ != 0 || sceneNodesRestorePending_ ||
+				settings.hideBackground || backgroundCurrentlyHidden;
+			if (!hideBackgroundOrNodes)
+			{
+				for (const auto& c : candidates)
+				{
+					if (c.userMuted || (c.injectionTouched && !c.currentlyActive))
+					{
+						hideBackgroundOrNodes = true;
+						break;
+					}
+				}
+			}
+			stagePosX = settings.stagePosXOffset;
+			stageFloorY = settings.stageFloorYOffset;
+			stagePosZ = settings.stagePosZOffset;
+		}
+
 		bool HasCustomizations() const
 		{
 			std::lock_guard<std::mutex> lock(stageMutex);
@@ -705,6 +750,17 @@ namespace GakuMotion
 							occlusionModified = true;
 						}
 					}
+				}
+			}
+			else if (!disableOcclusion && occlusionModified)
+			{
+				bool actual = !savedOcclusion;
+				if (api.fnCameraTryGetOcclusion && api.fnCameraSetOcclusion &&
+					api.fnCameraSetOcclusion(camera, savedOcclusion) &&
+					api.fnCameraTryGetOcclusion(camera, actual) && actual == savedOcclusion)
+				{
+					savedOcclusion = false;
+					occlusionModified = false;
 				}
 			}
 			if (!farClipModified && !occlusionModified)

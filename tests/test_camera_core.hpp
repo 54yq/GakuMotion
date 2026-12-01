@@ -332,5 +332,28 @@ static void TestCameraCoreWorkflow(const std::string& repoRoot)
 		Check(sm.SetInjectionEnabled(false, fakeCamera) && !sm.HasCustomizations() &&
 		      std::fabs(mockFarClip - 50.0f) < 1e-4f && mockOcclusion,
 		      "subsequent restore succeeds and clears stage camera range lease");
+
+		// Close-range (<25m) camera ownership, hidden background, or mounted stage all disable occlusion culling.
+		const auto idleReq = StageManager::EvaluateCameraRangeRequest(false, false, false, 12.5f);
+		Check(!idleReq.active && idleReq.targetDistance == 0.0f && !idleReq.disableOcclusion,
+		      "idle native stage leaves camera range and occlusion untouched");
+		const auto hiddenBgReq = StageManager::EvaluateCameraRangeRequest(false, true, false, 12.5f);
+		Check(hiddenBgReq.active && hiddenBgReq.targetDistance == 0.0f && hiddenBgReq.disableOcclusion,
+		      "hidden background disables baked occlusion culling even without camera ownership");
+		const auto closeCameraReq = StageManager::EvaluateCameraRangeRequest(false, false, true, 12.5f);
+		Check(closeCameraReq.active && std::fabs(closeCameraReq.targetDistance - 22.5f) < 1e-4f &&
+		      closeCameraReq.disableOcclusion,
+		      "owned VMD/follow camera disables occlusion culling at <25m range");
+		const auto mountedReq = StageManager::EvaluateCameraRangeRequest(true, false, false, 12.5f);
+		Check(mountedReq.active && std::fabs(mountedReq.targetDistance - 142.5f) < 1e-4f &&
+		      mountedReq.disableOcclusion,
+		      "mounted custom stage keeps 120m range offset and disables occlusion culling");
+
+		// Toggling disableOcclusion off while active restores occlusion cleanly.
+		sm.SyncCameraRange(fakeCamera, true, 125.0f, true);
+		Check(!mockOcclusion && sm.HasCustomizations(), "active disableOcclusion turns off mockOcclusion");
+		sm.SyncCameraRange(fakeCamera, true, 30.0f, false);
+		Check(mockOcclusion && sm.HasCustomizations(), "toggling disableOcclusion false restores occlusion while farClip lease remains");
+		Check(sm.SetInjectionEnabled(false, fakeCamera) && !sm.HasCustomizations(), "final restore clears farClip lease");
 	}
 }

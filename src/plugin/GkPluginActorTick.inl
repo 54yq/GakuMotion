@@ -222,11 +222,17 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 			core.stageManager.HasCustomizations() && core.PrepareInjection();
 		core.stageManager.SetInjectionEnabled(applyStage, mainCam);
 		core.stageManager.OnLateUpdate(activeActor, dtToPass, g_currentSceneName, mainCam);
-		const bool canExpandRange = core.InjectionAllowed() && !core.stageStoppedByTransport && core.PrepareInjection() &&
-			(!core.stageManager.mountedStageKey.empty() || core.camera.owned);
-		float targetCameraRange = 0.0f;
-		bool disableCameraOcclusion = false;
-		if (canExpandRange && mainCam && CameraBridge::IsAlive(mainCam))
+		const bool rangeAllowed = core.InjectionAllowed() && !core.stageStoppedByTransport && core.PrepareInjection();
+		bool hasMountedStage = false;
+		bool hideBackgroundOrNodes = false;
+		float stagePosX = 0.0f, stageFloorY = 0.0f, stagePosZ = 0.0f;
+		if (rangeAllowed)
+		{
+			core.stageManager.ReadCameraRangeInputs(
+				hasMountedStage, hideBackgroundOrNodes, stagePosX, stageFloorY, stagePosZ);
+		}
+		float anchorDist = 0.0f;
+		if (rangeAllowed && (hasMountedStage || core.camera.owned) && mainCam && CameraBridge::IsAlive(mainCam))
 		{
 			GakuMotion::Vector3 camPos{};
 			if (void* camTr = HelperGetComponentTransform(mainCam); camTr && CameraBridge::IsAlive(camTr))
@@ -238,27 +244,28 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 			{
 				camPos = core.camera.desired.position;
 			}
-			float anchorDist = std::sqrt(camPos.x * camPos.x + camPos.y * camPos.y + camPos.z * camPos.z);
+			anchorDist = std::sqrt(camPos.x * camPos.x + camPos.y * camPos.y + camPos.z * camPos.z);
 			if (core.camera.owned)
 			{
 				const auto d = camPos - core.camera.origin;
 				const float actorDist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
 				anchorDist = (std::max)(anchorDist, actorDist);
 			}
-			const bool hasMountedStage = !core.stageManager.mountedStageKey.empty();
 			if (hasMountedStage)
 			{
-				std::lock_guard<std::mutex> stageLock(core.stageManager.stageMutex);
-				const float dx = camPos.x - core.stageManager.settings.stagePosXOffset;
-				const float dy = camPos.y - core.stageManager.settings.stageFloorYOffset;
-				const float dz = camPos.z - core.stageManager.settings.stagePosZOffset;
+				const float dx = camPos.x - stagePosX;
+				const float dy = camPos.y - stageFloorY;
+				const float dz = camPos.z - stagePosZ;
 				const float stageDist = std::sqrt(dx * dx + dy * dy + dz * dz);
 				anchorDist = (std::max)(anchorDist, stageDist);
 			}
-			targetCameraRange = (hasMountedStage ? 120.0f : 0.0f) + anchorDist + 10.0f;
-			disableCameraOcclusion = hasMountedStage || anchorDist > 25.0f;
 		}
-		core.stageManager.SyncCameraRange(mainCam, canExpandRange, targetCameraRange, disableCameraOcclusion);
+		const auto rangeReq = rangeAllowed
+			? GakuMotion::StageManager::EvaluateCameraRangeRequest(
+				hasMountedStage, hideBackgroundOrNodes, core.camera.owned, anchorDist)
+			: GakuMotion::StageManager::CameraRangeRequest{};
+		core.stageManager.SyncCameraRange(
+			mainCam, rangeReq.active, rangeReq.targetDistance, rangeReq.disableOcclusion);
 		if (core.InjectionAllowed() && !core.stageManager.candidatesDiscovered)
 			core.stageManager.RescanCandidates(activeActor); // Read-only discovery while GM stage controls are inactive.
 		core.RefreshSceneNodes();
