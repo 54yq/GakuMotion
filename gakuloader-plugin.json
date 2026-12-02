@@ -1,0 +1,64 @@
+{
+  "schema": "gakuloader-plugin/1",
+  "id": "gakumotion",
+  "kind": "plugin",
+  "systemPlugin": false,
+  "name": "GakuMotion",
+  "summary": "Custom VMD/motion playback, facial retargeting, camera, and stage studio plugin for GakuLoader.",
+  "localizedSummaries": {
+    "en": "Custom VMD/motion playback, facial retargeting, camera, and stage studio plugin for GakuLoader.",
+    "zh-Hans": "适用于 GakuLoader 的自定义 VMD/动作回放、表情重定向、镜头与舞台摄影棚插件。",
+    "zh-Hant": "適用於 GakuLoader 的自訂 VMD/動作回放、表情重定向、鏡頭與舞台攝影棚外掛。",
+    "ja": "GakuLoader 向けのカスタム VMD・モーション再生、表情リターゲット、カメラおよびステージスタジオプラグイン。"
+  },
+  "authors": [
+    "GakuMotion Contributors",
+    "crested-ezios"
+  ],
+  "license": "MIT",
+  "categories": [
+    "animation",
+    "camera",
+    "stage"
+  ],
+  "tags": [
+    "dance",
+    "vmd",
+    "facial",
+    "camera",
+    "stage"
+  ],
+  "icon": "assets/branding/gakumotion-icon-light.svg",
+  "links": {
+    "repository": "https://github.com/crested-ezios/GakuMotion",
+    "issues": "https://github.com/crested-ezios/GakuMotion/issues",
+    "homepage": "https://github.com/crested-ezios/GakuMotion"
+  },
+  "compatibility": {
+    "minLoaderVersion": ">=1.1.0",
+    "abiVersion": 1
+  },
+  "dependencies": [
+    {
+      "id": "gakuaudio",
+      "versionRange": ">=0.1.0",
+      "kind": "optional"
+    }
+  ],
+  "conflicts": [],
+  "release": {
+    "provider": "github-releases",
+    "assetPattern": "GakuMotion-*-win-x64.zip",
+    "prereleaseAssetPattern": "GakuMotion-*-win-x64.zip",
+    "checksumAsset": "SHA256SUMS.txt",
+    "signatureAsset": "SHA256SUMS.sig"
+  },
+  "install": {
+    "layout": "plugins-root",
+    "entryDll": "GakuMotion.dll",
+    "auxiliaryDlls": [
+      "GakuMotion.VmdImporter.Native.dll"
+    ],
+    "preservePaths": []
+  }
+}
