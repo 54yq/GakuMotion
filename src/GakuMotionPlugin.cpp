@@ -334,7 +334,6 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
 	if (!output) return GAKU_E_INVALID_ARGUMENT;
 	if (outputSize < sizeof(GakuPluginMetadataV1)) return GAKU_E_SIZE;
 
-	static const char* const kMaintainers[] = {"crested-ezios"};
 	static const GakuPluginLocalizedTextV1 kLocalizedSummaries[] = {
 		{"en", "Custom VMD/motion playback, facial retargeting, camera, and stage studio plugin for GakuLoader."},
 		{"zh-Hans", "适用于 GakuLoader 的自定义 VMD/动作回放、表情重定向、镜头与舞台摄影棚插件。"},
@@ -352,10 +351,10 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
 	const GakuPluginMetadataV1 metadata{
 		GAKU_METADATA_ABI_VERSION,
 		sizeof(GakuPluginMetadataV1),
-		"GakuMotion Contributors",
-		static_cast<uint32_t>(std::size(kMaintainers)),
+		"crested-ezios",
 		0u,
-		kMaintainers,
+		0u,
+		nullptr,
 		"",
 		"beta",
 		"Custom VMD/motion playback, facial retargeting, camera, and stage studio plugin for GakuLoader.",

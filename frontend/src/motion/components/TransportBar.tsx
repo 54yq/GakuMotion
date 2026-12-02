@@ -66,7 +66,7 @@ export function TransportBar() {
   const capabilities = useMotionStore((state) => state.capabilities)
   const seekStepSeconds = useMotionStore((state) => state.seekStepSeconds)
   const precisionOpen = useMotionStore((state) => state.precisionPanelOpen)
-  const precisionPinned = useMotionStore((state) => state.precisionPanelPinned)
+  const precisionJumpOpen = useMotionStore((state) => state.precisionJumpOpen)
   const scrubActive = useMotionStore((state) => state.scrub.active)
   const cameraModeIndex = useMotionStore(() => motionStore.cameraQuickModeIndex())
 
@@ -123,6 +123,7 @@ export function TransportBar() {
           sourceMissing={loaded.sourceMissing}
           navigationError={navigationError}
           precisionOpen={precisionOpen}
+          precisionJumpOpen={precisionJumpOpen}
         />
 
         {/* Main 3-Zone Player Bar */}
@@ -280,7 +281,7 @@ export function TransportBar() {
             musicVolumeSupport={musicVolumeSupport}
             musicVolumeNotice={musicVolumeNotice}
             precisionOpen={precisionOpen}
-            precisionPinned={precisionPinned}
+            precisionJumpOpen={precisionJumpOpen}
             navigationError={navigationError}
             supports={supports}
           />

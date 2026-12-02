@@ -274,6 +274,7 @@ export interface MotionAppState {
   seekStepSeconds: number
   precisionPanelOpen: boolean
   precisionPanelPinned: boolean
+  precisionJumpOpen: boolean
   pendingDelete: PendingDelete | null
   deleteStale: boolean
   importDialogOpen: boolean
@@ -375,6 +376,7 @@ export function initialState(): MotionAppState {
     seekStepSeconds: 5,
     precisionPanelOpen: false,
     precisionPanelPinned: false,
+    precisionJumpOpen: false,
     pendingDelete: null,
     deleteStale: false,
     importDialogOpen: false,

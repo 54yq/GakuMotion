@@ -2,7 +2,6 @@ import * as React from 'react'
 import {
   RiCameraFill,
   RiCheckFill,
-  RiEqualizerFill,
   RiMusic2Fill,
   RiSpeedUpFill,
   RiVolumeDownFill,
@@ -37,7 +36,7 @@ export function TransportRightControls({
   musicVolumeSupport,
   musicVolumeNotice,
   precisionOpen,
-  precisionPinned,
+  precisionJumpOpen,
   navigationError,
   supports,
 }: {
@@ -49,7 +48,7 @@ export function TransportRightControls({
   musicVolumeSupport: number
   musicVolumeNotice: string
   precisionOpen: boolean
-  precisionPinned: boolean
+  precisionJumpOpen: boolean
   navigationError: string | null
   supports: (method: string) => boolean
 }) {
@@ -98,9 +97,9 @@ export function TransportRightControls({
               </button>
             }
           />
-          <PopoverContent side="top" align="end" className="w-60 p-1">
+          <PopoverContent side="top" align="end" className="w-44 p-1">
             <div className="flex items-center justify-between px-2.5 py-1.5 text-micro font-medium text-muted-foreground">
-              <span>音效环境预设 (GakuAudio)</span>
+              <span>音效环境预设</span>
               {!audioEffect.available && <span className="text-amber-500">未加载</span>}
             </div>
             {audioEffect.presets.map((preset) => {
@@ -121,12 +120,7 @@ export function TransportRightControls({
                     active ? 'font-semibold text-primary' : 'text-foreground',
                   )}
                 >
-                  <div className="min-w-0">
-                    <div className="truncate">{preset.name}</div>
-                    {preset.description && (
-                      <div className="truncate text-micro text-muted-foreground">{preset.description}</div>
-                    )}
-                  </div>
+                  <span className="truncate">{preset.name}</span>
                   {active && <RiCheckFill className="size-3.5 shrink-0 text-primary" />}
                 </button>
               )
@@ -312,36 +306,13 @@ export function TransportRightControls({
         </PopoverContent>
       </Popover>
 
-      {/* Precision Control Drawer Trigger */}
-      <Popover open={precisionOpen} onOpenChange={(next) => motionStore.setPrecisionPanelOpen(next)}>
-        <PopoverTrigger
-          render={
-            <Button
-              type="button"
-              variant={precisionOpen ? 'default' : 'outline'}
-              size="icon"
-              className="relative size-8 rounded-md"
-              aria-label="精细控制"
-              title="精细控制与专业定位面板"
-              data-testid="precision-control-trigger"
-            >
-              <RiEqualizerFill className="size-4" />
-              {(precisionPinned || navigationError) && !precisionOpen && (
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'absolute -right-0.5 -top-0.5 size-2 rounded-full',
-                    navigationError ? 'bg-destructive' : 'bg-primary',
-                  )}
-                />
-              )}
-            </Button>
-          }
-        />
-        <PopoverContent side="top" align="end" pinned={precisionPinned} className="p-3.5">
-          <PrecisionControlPanel onClose={() => motionStore.setPrecisionPanelOpen(false)} />
-        </PopoverContent>
-      </Popover>
+      {/* Precision Control Menu & Jump Dialog */}
+      <PrecisionControlPanel
+        open={precisionOpen}
+        jumpOpen={precisionJumpOpen}
+        navigationError={navigationError}
+        supports={supports}
+      />
     </div>
   )
 }

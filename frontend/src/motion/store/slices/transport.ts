@@ -48,6 +48,8 @@ export function createTransportSlice(ctx: StoreContext): SliceBundle<ReturnType<
 
       setPrecisionPanelPinned: (precisionPanelPinned: boolean): void => ctx.set({ precisionPanelPinned }),
 
+      setPrecisionJumpOpen: (precisionJumpOpen: boolean): void => ctx.set({ precisionJumpOpen }),
+
       setImportDialogOpen: (open: boolean): void => ctx.set({ importDialogOpen: open }),
 
       clearActionError: (): void => ctx.set({ actionError: null }),

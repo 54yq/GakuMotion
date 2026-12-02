@@ -38,26 +38,26 @@ describe('MotionApp shell', () => {
     expect(screen.getByTestId('motion-status-bar')).toHaveTextContent('摄影棚 A')
   })
 
-  it('navigates between pages while keeping player bar and pinned precision panel intact', async () => {
+  it('navigates between pages while keeping player bar and precision control trigger intact', async () => {
     const user = userEvent.setup()
     render(<MotionApp />)
     await motionStore.selectMotion('hikari-no-saki', true)
     expect(screen.getByTestId('library-page')).toBeInTheDocument()
 
     await user.click(screen.getByTestId('precision-control-trigger'))
-    await user.click(screen.getByRole('button', { name: '固定面板' }))
-    expect(screen.getByTestId('precision-control-panel')).toBeInTheDocument()
+    expect(await screen.findByTestId('precision-control-menu')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
 
     await user.click(screen.getByRole('button', { name: '镜头' }))
     expect(screen.getByTestId('camera-page')).toBeInTheDocument()
     expect(screen.getByTestId('transport-title')).toHaveTextContent('輝きの先へ')
-    expect(screen.getByTestId('precision-control-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('precision-control-trigger')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '舞台' }))
     expect(screen.getByTestId('stage-page')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '动作' }))
     expect(screen.getByTestId('motion-page')).toBeInTheDocument()
-    expect(screen.getByTestId('precision-control-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('precision-control-trigger')).toBeInTheDocument()
   })
 
   it('shows the developer page only after enabling developer mode', async () => {

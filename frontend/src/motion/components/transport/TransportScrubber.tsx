@@ -16,6 +16,7 @@ export function TransportScrubber({
   sourceMissing,
   navigationError,
   precisionOpen,
+  precisionJumpOpen = false,
 }: {
   hasClip: boolean
   duration: number
@@ -27,6 +28,7 @@ export function TransportScrubber({
   sourceMissing: boolean
   navigationError: string | null
   precisionOpen: boolean
+  precisionJumpOpen?: boolean
 }) {
   const playerTime = useMotionStore((state) => state.player.time)
   const scrubActive = useMotionStore((state) => state.scrub.active)
@@ -102,7 +104,7 @@ export function TransportScrubber({
       </div>
 
       {/* Inline diagnostic strip when critical notices/errors are present */}
-      {(actionError || showSourceNotice || (navigationError && !precisionOpen)) && (
+      {(actionError || showSourceNotice || (navigationError && !precisionOpen && !precisionJumpOpen)) && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border/60 bg-muted/40 px-5 py-1.5 text-xs">
           {showSourceNotice && (
             <span className="flex items-center gap-1 text-warning">
@@ -112,7 +114,7 @@ export function TransportScrubber({
                 : '曲目文件已更新：请到曲库重新加载当前曲目；音乐更新后需要重新加载才能开播。'}
             </span>
           )}
-          {navigationError && !precisionOpen && (
+          {navigationError && !precisionOpen && !precisionJumpOpen && (
             <span className="text-destructive" role="alert" data-testid="transport-navigation-error">
               {navigationError}
             </span>

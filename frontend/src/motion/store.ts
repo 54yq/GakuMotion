@@ -192,6 +192,7 @@ export class MotionStore {
           patch.scrub = { active: false, value: 0 }
           patch.navigationError = null
           patch.precisionPanelOpen = false
+          patch.precisionJumpOpen = false
         }
         this.set(patch)
       }),
