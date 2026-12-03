@@ -1223,7 +1223,36 @@ static void TestClockAudioEffectsAndCovers()
 	const auto snap = ParseJson(bridge.HandleMessageForTest(
 		"{\"v\":1,\"id\":1,\"type\":\"request\",\"method\":\"state.get\",\"params\":{}}"));
 	Check(snap.Find("ok")->boolValue, "state.get succeeds");
-	Check(snap.Find("result")->Find("clock")->Find("runMode")->stringValue == "realtime", "default runMode realtime");
+	Check(snap.Find("result")->Find("clock")->Find("autoMode")->boolValue &&
+		snap.Find("result")->Find("clock")->Find("runMode")->stringValue == "realtime" &&
+		snap.Find("result")->Find("clock")->Find("effectiveSource")->stringValue == "engine_delta",
+		"default autoMode realtime with engine_delta fallback when no audio");
+
+	core.player.currentMotionDir = "C:\\motions\\with_audio";
+	core.player.hasResolvedAudio = true;
+	const auto withAudioSnap = ParseJson(bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":10,\"type\":\"request\",\"method\":\"state.get\",\"params\":{}}"));
+	Check(withAudioSnap.Find("result")->Find("clock")->Find("effectiveSource")->stringValue == "audio",
+		"autoMode switches effectiveSource to audio when track has audio");
+
+	uint64_t leaseId = 0;
+	Check(core.AcquireRecordingLease("VideoExporter", 60, 1, &leaseId) == GAKU_OK && leaseId > 0,
+		"AcquireRecordingLease succeeds in autoMode");
+	const auto leasedSnap = ParseJson(bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":11,\"type\":\"request\",\"method\":\"state.get\",\"params\":{}}"));
+	Check(leasedSnap.Find("result")->Find("clock")->Find("autoMode")->boolValue &&
+		leasedSnap.Find("result")->Find("clock")->Find("runMode")->stringValue == "recording" &&
+		leasedSnap.Find("result")->Find("clock")->Find("effectiveSource")->stringValue == "external",
+		"autoMode switches to external clock while VideoExporter holds lease");
+	Check(core.ReleaseRecordingLease(leaseId) == GAKU_OK, "ReleaseRecordingLease succeeds");
+	const auto releasedSnap = ParseJson(bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":12,\"type\":\"request\",\"method\":\"state.get\",\"params\":{}}"));
+	Check(releasedSnap.Find("result")->Find("clock")->Find("autoMode")->boolValue &&
+		releasedSnap.Find("result")->Find("clock")->Find("runMode")->stringValue == "realtime" &&
+		releasedSnap.Find("result")->Find("clock")->Find("effectiveSource")->stringValue == "audio",
+		"autoMode restores realtime audio clock after lease release");
+	core.player.currentMotionDir.clear();
+	core.player.hasResolvedAudio = false;
 	Check(snap.Find("result")->Find("audioEffect")->Find("available")->boolValue &&
 		snap.Find("result")->Find("audioEffect")->Find("presets")->Size() == 3,
 		"state.get exposes audioEffect presets");
@@ -1234,17 +1263,27 @@ static void TestClockAudioEffectsAndCovers()
 	const auto setRec = ParseJson(bridge.HandleMessageForTest(
 		"{\"v\":1,\"id\":2,\"type\":\"request\",\"method\":\"clock.setRunMode\",\"params\":{\"runMode\":\"recording\"}}"));
 	Check(setRec.Find("ok")->boolValue &&
+		!setRec.Find("result")->Find("autoMode")->boolValue &&
 		setRec.Find("result")->Find("runMode")->stringValue == "recording" &&
 		setRec.Find("result")->Find("effectiveSource")->stringValue == "fixed_step",
-		"clock.setRunMode switches to recording with fixed_step");
+		"clock.setRunMode switches to manual recording with fixed_step");
 
 	const auto cfgClock = ParseJson(bridge.HandleMessageForTest(
 		"{\"v\":1,\"id\":3,\"type\":\"request\",\"method\":\"clock.configure\",\"params\":{\"source\":\"engine_delta\",\"fpsNumerator\":120,\"fpsDenominator\":1}}"));
 	Check(cfgClock.Find("ok")->boolValue &&
+		!cfgClock.Find("result")->Find("autoMode")->boolValue &&
 		cfgClock.Find("result")->Find("configuredSource")->stringValue == "engine_delta" &&
 		cfgClock.Find("result")->Find("fpsNumerator")->numberValue == 120,
 		"clock.configure updates source and fps");
 	Check(fs::exists(root / "clock.json"), "clock.json persisted");
+
+	const auto setAuto = ParseJson(bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":13,\"type\":\"request\",\"method\":\"clock.setRunMode\",\"params\":{\"runMode\":\"auto\"}}"));
+	Check(setAuto.Find("ok")->boolValue &&
+		setAuto.Find("result")->Find("autoMode")->boolValue &&
+		setAuto.Find("result")->Find("runMode")->stringValue == "realtime" &&
+		setAuto.Find("result")->Find("effectiveSource")->stringValue == "engine_delta",
+		"clock.setRunMode auto restores autoMode");
 
 	const auto setFx = ParseJson(bridge.HandleMessageForTest(
 		"{\"v\":1,\"id\":4,\"type\":\"request\",\"method\":\"audioEffect.set\",\"params\":{\"presetId\":\"concert_arena\"}}"));
@@ -2052,6 +2091,92 @@ static void TestPerSlotTimingAndRootOriginProbe()
 	fs::remove_all(root, ec);
 }
 
+static void TestLanguageSynchronization()
+{
+	BeginTest("language_synchronization");
+	Core core;
+	core.enforceInjectionPolicy = true;
+	core.injectionPolicy.SetSceneAllowed(true);
+	core.injectionPolicy.SetCaptureHooksReady(true);
+	core.motionsRoot = "synthetic/motions";
+	std::string currentLang = "ja";
+	HostHooks hooks;
+	hooks.releaseFileDialog = [] {};
+	hooks.language = [&]() -> std::string { return currentLang; };
+	hooks.appearance = [&]() {
+		AppearanceInfo info;
+		info.ok = true;
+		info.theme = 2;
+		info.uiScale = 1.0f;
+		return info;
+	};
+	std::vector<std::string> events;
+	Bridge bridge(core, hooks);
+	bridge.SetEventSink(
+		[](void* userData, const char* json) {
+			static_cast<std::vector<std::string>*>(userData)->push_back(json);
+		},
+		&events);
+	bridge.OnShow();
+
+	const auto hello = ParseJson(bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":1,\"type\":\"request\",\"method\":\"motion.hello\",\"params\":{}}"));
+	const auto* supportedEvents = hello.Find("result")->Find("supportedEvents");
+	bool hasLangEvent = false;
+	if (supportedEvents)
+	{
+		for (size_t i = 0; i < supportedEvents->Size(); ++i)
+			if (supportedEvents->At(i)->stringValue == "language.changed") hasLangEvent = true;
+	}
+	Check(hasLangEvent, "motion.hello advertises language.changed");
+
+	const auto appRes = ParseJson(bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":2,\"type\":\"request\",\"method\":\"appearance.get\",\"params\":{}}"));
+	Check(appRes.Find("result")->Find("language")->stringValue == "ja",
+		"appearance.get exposes host language");
+
+	const auto stateRes = ParseJson(bridge.HandleMessageForTest(
+		"{\"v\":1,\"id\":3,\"type\":\"request\",\"method\":\"state.get\",\"params\":{}}"));
+	Check(stateRes.Find("result")->Find("language")->stringValue == "ja",
+		"state.get snapshot exposes host language");
+
+	bridge.OnUiTick();
+	bool sawBaselineLang = false;
+	for (const auto& raw : events)
+	{
+		const auto evt = ParseJson(raw);
+		if (evt.Find("name") && evt.Find("name")->stringValue == "language.changed" &&
+			evt.Find("payload")->Find("language")->stringValue == "ja")
+		{
+			sawBaselineLang = true;
+		}
+	}
+	Check(sawBaselineLang, "baseline tick emits language.changed");
+
+	events.clear();
+	currentLang = "en";
+	std::this_thread::sleep_for(std::chrono::milliseconds(260));
+	bridge.OnUiTick();
+	bool sawUpdatedLang = false;
+	bool sawUpdatedAppearance = false;
+	for (const auto& raw : events)
+	{
+		const auto evt = ParseJson(raw);
+		if (evt.Find("name") && evt.Find("name")->stringValue == "language.changed" &&
+			evt.Find("payload")->Find("language")->stringValue == "en")
+		{
+			sawUpdatedLang = true;
+		}
+		if (evt.Find("name") && evt.Find("name")->stringValue == "appearance.changed" &&
+			evt.Find("payload")->Find("language")->stringValue == "en")
+		{
+			sawUpdatedAppearance = true;
+		}
+	}
+	Check(sawUpdatedLang, "host language switch emits language.changed");
+	Check(sawUpdatedAppearance, "host language switch emits updated appearance.changed");
+}
+
 int main()
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -2084,6 +2209,7 @@ int main()
 	TestM4PortraitsAndFormation();
 	TestAsyncTrackCoverCache();
 	TestPerSlotTimingAndRootOriginProbe();
+	TestLanguageSynchronization();
 	std::printf("\nweb-panel bridge contracts: %d passed, %d failed\n", g_pass, g_fail);
 	return g_fail == 0 ? 0 : 1;
 }

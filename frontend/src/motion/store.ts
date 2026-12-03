@@ -1,5 +1,6 @@
 import { useRef, useSyncExternalStore } from 'react'
 import { getMotionBridge, setMotionBridge } from './bridge'
+import { normalizeUiLanguage, setCurrentUiLanguage, t } from './i18n'
 import {
   BridgeError,
   type CameraState,
@@ -158,6 +159,9 @@ export class MotionStore {
   }
 
   private set(partial: Partial<MotionAppState>): void {
+    if (partial.language) {
+      setCurrentUiLanguage(partial.language)
+    }
     this.state = { ...this.state, ...partial }
     for (const listener of this.listeners) listener()
   }
@@ -180,7 +184,11 @@ export class MotionStore {
     this.bridge = this.bridge ?? getMotionBridge()
     const bridge = this.bridge
     if (!bridge) {
-      this.set({ ready: true, connected: false, error: '未在 WebView2 中运行，且当前构建不提供开发 Mock。' })
+      this.set({
+        ready: true,
+        connected: false,
+        error: t(this.state.language, 'app.bridgeNotInWebView'),
+      })
       return
     }
     this.unsubs.push(
@@ -258,7 +266,15 @@ export class MotionStore {
       bridge.on('position.changed', (position) => this.set({ position })),
       bridge.on('settings.changed', (settings) => this.set({ physicsBackend: settings.physicsBackend })),
       bridge.on('import.progress', (importProgress) => this.hooks.onImportProgress(importProgress)),
-      bridge.on('appearance.changed', (appearance) => this.set({ appearance })),
+      bridge.on('appearance.changed', (appearance) =>
+        this.set({
+          appearance,
+          ...(appearance.language ? { language: normalizeUiLanguage(appearance.language) } : {}),
+        }),
+      ),
+      bridge.on('language.changed', ({ language }) =>
+        this.set({ language: normalizeUiLanguage(language) }),
+      ),
       bridge.on('bone.changed', (bone) => this.set({ bone: normalizeBoneState(bone) })),
       bridge.on('gaze.changed', (gaze) => this.set({ gaze: normalizeGazeState(gaze) })),
       bridge.on('stage.nodesChanged', (payload) =>
@@ -278,7 +294,11 @@ export class MotionStore {
       ),
       bridge.on('bridge.closed', () => {
         this.stopWatchers()
-        this.set({ connected: false, error: '原生桥已关闭', scrub: { active: false, value: 0 } })
+        this.set({
+          connected: false,
+          error: t(this.state.language, 'app.bridgeClosed'),
+          scrub: { active: false, value: 0 },
+        })
       }),
     )
     await this.performHandshake()
@@ -302,7 +322,11 @@ export class MotionStore {
       })
       if (hello.supportedMethods.includes('appearance.get')) {
         try {
-          this.set({ appearance: await bridge.request('appearance.get') })
+          const appearance = await bridge.request('appearance.get')
+          this.set({
+            appearance,
+            ...(appearance.language ? { language: normalizeUiLanguage(appearance.language) } : {}),
+          })
         } catch {
           // Appearance is optional; keep the default theme.
         }
@@ -393,6 +417,7 @@ export class MotionStore {
     if (raw.sole) this.hooks.onSoleChanged(normalizeSoleState(raw.sole))
     if (raw.solePitch) patch.solePitch = normalizeSolePitchState(raw.solePitch)
     if (raw.studio) this.hooks.onStudioChanged(normalizeStudioState(raw.studio))
+    if (typeof raw.language === 'string') patch.language = normalizeUiLanguage(raw.language)
     this.set(patch)
   }
 
@@ -431,6 +456,7 @@ export class MotionStore {
     this.bridge = null
     this.started = false
     this.state = initialState()
+    setCurrentUiLanguage(this.state.language)
     for (const listener of this.listeners) listener()
   }
 }
@@ -488,4 +514,8 @@ export function useMotionShallow<T>(selector: (state: MotionAppState) => T): T {
 
 export function useSupported(method: MotionMethodName): boolean {
   return useMotionStore((state) => state.capabilities.includes(method))
+}
+
+export function useMotionLanguage() {
+  return useMotionStore((state) => state.language)
 }

@@ -32,19 +32,26 @@ afterEach(() => {
 })
 
 describe('TransportBar', () => {
-  it('shows the stopped state and disables playback without a clip', () => {
+  it('shows the stopped state and disables playback without a clip', async () => {
+    const user = userEvent.setup()
     renderBar()
     expect(screen.getByTestId('transport-title')).toHaveTextContent('未加载曲目')
     expect(screen.getByRole('button', { name: '播放' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '预览第一帧' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '快退' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '快进' })).toBeDisabled()
     expect(screen.getByRole('slider', { name: '播放进度' })).toHaveAttribute('data-disabled', '')
     // Secondary prev/next controls are tucked inside PrecisionControlPanel, not in the center main bar
     expect(screen.queryByRole('button', { name: '上一曲' })).not.toBeInTheDocument()
+
+    // Stop & reset in precision menu is disabled when no clip is loaded
+    await user.click(screen.getByTestId('precision-control-trigger'))
+    const menu = await screen.findByTestId('precision-control-menu')
+    expect(within(menu).getByRole('menuitem', { name: '停止并复位' })).toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('plays, pauses, fast-forwards, rewinds, and stops a loaded motion', async () => {
+  it('plays, pauses, fast-forwards, rewinds, and stops a loaded motion via precision menu', async () => {
     await motionStore.selectMotion('hikari-no-saki', false)
     const user = userEvent.setup()
     renderBar()
@@ -61,7 +68,11 @@ describe('TransportBar', () => {
     await user.click(screen.getByRole('button', { name: '暂停' }))
     await waitFor(() => expect(motionStore.getState().player.state).toBe('paused'))
 
-    await user.click(screen.getByRole('button', { name: '停止' }))
+    await user.click(screen.getByTestId('precision-control-trigger'))
+    const menu = await screen.findByTestId('precision-control-menu')
+    const stopItem = within(menu).getByRole('menuitem', { name: '停止并复位' })
+    expect(stopItem).not.toHaveAttribute('aria-disabled', 'true')
+    await user.click(stopItem)
     await waitFor(() => expect(motionStore.getState().player.state).toBe('stopped'))
   })
 
@@ -184,7 +195,7 @@ describe('TransportBar', () => {
     const user = userEvent.setup()
     renderBar()
     await user.click(screen.getByRole('button', { name: '音量控制' }))
-    const slider = await screen.findByRole('slider', { name: '音乐音量' })
+    const slider = await screen.findByRole('slider', { name: '音频音量' })
     expect(slider).toHaveAttribute('aria-orientation', 'vertical')
     slider.focus()
     await user.keyboard('{ArrowDown}')
@@ -222,6 +233,47 @@ describe('TransportBar', () => {
     expect(screen.getByTestId('audio-effect-badge')).toHaveTextContent('演唱会现场')
   })
 
+  it('defaults to auto clock mode, hides manual clock sources, and switches effective clock on audio/lease changes', async () => {
+    const user = userEvent.setup()
+    await motionStore.selectMotion('hikari-no-saki', false)
+    renderBar()
+
+    expect(motionStore.getState().clock.autoMode).toBe(true)
+    expect(motionStore.getState().clock.effectiveSource).toBe('audio')
+
+    await user.click(screen.getByTestId('precision-control-trigger'))
+    const menu = await screen.findByTestId('precision-control-menu')
+    const clockSubTrigger = within(menu).getByTestId('clock-mode-trigger')
+    expect(clockSubTrigger).toHaveTextContent('自动')
+    act(() => clockSubTrigger.focus())
+    await user.keyboard('{ArrowRight}')
+
+    const autoItem = await screen.findByTestId('run-mode-auto')
+    expect(autoItem).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByTestId('clock-source-audio')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('clock-source-engine_delta')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('clock-source-fixed_step')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('clock-source-external')).not.toBeInTheDocument()
+    expect(screen.getByTestId('clock-auto-effective')).toHaveTextContent('音频主时钟')
+
+    await motionStore.selectMotion('practice-room', false)
+    await waitFor(() => expect(motionStore.getState().clock.effectiveSource).toBe('engine_delta'))
+    expect(screen.getByTestId('clock-auto-effective')).toHaveTextContent('引擎帧间隔')
+
+    act(() => {
+      bridge.push('clock.changed', {
+        ...motionStore.getState().clock,
+        autoMode: true,
+        runMode: 'recording',
+        effectiveSource: 'external',
+        leaseId: 7,
+        leaseOwner: 'VideoExporter',
+      })
+    })
+    await waitFor(() => expect(screen.getByTestId('clock-auto-effective')).toHaveTextContent('外部时钟'))
+    expect(screen.getByTestId('run-mode-auto')).toHaveAttribute('aria-disabled', 'true')
+  })
+
   it('toggles realtime/recording play mode and clock source in precision clock submenu', async () => {
     const user = userEvent.setup()
     renderBar()
@@ -234,11 +286,16 @@ describe('TransportBar', () => {
     const recordingItem = await screen.findByTestId('run-mode-recording')
     await user.click(recordingItem)
     await waitFor(() => expect(motionStore.getState().clock.runMode).toBe('recording'))
+    expect(motionStore.getState().clock.autoMode).toBe(false)
     expect(screen.getByTestId('transport-recording-badge')).toHaveTextContent('供录制')
 
     await user.click(screen.getByTestId('clock-source-engine_delta'))
     await waitFor(() => expect(motionStore.getState().clock.configuredSource).toBe('engine_delta'))
     expect(screen.getByRole('menuitemradio', { name: '60 fps' })).toBeInTheDocument()
+
+    await user.click(screen.getByTestId('run-mode-auto'))
+    await waitFor(() => expect(motionStore.getState().clock.autoMode).toBe(true))
+    expect(screen.queryByTestId('clock-source-engine_delta')).not.toBeInTheDocument()
   })
 
   it('renders embedded track cover image in TransportBar when available and keeps cover across track switch and refresh', async () => {

@@ -1,3 +1,5 @@
+export type UiLanguage = 'en' | 'zh-CN' | 'zh-TW' | 'ja'
+
 export interface Vector3 {
   x: number
   y: number
@@ -7,9 +9,11 @@ export interface Vector3 {
 export type PlaybackStatus = 'stopped' | 'playing' | 'paused' | 'preview'
 
 export type ClockRunMode = 'realtime' | 'recording'
+export type ClockSelectionMode = 'auto' | ClockRunMode
 export type ClockSource = 'audio' | 'engine_delta' | 'fixed_step' | 'external'
 
 export interface ClockState {
+  autoMode: boolean
   runMode: ClockRunMode
   configuredSource: ClockSource
   effectiveSource: ClockSource
@@ -291,6 +295,7 @@ export interface MotionAppearance {
   uiScale: number
   dpiScale: number
   scaleLimited: boolean
+  language?: UiLanguage
 }
 
 export interface MotionStateSnapshot {
@@ -312,6 +317,7 @@ export interface MotionStateSnapshot {
   motionsRoot: string
   clock?: ClockState
   audioEffect?: AudioEffectState
+  language?: UiLanguage
 }
 
 export interface MotionHello {

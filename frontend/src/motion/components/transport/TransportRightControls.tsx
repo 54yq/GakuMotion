@@ -13,8 +13,9 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Slider } from '@/components/ui/slider'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import { CAMERA_MODES, PLAYBACK_SPEEDS, type AudioEffectState } from '../../protocol'
-import { motionStore } from '../../store'
+import { cameraModeLabel, localizeAudioEffectName, t } from '../../i18n'
+import { PLAYBACK_SPEEDS, type AudioEffectState } from '../../protocol'
+import { motionStore, useMotionLanguage } from '../../store'
 import { PrecisionControlPanel } from '../PrecisionControlPanel'
 import { PendingBadge } from '../Unsupported'
 
@@ -57,6 +58,7 @@ export function TransportRightControls({
   const [speedOpen, setSpeedOpen] = React.useState(false)
   const [volumeOpen, setVolumeOpen] = React.useState(false)
   const lastVolumeRef = React.useRef<number>(100)
+  const lang = useMotionLanguage()
 
   const volumePercent = Math.round(volume * 100)
   React.useEffect(() => {
@@ -64,8 +66,15 @@ export function TransportRightControls({
   }, [volumePercent])
 
   const activeEffectPreset = React.useMemo(
-    () => audioEffect.presets.find((p) => p.id === audioEffect.activeId) ?? audioEffect.presets[0] ?? { id: 'flat', name: '原声', category: 'flat', description: '' },
-    [audioEffect.presets, audioEffect.activeId],
+    () =>
+      audioEffect.presets.find((p) => p.id === audioEffect.activeId) ??
+      audioEffect.presets[0] ?? {
+        id: 'flat',
+        name: t(lang, 'transport.audioEffectOriginal'),
+        category: 'flat',
+        description: '',
+      },
+    [audioEffect.presets, audioEffect.activeId, lang],
   )
   const effectModified = audioEffect.activeId !== 'off' && audioEffect.activeId !== 'flat'
   const showVolumeNotice = musicVolumeSupport < 0 || musicVolumeNotice !== ''
@@ -81,10 +90,14 @@ export function TransportRightControls({
             render={
               <button
                 type="button"
-                aria-label="音效预设"
+                aria-label={t(lang, 'transport.audioEffectAria')}
                 data-testid="audio-effect-badge"
                 disabled={!supports('audioEffect.set')}
-                title={audioEffect.available ? `音效：${activeEffectPreset.name}` : '未加载 GakuAudio 音效插件'}
+                title={
+                  audioEffect.available
+                    ? localizeAudioEffectName(lang, activeEffectPreset.id, activeEffectPreset.name)
+                    : t(lang, 'transport.audioEffectUnavailable')
+                }
                 className={cn(
                   'inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[4px] border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50',
                   effectModified && audioEffect.available
@@ -93,14 +106,14 @@ export function TransportRightControls({
                 )}
               >
                 <RiMusic2Fill className="size-3.5 shrink-0" />
-                <span>{activeEffectPreset.name}</span>
+                <span>{localizeAudioEffectName(lang, activeEffectPreset.id, activeEffectPreset.name)}</span>
               </button>
             }
           />
           <PopoverContent side="top" align="end" className="w-44 p-1">
             <div className="flex items-center justify-between px-2.5 py-1.5 text-micro font-medium text-muted-foreground">
-              <span>音效环境预设</span>
-              {!audioEffect.available && <span className="text-amber-500">未加载</span>}
+              <span>{t(lang, 'transport.audioEffectMenuTitle')}</span>
+              {!audioEffect.available && <span className="text-warning">{t(lang, 'transport.notLoadedShort')}</span>}
             </div>
             {audioEffect.presets.map((preset) => {
               const active = audioEffect.activeId === preset.id
@@ -120,7 +133,7 @@ export function TransportRightControls({
                     active ? 'font-semibold text-primary' : 'text-foreground',
                   )}
                 >
-                  <span className="truncate">{preset.name}</span>
+                  <span className="truncate">{localizeAudioEffectName(lang, preset.id, preset.name)}</span>
                   {active && <RiCheckFill className="size-3.5 shrink-0 text-primary" />}
                 </button>
               )
@@ -129,30 +142,33 @@ export function TransportRightControls({
         </Popover>
       </div>
 
-      {/* Compact Camera Mode Badge (NetEase right-side badge aesthetic) */}
+      {/* Compact Camera Mode Badge */}
       <div className="flex items-center gap-1">
         <Popover open={cameraOpen} onOpenChange={setCameraOpen}>
           <PopoverTrigger
             render={
               <button
                 type="button"
-                aria-label="镜头快捷模式"
+                aria-label={t(lang, 'transport.cameraQuickAria')}
                 data-testid="camera-mode-badge"
                 disabled={!supports('camera.set')}
                 className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[4px] border border-border bg-background/70 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               >
                 <RiCameraFill className="size-3.5 shrink-0" />
-                <span>{CAMERA_MODES[cameraModeIndex] ?? 'VMD'}</span>
+                <span>{cameraModeLabel(lang, cameraModeIndex)}</span>
               </button>
             }
           />
           <PopoverContent side="top" align="end" className="w-40 p-1">
-            <div className="px-2.5 py-1.5 text-micro font-medium text-muted-foreground">镜头模式</div>
-            {CAMERA_MODES.map((label, index) => {
+            <div className="px-2.5 py-1.5 text-micro font-medium text-muted-foreground">
+              {t(lang, 'transport.cameraModeTitle')}
+            </div>
+            {[0, 1, 2, 3].map((index) => {
+              const label = cameraModeLabel(lang, index)
               const active = cameraModeIndex === index
               return (
                 <button
-                  key={label}
+                  key={index}
                   type="button"
                   role="menuitemradio"
                   aria-checked={active}
@@ -173,21 +189,21 @@ export function TransportRightControls({
           </PopoverContent>
         </Popover>
         {cameraPending && (
-          <span className="size-2 animate-pulse rounded-full bg-primary" title="正在应用镜头设置" />
+          <span className="size-2 animate-pulse rounded-full bg-primary" title={t(lang, 'transport.cameraApplying')} />
         )}
         {!supports('camera.set') && <PendingBadge />}
       </div>
 
-      {/* Speed Icon Only (Tooltip shows current value) */}
+      {/* Speed Icon Only */}
       <Popover open={speedOpen} onOpenChange={setSpeedOpen}>
-        <IconTooltip label={`播放倍速: ${speed.toFixed(2)}x`}>
+        <IconTooltip label={t(lang, 'transport.speedTooltip', { speed: speed.toFixed(2) })}>
           <PopoverTrigger
             render={
               <Button
                 type="button"
                 variant={speedModified ? 'secondary' : 'ghost'}
                 size="icon"
-                aria-label="播放速度"
+                aria-label={t(lang, 'transport.speedAria')}
                 className={cn(
                   'size-8 rounded-md',
                   speedModified ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
@@ -200,7 +216,7 @@ export function TransportRightControls({
         </IconTooltip>
         <PopoverContent side="top" align="end" className="w-60 space-y-2.5 p-3">
           <div className="flex items-center justify-between text-sm">
-            <span className="font-semibold">播放倍速</span>
+            <span className="font-semibold">{t(lang, 'transport.speedLabel')}</span>
             <span className="font-semibold tabular-nums text-primary">{speed.toFixed(2)}x</span>
           </div>
           <div className="grid grid-cols-3 gap-1.5">
@@ -226,7 +242,7 @@ export function TransportRightControls({
           </div>
           <div className="flex items-center gap-2 pt-0.5">
             <Slider
-              aria-label="快捷倍速"
+              aria-label={t(lang, 'transport.fineSpeedAria')}
               min={0.1}
               max={3}
               step={0.05}
@@ -240,14 +256,14 @@ export function TransportRightControls({
 
       {/* Volume Icon Only + Vertical Volume Popover */}
       <Popover open={volumeOpen} onOpenChange={setVolumeOpen}>
-        <IconTooltip label={`音乐音量: ${volumePercent}%`}>
+        <IconTooltip label={t(lang, 'transport.volumeTooltip', { percent: volumePercent })}>
           <PopoverTrigger
             render={
               <Button
                 type="button"
                 variant={showVolumeNotice ? 'outline' : 'ghost'}
                 size="icon"
-                aria-label="音量控制"
+                aria-label={t(lang, 'transport.volumeAria')}
                 className={cn(
                   'size-8 rounded-md',
                   showVolumeNotice ? 'text-warning' : 'text-muted-foreground hover:text-foreground',
@@ -269,7 +285,7 @@ export function TransportRightControls({
           <div className="flex h-28 w-full items-center justify-center py-1">
             <Slider
               orientation="vertical"
-              aria-label="音乐音量"
+              aria-label={t(lang, 'transport.volumeSliderAria')}
               min={0}
               max={100}
               step={1}
@@ -287,7 +303,7 @@ export function TransportRightControls({
             variant="ghost"
             size="icon"
             className="size-8 shrink-0 rounded-md"
-            aria-label={volumePercent === 0 ? '取消静音' : '静音'}
+            aria-label={volumePercent === 0 ? t(lang, 'transport.unmute') : t(lang, 'transport.mute')}
             disabled={!supports('player.setVolume')}
             onClick={() => {
               const next = volumePercent === 0 ? lastVolumeRef.current || 100 : 0
@@ -299,7 +315,7 @@ export function TransportRightControls({
           {showVolumeNotice && (
             <p className="border-t border-border/60 pt-1.5 text-center text-xs leading-snug text-warning">
               {musicVolumeSupport < 0
-                ? '当前音乐后端不支持独立音量，音乐仍以原音量播放。'
+                ? t(lang, 'transport.volumeUnsupported')
                 : musicVolumeNotice}
             </p>
           )}

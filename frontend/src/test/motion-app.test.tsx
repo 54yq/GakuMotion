@@ -33,7 +33,7 @@ describe('MotionApp shell', () => {
     for (const label of ['曲库', '动作', '镜头', '舞台', '设置']) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument()
     }
-    expect(screen.queryByRole('button', { name: '[开发]' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '开发' })).not.toBeInTheDocument()
     expect(screen.getByTestId('motion-status-bar')).toHaveTextContent('曲目: 未加载曲目')
     expect(screen.getByTestId('motion-status-bar')).toHaveTextContent('摄影棚 A')
   })
@@ -66,7 +66,7 @@ describe('MotionApp shell', () => {
     await user.click(screen.getByRole('button', { name: '设置' }))
     expect(screen.getByTestId('settings-page')).toBeInTheDocument()
     await user.click(screen.getByRole('switch', { name: '开发者模式' }))
-    await user.click(screen.getByRole('button', { name: '[开发]' }))
+    await user.click(screen.getByRole('button', { name: '开发' }))
     expect(screen.getByTestId('developer-page')).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: '动作' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: '遥测与诊断' })).toBeInTheDocument()
@@ -142,5 +142,22 @@ describe('MotionApp shell', () => {
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: '重新连接' }))
     await waitFor(() => expect(screen.getByTestId('library-page')).toBeInTheDocument())
+  })
+
+  it('syncs UI language and document.documentElement.lang on language.changed', async () => {
+    render(<MotionApp />)
+    expect(screen.getByRole('button', { name: '曲库' })).toBeInTheDocument()
+
+    bridge.push('language.changed', { language: 'en' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Library' })).toBeInTheDocument())
+    expect(document.documentElement.lang).toBe('en')
+
+    bridge.push('language.changed', { language: 'ja' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'ライブラリ' })).toBeInTheDocument())
+    expect(document.documentElement.lang).toBe('ja')
+
+    bridge.push('language.changed', { language: 'zh-TW' })
+    await waitFor(() => expect(screen.getByRole('button', { name: '曲庫' })).toBeInTheDocument())
+    expect(document.documentElement.lang).toBe('zh-TW')
   })
 })

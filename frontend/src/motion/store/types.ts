@@ -42,6 +42,7 @@ import {
   type StudioSettings,
   type StudioState,
   type TelemetrySnapshot,
+  type UiLanguage,
   type Vector3,
   type VmdProbe,
 } from '../protocol'
@@ -251,6 +252,7 @@ export interface MotionAppState {
   importProgress: ImportProgress | null
   motionsRoot: string
   appearance: MotionAppearance | null
+  language: UiLanguage
   // ---- Phase 2 domain snapshots ----
   bone: BoneState
   gaze: GazeState
@@ -340,6 +342,7 @@ export function initialState(): MotionAppState {
     importProgress: null,
     motionsRoot: 'gakumas-local/motions',
     appearance: null,
+    language: 'zh-CN',
     bone: { masterEnabled: true, overrides: [], notice: '' },
     gaze: {
       settings: { ...DEFAULT_GAZE_SETTINGS },

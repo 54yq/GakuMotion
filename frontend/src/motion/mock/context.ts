@@ -36,6 +36,7 @@ import {
   type StageNode,
   type StageState,
   type StudioState,
+  type UiLanguage,
 } from '../protocol'
 import type { MockCapabilityProfile } from './capabilities'
 import {
@@ -49,6 +50,7 @@ import {
 export interface MockRuntimeState {
   capabilityProfile: MockCapabilityProfile
   appearanceState: MotionAppearance
+  language: UiLanguage
   closed: boolean
   sessionId: number
   seq: number
@@ -103,7 +105,8 @@ export function createInitialMockState(capabilityProfile: MockCapabilityProfile)
   }
   return {
     capabilityProfile,
-    appearanceState: { theme: 0, uiScale: 1, dpiScale: 1, scaleLimited: false },
+    appearanceState: { theme: 0, uiScale: 1, dpiScale: 1, scaleLimited: false, language: 'zh-CN' },
+    language: 'zh-CN',
     closed: false,
     sessionId: 1,
     seq: 0,

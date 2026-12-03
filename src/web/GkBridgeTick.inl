@@ -294,6 +294,7 @@ namespace GakuMotion::webpanel
 		lastPlayerVolume_ = 1.0f;
 		lastPlayerPlaylistMode_ = {};
 		lastClockSnapshot_ = {};
+		lastClockAutoMode_ = true;
 		lastClockSnapshotValid_ = false;
 		lastLibRev_ = 0;
 		lastLibCount_ = 0;
@@ -334,6 +335,8 @@ namespace GakuMotion::webpanel
 		lastImportKey_.clear();
 		lastAppearanceTheme_ = -1;
 		lastAppearanceUiScale_ = -1.0f;
+		lastAppearanceLanguage_.clear();
+		lastHostLanguage_.clear();
 		lastGazeMode_ = -1;
 		lastGazeDesktop_ = true;
 		lastGazeEye_ = 0.0f;
@@ -463,7 +466,9 @@ namespace GakuMotion::webpanel
 		bool studioDirty = false;
 		bool experimentsDirty = false;
 		bool appearanceDirty = false;
+		bool languageDirty = false;
 		bool audioEffectDirty = false;
+		std::string currentLanguage;
 
 		const bool baseline = baselinePending_;
 		{
@@ -518,7 +523,9 @@ namespace GakuMotion::webpanel
 
 			GakuMotionClockSnapshotV1 clockSnap{};
 			core_.ReadClockSnapshot(&clockSnap, false);
+			const bool clockAutoMode = core_.player.clockConfig.autoMode;
 			const bool clockMetaChanged = !lastClockSnapshotValid_ || baseline ||
+				clockAutoMode != lastClockAutoMode_ ||
 				clockSnap.runMode != lastClockSnapshot_.runMode ||
 				clockSnap.configuredSource != lastClockSnapshot_.configuredSource ||
 				clockSnap.effectiveSource != lastClockSnapshot_.effectiveSource ||
@@ -535,6 +542,7 @@ namespace GakuMotion::webpanel
 			if (needClockJson)
 			{
 				lastClockSnapshot_ = clockSnap;
+				lastClockAutoMode_ = clockAutoMode;
 				lastClockSnapshotValid_ = true;
 				clock = ClockJsonLocked(&clockMeta);
 			}
@@ -928,14 +936,23 @@ namespace GakuMotion::webpanel
 		{
 			AppearanceInfo appInfo;
 			if (hooks_.appearance) appInfo = hooks_.appearance();
+			currentLanguage = ResolveHostLanguage();
+			appInfo.language = currentLanguage;
 			appearanceDirty = baseline || lastAppearance_.empty() ||
 				appInfo.theme != lastAppearanceTheme_ ||
-				!detail_tick::SameFloat(appInfo.uiScale, lastAppearanceUiScale_);
+				!detail_tick::SameFloat(appInfo.uiScale, lastAppearanceUiScale_) ||
+				currentLanguage != lastAppearanceLanguage_;
 			if (appearanceDirty)
 			{
 				lastAppearanceTheme_ = appInfo.theme;
 				lastAppearanceUiScale_ = appInfo.uiScale;
+				lastAppearanceLanguage_ = currentLanguage;
 				appearance = BuildAppearanceJsonFromInfo(appInfo);
+			}
+			languageDirty = baseline || lastHostLanguage_.empty() || currentLanguage != lastHostLanguage_;
+			if (languageDirty)
+			{
+				lastHostLanguage_ = currentLanguage;
 			}
 
 			const bool forceAudioRefresh = forceAudioEffectRefresh_.exchange(false, std::memory_order_acq_rel);
@@ -1025,6 +1042,7 @@ namespace GakuMotion::webpanel
 			if (importProgressDirty && importProgress != "null")
 				emitChanged("import.progress", importProgress, lastImportProgress_);
 			if (appearanceDirty) emitChanged("appearance.changed", appearance, lastAppearance_);
+			if (languageDirty) Emit("language.changed", "{\"language\":" + JString(currentLanguage) + "}");
 			if (gazeDirty) emitChanged("gaze.changed", gaze, lastGaze_);
 			if (boneDirty) emitChanged("bone.changed", bone, lastBone_);
 			if (soleDirty) emitChanged("sole.changed", sole, lastSole_);

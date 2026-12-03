@@ -227,6 +227,8 @@ namespace GakuMotion::webpanel
 		static const char* MikuStatusText(MikuFitDecision decision);
 		std::string ExperimentsJsonLocked() const;
 		std::string TelemetryJsonLocked() const;
+		static std::string NormalizeLanguageTag(const std::string& lang);
+		std::string ResolveHostLanguage() const;
 		static std::string BuildAppearanceJsonFromInfo(const AppearanceInfo& info);
 		std::string BuildAppearanceJson() const;
 		std::string ClockJsonLocked(std::string* outMeta = nullptr) const;
@@ -328,6 +330,7 @@ namespace GakuMotion::webpanel
 		float lastPlayerVolume_{1.0f};
 		PlaylistMode lastPlayerPlaylistMode_{};
 		GakuMotionClockSnapshotV1 lastClockSnapshot_{};
+		bool lastClockAutoMode_{true};
 		bool lastClockSnapshotValid_{false};
 
 		uint64_t lastLibRev_{0};
@@ -379,6 +382,8 @@ namespace GakuMotion::webpanel
 
 		int lastAppearanceTheme_{-1};
 		float lastAppearanceUiScale_{-1.0f};
+		std::string lastAppearanceLanguage_;
+		std::string lastHostLanguage_;
 
 		int lastGazeMode_{-1};
 		bool lastGazeDesktop_{true};

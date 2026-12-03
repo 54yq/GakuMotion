@@ -4,12 +4,12 @@ import {
   RiRefreshFill,
   RiSkipBackFill,
   RiSkipForwardFill,
+  RiStopFill,
 } from '@remixicon/react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -28,18 +28,14 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
-import type { ClockRunMode, ClockSource } from '../protocol'
-import { motionStore, useMotionStore } from '../store'
+import { clockSourceLabel, t } from '../i18n'
+import type { ClockSelectionMode, ClockSource } from '../protocol'
+import { motionStore, useMotionLanguage, useMotionStore } from '../store'
 import { formatTransportTime, framePosition, validTimeline } from '../time'
 
 const SEEK_STEP_OPTIONS = [1, 5, 10, 15] as const
 const FINE_SPEED_PRESETS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const
-const CLOCK_SOURCE_OPTIONS: ReadonlyArray<readonly [ClockSource, string]> = [
-  ['audio', '音频主时钟'],
-  ['engine_delta', '引擎帧间隔'],
-  ['fixed_step', '固定步进'],
-  ['external', '外部时钟'],
-]
+const CLOCK_SOURCE_IDS: readonly ClockSource[] = ['audio', 'engine_delta', 'fixed_step', 'external']
 const STEP_FPS_OPTIONS = [30, 60, 120] as const
 
 function formatSpeedPreset(value: number): string {
@@ -58,6 +54,7 @@ function PrecisionControlMenuBody({
   const loaded = useMotionStore((state) => state.loaded)
   const libraryEmpty = useMotionStore((state) => state.library.entries.length === 0)
   const seekStepSeconds = useMotionStore((state) => state.seekStepSeconds)
+  const lang = useMotionLanguage()
 
   const hasClip = validTimeline(player.totalFrames, player.fps)
   const framePos = hasClip ? framePosition(player.time, player.fps, player.totalFrames) : 0
@@ -76,58 +73,66 @@ function PrecisionControlMenuBody({
       <DropdownMenuLabel className="tabular-nums" data-testid="transport-frame-info">
         {hasClip
           ? framePos === Math.floor(framePos)
-            ? `动作帧 ${Math.floor(framePos)} / ${maxFrame} · ${Number(player.fps.toPrecision(6))} fps`
-            : `帧间 ${framePos.toFixed(3)} / ${maxFrame} · ${Number(player.fps.toPrecision(6))} fps`
-          : '尚未加载演出曲目'}
+            ? t(lang, 'precision.framePos', {
+                frame: Math.floor(framePos),
+                max: maxFrame,
+                fps: Number(player.fps.toPrecision(6)),
+              })
+            : t(lang, 'precision.subFramePos', {
+                frame: framePos.toFixed(3),
+                max: maxFrame,
+                fps: Number(player.fps.toPrecision(6)),
+              })
+          : t(lang, 'precision.notLoaded')}
       </DropdownMenuLabel>
       <DropdownMenuSeparator />
 
-      {/* 逐帧定位 */}
+      {/* Frame stepping */}
       <DropdownMenuSub>
         <DropdownMenuSubTrigger data-testid="precision-frame-submenu-trigger">
-          逐帧定位
+          {t(lang, 'precision.frameStepping')}
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="w-48">
           <DropdownMenuItem
             disabled={!hasClip || !supports('player.seekFrame')}
             onClick={() => void motionStore.seekFrame('0')}
           >
-            首帧
+            {t(lang, 'precision.firstFrame')}
           </DropdownMenuItem>
           <DropdownMenuItem
             closeOnClick={false}
             disabled={!hasClip || !supports('player.stepFrame')}
             onClick={() => void motionStore.stepFrame(-1)}
           >
-            上一帧
+            {t(lang, 'precision.prevFrame')}
           </DropdownMenuItem>
           <DropdownMenuItem
             closeOnClick={false}
             disabled={!hasClip || !supports('player.stepFrame')}
             onClick={() => void motionStore.stepFrame(1)}
           >
-            下一帧
+            {t(lang, 'precision.nextFrame')}
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled={!hasClip || !supports('player.seekFrame')}
             onClick={() => void motionStore.seekFrame(String(maxFrame))}
           >
-            末帧
+            {t(lang, 'precision.lastFrame')}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
             disabled={!hasClip || (!supports('player.seek') && !supports('player.seekFrame'))}
             onClick={onOpenJumpDialog}
           >
-            精确时间 / 帧号跳转…
+            {t(lang, 'precision.openJump')}
           </DropdownMenuItem>
         </DropdownMenuSubContent>
       </DropdownMenuSub>
 
-      {/* 快进/快退步长 */}
+      {/* Seek step */}
       <DropdownMenuSub>
         <DropdownMenuSubTrigger data-testid="precision-step-submenu-trigger">
-          <span>快进/快退步长</span>
+          <span>{t(lang, 'precision.seekStep')}</span>
           <span className="ml-auto text-xs tabular-nums text-muted-foreground">{seekStepSeconds}s</span>
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="w-36">
@@ -144,15 +149,15 @@ function PrecisionControlMenuBody({
         </DropdownMenuSubContent>
       </DropdownMenuSub>
 
-      {/* 精细倍速调节 */}
+      {/* Fine speed */}
       <DropdownMenuSub>
         <DropdownMenuSubTrigger data-testid="precision-speed-submenu-trigger">
-          <span>精细倍速调节</span>
+          <span>{t(lang, 'precision.fineSpeed')}</span>
           <span className="ml-auto text-xs tabular-nums text-primary">{player.speed.toFixed(2)}x</span>
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="w-44">
           <DropdownMenuLabel className="flex items-center justify-between gap-2">
-            <span>当前倍速</span>
+            <span>{t(lang, 'precision.currentSpeed')}</span>
             <span className="tabular-nums text-primary">{player.speed.toFixed(2)}x</span>
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
@@ -174,7 +179,7 @@ function PrecisionControlMenuBody({
             disabled={!supports('player.setSpeed') || Math.abs(player.speed - 1) < 0.001}
             onClick={() => void motionStore.setSpeed(1)}
           >
-            恢复 1.0x
+            {t(lang, 'precision.resetSpeed')}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuRadioGroup
@@ -192,83 +197,108 @@ function PrecisionControlMenuBody({
         </DropdownMenuSubContent>
       </DropdownMenuSub>
 
-      {/* 播放与时钟模式 */}
+      {/* Playback & clock mode */}
       <DropdownMenuSub>
         <DropdownMenuSubTrigger data-testid="clock-mode-trigger">
-          <span>播放与时钟模式</span>
+          <span>{t(lang, 'precision.clockMode')}</span>
           <span className="ml-auto text-xs text-muted-foreground">
-            {clock.runMode === 'recording' ? '供录制' : '实时'}
+            {clock.leaseId > 0 || (!clock.autoMode && clock.runMode === 'recording')
+              ? t(lang, 'precision.runRecording')
+              : clock.autoMode
+                ? t(lang, 'precision.runAuto')
+                : t(lang, 'precision.runRealtime')}
           </span>
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="w-48" data-testid="clock-mode-section">
           {clock.leaseId > 0 && (
             <>
-              <DropdownMenuLabel className="text-amber-600 dark:text-amber-400">
-                {clock.leaseOwner || '录制插件'} 接管中
+              <DropdownMenuLabel className="text-warning">
+                {t(lang, 'precision.leaseOwner', {
+                  owner: clock.leaseOwner || t(lang, 'precision.leaseDefaultOwner'),
+                })}
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
             </>
           )}
-          <DropdownMenuLabel>运行模式</DropdownMenuLabel>
+          <DropdownMenuLabel>{t(lang, 'precision.runModeLabel')}</DropdownMenuLabel>
           <DropdownMenuRadioGroup
-            value={clock.runMode}
-            onValueChange={(value) => void motionStore.setClockRunMode(value as ClockRunMode)}
+            value={clock.autoMode ? 'auto' : clock.runMode}
+            onValueChange={(value) => void motionStore.setClockRunMode(value as ClockSelectionMode)}
           >
+            <DropdownMenuRadioItem
+              value="auto"
+              data-testid="run-mode-auto"
+              disabled={!supports('clock.setRunMode') || clock.leaseId > 0}
+            >
+              {t(lang, 'precision.runAutoFull')}
+            </DropdownMenuRadioItem>
             <DropdownMenuRadioItem
               value="realtime"
               data-testid="run-mode-realtime"
               disabled={!supports('clock.setRunMode') || clock.leaseId > 0}
             >
-              实时模式
+              {t(lang, 'precision.runRealtimeFull')}
             </DropdownMenuRadioItem>
             <DropdownMenuRadioItem
               value="recording"
               data-testid="run-mode-recording"
               disabled={!supports('clock.setRunMode') || clock.leaseId > 0}
             >
-              供录制模式
+              {t(lang, 'precision.runRecordingFull')}
             </DropdownMenuRadioItem>
           </DropdownMenuRadioGroup>
 
           <DropdownMenuSeparator />
-          <DropdownMenuLabel>时钟源</DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={clock.configuredSource}
-            onValueChange={(value) => void motionStore.configureClock({ source: value as ClockSource })}
-          >
-            {CLOCK_SOURCE_OPTIONS.map(([sourceId, label]) => (
-              <DropdownMenuRadioItem
-                key={sourceId}
-                value={sourceId}
-                data-testid={`clock-source-${sourceId}`}
-                disabled={clockDisabled}
-              >
-                {label}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-
-          {(clock.runMode === 'recording' || clock.configuredSource === 'fixed_step') && (
+          {clock.autoMode ? (
+            <DropdownMenuLabel
+              className="flex items-center justify-between gap-2 font-normal text-muted-foreground"
+              data-testid="clock-auto-effective"
+            >
+              <span>{t(lang, 'precision.clockSourceLabel')}</span>
+              <span className="text-foreground">{clockSourceLabel(lang, clock.effectiveSource)}</span>
+            </DropdownMenuLabel>
+          ) : (
             <>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel>步进帧率</DropdownMenuLabel>
+              <DropdownMenuLabel>{t(lang, 'precision.clockSourceLabel')}</DropdownMenuLabel>
               <DropdownMenuRadioGroup
-                value={clock.fpsDenominator === 1 ? clock.fpsNumerator : 0}
-                onValueChange={(value) =>
-                  void motionStore.configureClock({ fpsNumerator: Number(value), fpsDenominator: 1 })
-                }
+                value={clock.configuredSource}
+                onValueChange={(value) => void motionStore.configureClock({ source: value as ClockSource })}
               >
-                {STEP_FPS_OPTIONS.map((fpsVal) => (
+                {CLOCK_SOURCE_IDS.map((sourceId) => (
                   <DropdownMenuRadioItem
-                    key={fpsVal}
-                    value={fpsVal}
-                    className="tabular-nums"
+                    key={sourceId}
+                    value={sourceId}
+                    data-testid={`clock-source-${sourceId}`}
                     disabled={clockDisabled}
                   >
-                    {fpsVal} fps
+                    {clockSourceLabel(lang, sourceId)}
                   </DropdownMenuRadioItem>
                 ))}
               </DropdownMenuRadioGroup>
+
+              {(clock.runMode === 'recording' || clock.configuredSource === 'fixed_step') && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel>{t(lang, 'precision.stepFps')}</DropdownMenuLabel>
+                  <DropdownMenuRadioGroup
+                    value={clock.fpsDenominator === 1 ? clock.fpsNumerator : 0}
+                    onValueChange={(value) =>
+                      void motionStore.configureClock({ fpsNumerator: Number(value), fpsDenominator: 1 })
+                    }
+                  >
+                    {STEP_FPS_OPTIONS.map((fpsVal) => (
+                      <DropdownMenuRadioItem
+                        key={fpsVal}
+                        value={fpsVal}
+                        className="tabular-nums"
+                        disabled={clockDisabled}
+                      >
+                        {fpsVal} fps
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </>
+              )}
             </>
           )}
         </DropdownMenuSubContent>
@@ -276,29 +306,36 @@ function PrecisionControlMenuBody({
 
       <DropdownMenuSeparator />
 
-      {/* 曲目控制 */}
+      {/* Track control */}
       <DropdownMenuGroup>
-        <DropdownMenuLabel>曲目控制</DropdownMenuLabel>
+        <DropdownMenuLabel>{t(lang, 'precision.trackControl')}</DropdownMenuLabel>
         <DropdownMenuItem
           disabled={libraryEmpty || !supports('player.cycle')}
           onClick={() => void motionStore.cycle(-1)}
         >
           <RiSkipBackFill className="mr-2 size-3.5 text-muted-foreground" />
-          上一曲
+          {t(lang, 'precision.prevTrack')}
         </DropdownMenuItem>
         <DropdownMenuItem
           disabled={libraryEmpty || !supports('player.cycle')}
           onClick={() => void motionStore.cycle(1)}
         >
           <RiSkipForwardFill className="mr-2 size-3.5 text-muted-foreground" />
-          下一曲
+          {t(lang, 'precision.nextTrack')}
         </DropdownMenuItem>
         <DropdownMenuItem
           disabled={loaded.motionKey === '' || loaded.sourceMissing || !supports('player.reload')}
           onClick={() => void motionStore.reloadMotion()}
         >
           <RiRefreshFill className="mr-2 size-3.5 text-muted-foreground" />
-          重载当前曲目
+          {t(lang, 'precision.reloadTrack')}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={loaded.motionKey === '' || !hasClip || !supports('player.stop')}
+          onClick={() => void motionStore.stop()}
+        >
+          <RiStopFill className="mr-2 size-3.5 text-muted-foreground" />
+          {t(lang, 'precision.stopTrack')}
         </DropdownMenuItem>
       </DropdownMenuGroup>
     </>
@@ -314,6 +351,7 @@ function PrecisionJumpDialogBody({
 }) {
   const player = useMotionStore((state) => state.player)
   const loaded = useMotionStore((state) => state.loaded)
+  const lang = useMotionLanguage()
 
   const hasClip = validTimeline(player.totalFrames, player.fps)
   const framePos = hasClip ? framePosition(player.time, player.fps, player.totalFrames) : 0
@@ -353,22 +391,25 @@ function PrecisionJumpDialogBody({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
           <label className="text-xs text-muted-foreground" htmlFor="precision-jump-time-input">
-            时间 (秒或 mm:ss.mmm)
+            {t(lang, 'precision.timeInputLabel')}
           </label>
           <div className="flex gap-1.5">
             <Input
               id="precision-jump-time-input"
               className="h-8 px-2 text-xs tabular-nums"
-              aria-label="时间定位"
+              aria-label={t(lang, 'precision.timeInputAria')}
               value={timeText}
               disabled={!hasClip || !supports('player.seek')}
               onFocus={() => setEditingTime(true)}
               onChange={(event) => setTimeText(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') commitTime()
-                else if (event.key === 'Escape') {
+                if (event.key === 'Enter') {
+                  commitTime()
+                  event.currentTarget.blur()
+                } else if (event.key === 'Escape') {
                   setEditingTime(false)
                   setTimeText(formatTransportTime(player.time))
+                  event.currentTarget.blur()
                 }
               }}
             />
@@ -377,33 +418,36 @@ function PrecisionJumpDialogBody({
               variant="secondary"
               size="sm"
               className="h-8 shrink-0 px-2.5 text-xs"
-              aria-label="定位时间"
+              aria-label={t(lang, 'precision.jumpTimeBtnAria')}
               disabled={!hasClip || !supports('player.seek')}
               onClick={commitTime}
             >
-              定位
+              {t(lang, 'precision.jumpBtn')}
             </Button>
           </div>
         </div>
 
         <div className="space-y-1.5">
           <label className="text-xs text-muted-foreground" htmlFor="precision-jump-frame-input">
-            动作帧 (0 – {maxFrame})
+            {t(lang, 'precision.frameInputLabel', { max: maxFrame })}
           </label>
           <div className="flex gap-1.5">
             <Input
               id="precision-jump-frame-input"
               className="h-8 px-2 text-xs tabular-nums"
-              aria-label="动作帧定位"
+              aria-label={t(lang, 'precision.frameInputAria')}
               value={frameText}
               disabled={!hasClip || !supports('player.seekFrame')}
               onFocus={() => setEditingFrame(true)}
               onChange={(event) => setFrameText(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') commitFrame()
-                else if (event.key === 'Escape') {
+                if (event.key === 'Enter') {
+                  commitFrame()
+                  event.currentTarget.blur()
+                } else if (event.key === 'Escape') {
                   setEditingFrame(false)
                   setFrameText(String(Math.floor(framePos)))
+                  event.currentTarget.blur()
                 }
               }}
             />
@@ -412,11 +456,11 @@ function PrecisionJumpDialogBody({
               variant="secondary"
               size="sm"
               className="h-8 shrink-0 px-2.5 text-xs"
-              aria-label="定位动作帧"
+              aria-label={t(lang, 'precision.jumpFrameBtnAria')}
               disabled={!hasClip || !supports('player.seekFrame')}
               onClick={commitFrame}
             >
-              定位
+              {t(lang, 'precision.jumpBtn')}
             </Button>
           </div>
         </div>
@@ -446,6 +490,7 @@ export function PrecisionControlPanel({
   navigationError: string | null
   supports: (method: string) => boolean
 }) {
+  const lang = useMotionLanguage()
   return (
     <>
       <DropdownMenu open={open} onOpenChange={(next) => motionStore.setPrecisionPanelOpen(next)}>
@@ -456,8 +501,8 @@ export function PrecisionControlPanel({
               variant={open ? 'default' : 'outline'}
               size="icon"
               className="relative size-8 rounded-md"
-              aria-label="精细控制"
-              title="精细播放控制"
+              aria-label={t(lang, 'precision.triggerAria')}
+              title={t(lang, 'precision.triggerTitle')}
               data-testid="precision-control-trigger"
             >
               <RiEqualizerFill className="size-4" />
@@ -484,8 +529,7 @@ export function PrecisionControlPanel({
       <Dialog open={jumpOpen} onOpenChange={(next) => motionStore.setPrecisionJumpOpen(next)}>
         <DialogContent className="max-w-md" data-testid="precision-jump-dialog">
           <DialogHeader>
-            <DialogTitle>精确时间 / 帧号跳转</DialogTitle>
-            <DialogDescription>输入目标时间或 0 起始动作帧号进行定位。</DialogDescription>
+            <DialogTitle>{t(lang, 'precision.jumpTitle')}</DialogTitle>
           </DialogHeader>
           <PrecisionJumpDialogBody navigationError={navigationError} supports={supports} />
         </DialogContent>

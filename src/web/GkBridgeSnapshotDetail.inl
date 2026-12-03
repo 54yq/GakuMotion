@@ -351,17 +351,48 @@ namespace GakuMotion::webpanel
 			",\"physicsBackend\":" + JNum(core_.guiPhysicsBackend.load()) + "}";
 	}
 
+	inline std::string Bridge::NormalizeLanguageTag(const std::string& lang)
+	{
+		if (lang == "en" || lang == "zh-CN" || lang == "zh-TW" || lang == "ja") return lang;
+		if (lang == "zh-Hans") return "zh-CN";
+		if (lang == "zh-Hant") return "zh-TW";
+		return {};
+	}
+
+	inline std::string Bridge::ResolveHostLanguage() const
+	{
+		if (hooks_.language)
+		{
+			const std::string normalized = NormalizeLanguageTag(hooks_.language());
+			if (!normalized.empty()) return normalized;
+		}
+		if (hooks_.appearance)
+		{
+			const std::string normalized = NormalizeLanguageTag(hooks_.appearance().language);
+			if (!normalized.empty()) return normalized;
+		}
+		return "zh-CN";
+	}
+
 	inline std::string Bridge::BuildAppearanceJsonFromInfo(const AppearanceInfo& info)
 	{
+		std::string lang = NormalizeLanguageTag(info.language);
+		if (lang.empty()) lang = "zh-CN";
 		return "{\"theme\":" + JNum(info.theme) +
 			",\"uiScale\":" + JNum(info.uiScale) +
-			",\"dpiScale\":1,\"scaleLimited\":false}";
+			",\"dpiScale\":1,\"scaleLimited\":false" +
+			",\"language\":" + JString(lang) + "}";
 	}
 
 	inline std::string Bridge::BuildAppearanceJson() const
 	{
 		AppearanceInfo info;
 		if (hooks_.appearance) info = hooks_.appearance();
+		if (hooks_.language)
+		{
+			const std::string lang = NormalizeLanguageTag(hooks_.language());
+			if (!lang.empty()) info.language = lang;
+		}
 		return BuildAppearanceJsonFromInfo(info);
 	}
 
@@ -380,7 +411,8 @@ namespace GakuMotion::webpanel
 			default: return "audio";
 			}
 		};
-		std::string meta = "{\"runMode\":" + JString(rm) +
+		std::string meta = "{\"autoMode\":" + JBool(core_.player.clockConfig.autoMode) +
+			",\"runMode\":" + JString(rm) +
 			",\"configuredSource\":" + JString(srcName(snap.configuredSource)) +
 			",\"effectiveSource\":" + JString(srcName(snap.effectiveSource)) +
 			",\"fpsNumerator\":" + JNum(snap.fpsNumerator) +
@@ -453,6 +485,7 @@ namespace GakuMotion::webpanel
 			",\"studio\":" + StudioJsonLocked() +
 			",\"experiments\":" + ExperimentsJsonLocked() +
 			",\"clock\":" + ClockJsonLocked() +
-			",\"audioEffect\":" + BuildAudioEffectJson() + "}";
+			",\"audioEffect\":" + BuildAudioEffectJson() +
+			",\"language\":" + JString(ResolveHostLanguage()) + "}";
 	}
 } // namespace GakuMotion::webpanel

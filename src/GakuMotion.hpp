@@ -383,6 +383,7 @@ namespace GakuMotion
 		bool SetStudioSettings(const studio::Settings& settings);
 		void LoadClockSettings();
 		bool SaveClockSettingsLocked() const;
+		GakuStatus SetClockAutoMode(bool autoMode);
 		GakuStatus SetClockRunMode(uint32_t rawMode);
 		GakuStatus ConfigureClock(uint32_t clockSource, uint32_t fpsNumerator, uint32_t fpsDenominator);
 		GakuStatus AcquireRecordingLease(const char* ownerName, uint32_t fpsNumerator, uint32_t fpsDenominator, uint64_t* outLeaseId);

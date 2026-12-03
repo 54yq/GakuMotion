@@ -368,6 +368,8 @@ namespace GakuMotion
 		player.clip = MotionClip{};
 		player.currentMotionDir.clear();
 		player.loadedMotionFile.clear();
+		player.hasResolvedAudio = false;
+		player.audioSourceDuration = 0.0f;
 		currentMotionIndex = -1;
 		loadedMotionKey.clear();
 		loadedMotionEntry = {};

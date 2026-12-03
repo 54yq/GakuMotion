@@ -36,6 +36,7 @@ namespace GakuMotion::webpanel
 		bool ok{false};
 		int theme{0};
 		float uiScale{1.0f};
+		std::string language{"zh-CN"};
 	};
 
 	struct AudioEffectPresetView
@@ -106,6 +107,7 @@ namespace GakuMotion::webpanel
 		std::function<DropPeek()> dropPeek;
 		std::function<DropBatch()> dropConsume;
 		std::function<AppearanceInfo()> appearance;
+		std::function<std::string()> language;
 		std::function<AudioProbeView(const std::string& pathUtf8, bool includeCover)> probeAudio;
 		std::function<std::string(const std::string& trackDirUtf8)> getTrackCoverDataUri;
 		std::function<bool(const std::string& key, const std::string& trackDirUtf8, std::string& outDataUri, bool& outPending)> queryTrackCoverAsync;
@@ -183,7 +185,7 @@ namespace GakuMotion::webpanel
 		"playlist.changed", "actors.changed", "formation.changed", "camera.changed", "stage.changed",
 		"stage.nodesChanged",
 		"facial.changed", "position.changed", "settings.changed",
-		"import.progress", "appearance.changed", "bridge.closed",
+		"import.progress", "appearance.changed", "language.changed", "bridge.closed",
 		"gaze.changed", "bone.changed", "sole.changed", "solePitch.changed",
 		"studio.changed", "experiments.changed",
 		"clock.changed", "audioEffect.changed",
