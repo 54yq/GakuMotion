@@ -4932,12 +4932,13 @@ void MotionTick(void*, float)
                 ExternalStage::UpdateForegroundMask(core.camera);
             }
             GakuMotion::externalStageStatus.store(ExternalStage::status.load());
-            NativeAudio::Sync();
             bool mutePhotographyBgm = false;
             {
                 std::lock_guard<std::mutex> stageLock(core.stageManager.stageMutex);
+                core.photographySceneMusic.Update(photographyScene, core.stageManager.settings.muteNativeBgm);
                 mutePhotographyBgm = core.stageManager.settings.muteNativeBgm;
             }
+            NativeAudio::Sync();
             PhotographyBgm::Tick(mutePhotographyBgm && !core.captureSuspended &&
                 core.injectionPolicy.Read().captureDepth == 0 && g_activeSceneVerified &&
                 GakuMotion::stage_load::receipt.Context(SceneOwnerRuntime::cachedActiveScene,

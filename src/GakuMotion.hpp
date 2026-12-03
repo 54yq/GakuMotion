@@ -122,6 +122,7 @@ namespace GakuMotion
 		GuiOverlay gui;
 		StageManager stageManager;
 		std::string stageLoadNotice;
+		stage_load::SceneMusicPreference photographySceneMusic;
 		injection::Policy injectionPolicy;
 		// The runtime enables enforcement before initialization. Offline consumers
 		// may exercise the playback core without a game or native hook service.
@@ -2159,6 +2160,7 @@ namespace GakuMotion
 			const bool loaded = exists && !ec && saved.Load(path, error);
 			StageSettings settings = stageManager.settings;
 			settings.loadReplacementKey = loaded ? saved.key : "";
+			photographySceneMusic.savedMute = loaded ? saved.muteSceneMusic : std::nullopt;
 			stageManager.ApplySettings(settings);
 			if (ec || (exists && !loaded))
 			{
@@ -2178,7 +2180,7 @@ namespace GakuMotion
 				stageLoadNotice = "舞台选择未保存：选项无效或配置目录尚未就绪";
 				return false;
 			}
-			stage_load::Settings saved{key};
+			stage_load::Settings saved{key, photographySceneMusic.savedMute};
 			std::string error;
 			if (!saved.Save(configRoot + "/stage.json", error))
 			{
@@ -2192,6 +2194,19 @@ namespace GakuMotion
 			stageLoadNotice = key.empty() ? "已记住恢复原生背景；下次进入偶像摄影时生效" :
 				"舞台选择已保存；下次进入偶像摄影时生效（跨区域和重启保留）";
 			LogInfo("[GakuMotion][StageLoad] saved next Photography key=" + (key.empty() ? std::string("native") : key));
+			return true;
+		}
+
+		bool SavePhotographySceneMusic(bool muted, std::string& error)
+		{
+			if (configRoot.empty())
+			{
+				error = "配置目录尚未就绪";
+				return false;
+			}
+			stage_load::Settings saved{stageManager.GetLoadReplacementKey(), muted};
+			if (!saved.Save(configRoot + "/stage.json", error)) return false;
+			photographySceneMusic.savedMute = muted;
 			return true;
 		}
 

@@ -190,7 +190,7 @@ namespace GakuMotion::webpanel
 		"facial.setWeights", "facial.save",
 		"position.set", "position.save",
 		"camera.set", "camera.save",
-		"stage.set", "stage.scan", "stage.toggleNode", "stage.setLoadReplacement",
+		"stage.set", "stage.scan", "stage.toggleNode", "stage.setLoadReplacement", "stage.saveSceneMusicDefault",
 		"settings.setPhysics",
 		"shell.setTextInputActive",
 		"appearance.get",
@@ -730,6 +730,7 @@ namespace GakuMotion::webpanel
 				return CmdResult::Ok("{\"nodes\":" + StageNodesJsonLocked() + "}");
 			}
 			if (method == "stage.toggleNode") return StageToggleNode(params);
+			if (method == "stage.saveSceneMusicDefault") return StageSaveSceneMusicDefault(params);
 			if (method == "stage.setLoadReplacement") return StageSetLoadReplacement(params);
 
 			// Settings / shell / appearance ---------------------------------------
@@ -1455,6 +1456,18 @@ namespace GakuMotion::webpanel
 			}
 			core_.QueueToggleStageCandidate(static_cast<int>(index), active);
 			return CmdResult::Ok();
+		}
+
+		CmdResult StageSaveSceneMusicDefault(const jsonlite::Value& params)
+		{
+			bool muted = false;
+			if (!BoolParam(params, "muted", muted))
+				return CmdResult::Err("invalid_params", "muted must be a boolean");
+			std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
+			std::string error;
+			if (!core_.SavePhotographySceneMusic(muted, error))
+				return CmdResult::Err("failed", "摄影静音默认值保存失败：" + error);
+			return CmdResult::Ok("{}");
 		}
 
 		CmdResult StageSetLoadReplacement(const jsonlite::Value& params)

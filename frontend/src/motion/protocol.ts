@@ -718,6 +718,7 @@ export interface MotionMethods {
   'gaze.set': { params: { settings: GazeSettings }; result: Record<string, never> }
   'stage.scan': { params: void; result: { nodes: StageNode[] } }
   'stage.toggleNode': { params: { index: number; active: boolean }; result: Record<string, never> }
+  'stage.saveSceneMusicDefault': { params: { muted: boolean }; result: Record<string, never> }
   'stage.setLoadReplacement': { params: { key: string }; result: { notice: string } }
   'experiments.get': { params: void; result: ExperimentsState }
   'experiments.set': { params: { patch: Partial<ExperimentSettings> }; result: Record<string, never> }

@@ -3,6 +3,7 @@
 #include "GakuPlugin.h"
 #include "GkExactMethod.hpp"
 #include "GkStageLoadPolicy.hpp"
+#include "GkStageLoadSettings.hpp"
 #include "GkBgmSuppression.hpp"
 #include <array>
 #include <atomic>
@@ -391,6 +392,42 @@ namespace StageRuntimeHarness
             Check(ReleaseForCapture(lease) && category.muted == originallyMuted, "native capture releases sound-effect mute before capture");
         }
     }
+    void TestPhotographySceneMusic()
+    {
+        using namespace GakuMotion::stage_load;
+        const auto fixture = std::filesystem::temp_directory_path() /
+            ("gakumotion-scene-music-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const auto path = (fixture / "stage.json").string();
+        std::string error;
+        Settings settings{"env_3d_live_all001-00-noon"}, restored;
+        Check(settings.Save(path, error) && restored.Load(path, error) &&
+            restored.key == settings.key && !restored.muteSceneMusic, "legacy settings keep their stage key");
+        for (bool muted : {true, false})
+        {
+            settings.muteSceneMusic = muted;
+            Check(settings.Save(path, error) && restored.Load(path, error) &&
+                restored.key == settings.key && restored.muteSceneMusic == muted, "both mute defaults persist");
+            SceneMusicPreference preference;
+            preference.savedMute = restored.muteSceneMusic;
+            bool activeMute = !muted;
+            preference.Update(0, activeMute);
+            Check(activeMute != muted, "saved mute does not apply outside Photography");
+            preference.Update(10, activeMute);
+            Check(activeMute == muted, "Photography entry applies saved scene mute");
+            activeMute = !muted;
+            preference.Update(10, activeMute);
+            Check(activeMute != muted, "manual change remains in effect for the current session");
+            activeMute = muted;
+            preference.Update(0, activeMute);
+            Check(activeMute != muted, "Photography exit restores the pre-entry mute state");
+            preference.Update(11, activeMute);
+            Check(activeMute == muted, "reentering Photography reapplies the saved state");
+        }
+        std::filesystem::remove(fixture / "stage.json.bak");
+        std::filesystem::remove(fixture / "stage.json");
+        std::filesystem::remove(fixture);
+    }
+
     void TestShutdown()
     {
         void* background = Text("studio-01-00");
@@ -420,7 +457,7 @@ namespace StageRuntimeHarness
 int main()
 {
     using namespace StageRuntimeHarness;
-    TestDetour(); TestInstall(); TestShutdown(); TestSoundEffectSwitch(); TestLiveTakeoverSession(); TestLiveTakeoverDriver(); LiveApiHarness::Test(); LiveGateResolveHarness::Test(); LiveObservationHarness::Test(); LiveEndLoopHarness::Test(); SwingSnapshotGuardHarness::Test();
+    TestDetour(); TestInstall(); TestShutdown(); TestSoundEffectSwitch(); TestPhotographySceneMusic(); TestLiveTakeoverSession(); TestLiveTakeoverDriver(); LiveApiHarness::Test(); LiveGateResolveHarness::Test(); LiveObservationHarness::Test(); LiveEndLoopHarness::Test(); SwingSnapshotGuardHarness::Test();
     LivePreEndHarness::Test();
     RealtimeCounterHarness::Test();
     std::printf("Stage-load runtime detour: %d passed, %d failed\n", passed, failed);

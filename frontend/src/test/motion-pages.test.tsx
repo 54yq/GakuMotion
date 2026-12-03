@@ -69,6 +69,24 @@ describe('StagePage', () => {
     })
   })
 
+  it('saves either scene music state as the Photography default', async () => {
+    const user = userEvent.setup()
+    const request = vi.spyOn(bridge, 'request')
+    render(<StagePage />)
+    const checkbox = screen.getByRole('checkbox', { name: '屏蔽场景音乐' })
+    const save = screen.getByRole('button', { name: '保存为摄影默认' })
+
+    await user.click(checkbox)
+    await user.click(save)
+    expect(request).toHaveBeenCalledWith('stage.saveSceneMusicDefault', { muted: true })
+    expect(await screen.findByText('已保存默认静音')).toBeInTheDocument()
+
+    await user.click(checkbox)
+    await user.click(save)
+    expect(request).toHaveBeenCalledWith('stage.saveSceneMusicDefault', { muted: false })
+    expect(await screen.findByText('已保存默认播放')).toBeInTheDocument()
+  })
+
   it('toggles lighting and keeps the native camera shadow linkage', async () => {
     const user = userEvent.setup()
     render(<StagePage />)

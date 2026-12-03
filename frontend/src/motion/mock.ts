@@ -116,6 +116,7 @@ const PHASE2_METHODS: MotionMethodName[] = [
   'gaze.set',
   'stage.scan',
   'stage.toggleNode',
+  'stage.saveSceneMusicDefault',
   'stage.setLoadReplacement',
   'experiments.get',
   'experiments.set',
@@ -1175,6 +1176,9 @@ export class MotionMockBridgeClient implements MotionBridgeClient {
         this.emit('stage.nodesChanged', { nodes: this.stageNodes.map((n) => ({ ...n })) })
         return {} as MotionMethods[M]['result']
       }
+      case 'stage.saveSceneMusicDefault':
+        this.requireCapability('stage.saveSceneMusicDefault')
+        return {}
       case 'stage.setLoadReplacement': {
         this.requireCapability('stage.setLoadReplacement')
         const key = String(p.key ?? '')

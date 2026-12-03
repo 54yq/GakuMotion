@@ -2289,6 +2289,18 @@ export class MotionStore {
     }
   }
 
+  savePhotographySceneMusicDefault = async (muted: boolean): Promise<boolean> => {
+    if (!this.supports('stage.saveSceneMusicDefault')) return false
+    try {
+      await this.client().request('stage.saveSceneMusicDefault', { muted })
+      this.set({ actionError: null })
+      return true
+    } catch (error) {
+      this.reportActionError(error)
+      return false
+    }
+  }
+
   setStageLoadReplacement = async (key: string): Promise<void> => {
     if (!this.supports('stage.setLoadReplacement')) return
     try {

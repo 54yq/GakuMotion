@@ -71,6 +71,9 @@ export function StagePage({ fork, forkCommand }: { fork?: ForkState | null; fork
   const rawNodes = useMotionStore((state) => state.stageNodes)
   const safeNodes = Array.isArray(rawNodes) ? rawNodes : []
   const supported = useMotionStore((state) => state.capabilities.includes('stage.set'))
+  const saveSceneMusicSupported = useMotionStore((state) => state.capabilities.includes('stage.saveSceneMusicDefault'))
+  const [savedSceneMusic, setSavedSceneMusic] = React.useState<boolean>()
+  const [savingSceneMusic, setSavingSceneMusic] = React.useState(false)
   const scanSupported = useMotionStore((state) => state.capabilities.includes('stage.scan'))
   const [scanning, setScanning] = React.useState(false)
   const [nodeFilter, setNodeFilter] = React.useState('')
@@ -174,6 +177,29 @@ export function StagePage({ fork, forkCommand }: { fork?: ForkState | null; fork
               onCheckedChange={(checked) => motionStore.patchStage({ muteNativeBgm: checked === true })}
             />
           </PropertyRow>
+          {saveSceneMusicSupported && (
+            <PropertyRow label="摄影场景音乐默认值">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={savingSceneMusic}
+                onClick={async () => {
+                  const muted = settings.muteNativeBgm
+                  setSavingSceneMusic(true)
+                  if (await motionStore.savePhotographySceneMusicDefault(muted)) setSavedSceneMusic(muted)
+                  setSavingSceneMusic(false)
+                }}
+              >
+                保存为摄影默认
+              </Button>
+              {savedSceneMusic !== undefined && (
+                <span role="status" className="text-xs text-muted-foreground">
+                  {savedSceneMusic ? '已保存默认静音' : '已保存默认播放'}
+                </span>
+              )}
+            </PropertyRow>
+          )}
           {(stage.statusNotice || settings.loadReplacementKey !== '') && (
             <div className="space-y-1.5 px-3.5 py-2.5 text-xs">
               {stage.statusNotice && (
