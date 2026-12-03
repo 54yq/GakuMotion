@@ -124,6 +124,7 @@ namespace GakuMotion
 		bool bindPoseCaptured{false};
 		bool defensivelyMuted{false};
 		bool eyePoseModified{false};
+		bool poseApplied{false};
 		std::array<NativeTalkBinding, 2> talks{};
 		size_t boundBoneCount{0}; // 成功绑定的骨骼数（日志/面板状态展示）
 
@@ -173,6 +174,7 @@ namespace GakuMotion
 			bindPoseCaptured = false;
 			defensivelyMuted = false;
 			eyePoseModified = false;
+			poseApplied = false;
 			talks = {};
 			boundBoneCount = 0;
 			cachedAnimator = nullptr;

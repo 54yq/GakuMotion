@@ -9,6 +9,7 @@
 #include "GkAudioPluginClient.hpp"
 #include "GkWicCover.hpp"
 #include "GkWebPanelBridge.hpp"
+#include "GakuMotionActorRelease.h"
 #include "GakuMotionControl.h"
 #include "GakuMotionControlV1.h"
 #include "GakuMotionDiagnostics.h"

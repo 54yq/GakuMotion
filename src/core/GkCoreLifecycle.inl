@@ -114,6 +114,7 @@ namespace GakuMotion
 		captureResumeReason = "scene_changed";
 		++injectionSession;
 		captureSuspended = false;
+		ensembleRestoreUnconfirmed = false;
 		// The old scene may already be unloading. Drop references without
 		// calling RestoreMute/Rebind on its destroyed Unity objects.
 		camera.Release(false);

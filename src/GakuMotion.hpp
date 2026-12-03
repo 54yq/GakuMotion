@@ -114,6 +114,7 @@ namespace GakuMotion
 		bool PrepareInjection();
 
 		bool captureSuspended{false};
+		bool ensembleRestoreUnconfirmed{false};
 		PlaybackState capturePlaybackState{PlaybackState::Stopped};
 		float capturePlaybackTime{0.0f};
 		std::string captureMotionFile;

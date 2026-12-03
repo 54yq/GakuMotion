@@ -255,6 +255,73 @@
 		g_physicsTime = -1.0f;
 		g_physicsLastTick = {};
 	}
+	bool ReleaseActorSecondaryPhysics(GakuMotion::Core& core, void* actor, uint64_t token, bool departed)
+	{
+		bool clean = true;
+		for (size_t i = 0; i < g_ensemblePhysics.size(); ++i)
+		{
+			auto& slot = g_ensemblePhysics[i];
+			const bool matchesActor = actor && slot.actor == actor;
+			const bool matchesToken = token != 0 && slot.actorToken == token;
+			if (!matchesActor && !matchesToken) continue;
+
+			if (!departed)
+			{
+				if (slot.fallback.HasCaptureWrites())
+				{
+					auto* track = slot.actor ? core.PlayerForActor(slot.actor) : nullptr;
+					if (!track || track->controller.targetActor != slot.actor ||
+						!slot.fallback.RestoreForCapture(track->controller))
+					{
+						g_capturePhysicsUnconfirmed = true;
+						clean = false;
+						continue;
+					}
+				}
+				const bool bridgeClean = slot.legacyOwner
+					? g_burstBridge.ClearForCapture()
+					: g_multiBurstBridge.ClearForCapture(i);
+				if (!bridgeClean)
+				{
+					g_capturePhysicsUnconfirmed = true;
+					clean = false;
+					continue;
+				}
+			}
+			clean = ClearEnsemblePhysicsSlot(i, departed) && clean;
+		}
+
+		const bool matchesSolo = (actor && g_physicsActor == actor) ||
+			(!core.formation.active && actor && core.IsTargetActor(actor) && HasSoloPhysics());
+		if (matchesSolo)
+		{
+			if (!departed)
+			{
+				const bool fallbackClean = !g_fallbackPhysics.HasCaptureWrites() ||
+					g_fallbackPhysics.RestoreForCapture(core.player.controller);
+				const bool bridgeClean = !g_burstBridge.HasCaptureInput() || g_burstBridge.ClearForCapture();
+				if (!fallbackClean || !bridgeClean)
+				{
+					g_capturePhysicsUnconfirmed = true;
+					return false;
+				}
+			}
+			core.player.controller.fallbackMuteAnimator = false;
+			if (g_burstBridge.HasCaptureInput()) g_burstBridge.Clear();
+			g_fallbackPhysics.Clear();
+			g_physicsDiagnostic = {};
+			g_physicsActual = 0;
+			g_physicsFrame = -1;
+			g_physicsActor = nullptr;
+			g_physicsMotion = -1;
+			g_physicsSeeks = -1;
+			g_physicsBeforeQuartz = g_physicsSleeveDiagnostics = false;
+			g_physicsTime = -1.0f;
+			g_physicsReason.clear();
+			g_physicsLastTick = {};
+		}
+		return clean;
+	}
 	bool IsNativePhysicsPending(int requested, const std::string& reason)
 	{
 		return requested == 2 && (reason == "native_pending" || reason == "native_pending_stale" ||

@@ -60,7 +60,7 @@ namespace GakuMotion
 
 	inline bool Core::PrepareInjection()
 	{
-		return InjectionAllowed() && (!fnBeforeInjection || fnBeforeInjection());
+		return InjectionAllowed() && !ensembleRestoreUnconfirmed && (!fnBeforeInjection || fnBeforeInjection());
 	}
 
 	inline bool Core::SuspendForCapture()

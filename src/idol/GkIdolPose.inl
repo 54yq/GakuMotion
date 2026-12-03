@@ -262,6 +262,7 @@ namespace GakuMotion
 #if GAKUMOTION_ENABLE_GEOMETRY_PROBE
 			ProbeMotionPostApplyGeometry(b, clip, vmdRootPos, curActorRot, currentTimeSeconds, probeA3Pending);
 #endif
+		b.poseApplied = true;
 		lastAppliedOverrideCount = appliedOverrides;
 		probeFirstFrameDone = true; // PROBE A3/A6 are strictly one-shot
 	}

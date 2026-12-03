@@ -1,11 +1,13 @@
-void MotionActorTick(void*, void* activeActor, float deltaTime)
+static void MotionActorTickImpl(void* activeActor, float deltaTime, const char*& phase)
 {
+	phase = "ensure-ready";
 	if (!EnsureRuntimeReadyForActor(activeActor, MotionRuntimeReady)) return;
 	if (activeActor) ActorGroundShadow::BindUnityThread();
 	ResolveDeferredManagedTypes();
 	StageLoader::ResolveDeferredTypeObjects();
 	auto& core = GakuMotion::Core::Instance();
 	std::lock_guard<std::recursive_mutex> stateLock(core.stateMutex);
+	phase = "refresh-context";
 	RefreshProtectedContext();
 	auto& player = core.player;
 	if (activeActor && !g_bodyShadowProbeAttempted)
@@ -149,7 +151,9 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 	StageLoader::BindContext(sceneHandle, activeActor);
 	// Refresh Photography ensemble observation BEFORE RefreshSceneActors so
 	// ActorEligible sees the current Unity frame number instead of lagging by one frame.
+	phase = "photography-probe";
 	TickPhotographyEnsemble(core, unityFrame);
+	phase = "refresh-actors";
 	RefreshSceneActors(core, sceneChanged, activeActor);
 	if (isNewPhysicalFrame) TickPortraitExtractionOnMainThread();
 	if (isNewPhysicalFrame) core.ProcessPendingGuiCommands();
@@ -209,6 +213,7 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 	const uint64_t poseSerialBefore = player.controller.footPoseWriteStamp.serial;
 	const auto* ensembleProbeTrack = core.PlayerForActor(activeActor);
 	const uint64_t ensembleProbePoseBefore = ensembleProbeTrack ? ensembleProbeTrack->controller.footPoseWriteStamp.serial : 0;
+	phase = "late-update";
 	EyeGazeProbe::Before(activeActor);
 	if (player.controller.targetActor || core.formation.active)
 		GakuMotion::OnLateUpdate(activeActor, anim, nullptr, dtToPass, isNewPhysicalFrame,
@@ -272,7 +277,43 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 	}
 	// Every actor in the frame must integrate its fallback springs with the same
 	// delta, even when later callbacks receive a scaled or zero engine delta.
+	phase = "physics-probes";
 	RunActorPhysicsAndProbes(core, player, activeActor, sceneHandle, unityFrame, s_fallbackFrame,
 	                         s_unscaledFrameDelta, bodyBegin, poseSerialBefore,
 	                         ensembleProbeTrack, ensembleProbePoseBefore);
+}
+
+void MotionActorTick(void*, void* activeActor, float deltaTime)
+{
+	const char* phase = "init";
+	try
+	{
+		MotionActorTickImpl(activeActor, deltaTime, phase);
+	}
+	catch (const std::exception& e)
+	{
+		MotionLogError("[GakuMotion][ABI] MotionActorTick exception at phase=%s actor=%p: %s",
+			phase, activeActor, e.what());
+		try
+		{
+			auto& core = GakuMotion::Core::Instance();
+			std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
+			if (core.player.state == GakuMotion::PlaybackState::Playing) core.player.Pause();
+			NotifyHostMotionPlaying(false);
+		}
+		catch (...) {}
+	}
+	catch (...)
+	{
+		MotionLogError("[GakuMotion][ABI] MotionActorTick unknown exception at phase=%s actor=%p",
+			phase, activeActor);
+		try
+		{
+			auto& core = GakuMotion::Core::Instance();
+			std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
+			if (core.player.state == GakuMotion::PlaybackState::Playing) core.player.Pause();
+			NotifyHostMotionPlaying(false);
+		}
+		catch (...) {}
+	}
 }
