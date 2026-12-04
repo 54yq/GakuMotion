@@ -3194,6 +3194,7 @@ static void TestNativeAudioSettingsPersistence()
 }
 
 #include "test_artnet_protocol.hpp"
+#include "test_live_equipment.hpp"
 
 int main(int argc, char** argv)
 {
@@ -3213,6 +3214,7 @@ int main(int argc, char** argv)
   }
  }
  TestArtNetProtocol();
+ TestLiveEquipment();
  TestJsonLite();
  TestConfigTemplate();
  TestCommandSeq();
