@@ -1102,9 +1102,12 @@ namespace CameraBridge
 		ReapplyTransform(tr);
 	}
 
+	inline void (*observeFovWrite)(void*, float) = nullptr;
+
 	inline void Fov(void* c, float v)
 	{
 		setFov(c, v);
+		if (observeFovWrite && OnUnityThread()) observeFovWrite(c, v);
 		ReapplyLens(c);
 	}
 
