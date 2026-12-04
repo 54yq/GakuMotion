@@ -5027,6 +5027,8 @@ static void MotionTickImpl(const char*& phase)
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
         if (ProtectionOnUnityThread())
         {
+            phase = "camera-handoff";
+            core.camera.RetryPendingHandoffRelease();
             phase = "external-stage";
             const bool photographyLightingContext = IsStagePhotography();
             const int photographyScene = photographyLightingContext ? g_sceneOwner.sceneHandle : 0;

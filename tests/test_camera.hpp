@@ -1207,4 +1207,157 @@ static void TestCameraController(const std::string& repoRoot)
 		      "Track mode rotation applies transformTrack.rotation offset to sampled frame");
 		cam.Release();
 	}
+
+	BeginTest("camera authority lease handoff, retry, and reclaim suppression");
+	{
+		CameraController authCam;
+		static int acquireCalls = 0, submitCalls = 0, releaseCalls = 0, confirmCalls = 0, vcamCalls = 0, overrideWrites = 0;
+		static uint64_t nextLeaseId = 77;
+		static uint64_t lastReleasedLease = 0, lastConfirmedLease = 0;
+		static bool lastRestoreNative = false;
+		static bool vcamConfirmed = false;
+		static uint32_t polledLeaseState = 2u; // GAKU_CAMERA_LEASE_ACTIVE
+		acquireCalls = submitCalls = releaseCalls = confirmCalls = vcamCalls = overrideWrites = 0;
+		nextLeaseId = 77;
+		lastReleasedLease = lastConfirmedLease = 0;
+		lastRestoreNative = false;
+		vcamConfirmed = false;
+		polledLeaseState = 2u;
+		actual = before;
+		authCam.fnGetCamera = camera.fnGetCamera;
+		authCam.fnGetTransform = camera.fnGetTransform;
+		authCam.fnAlive = camera.fnAlive;
+		authCam.fnRead = camera.fnRead;
+		authCam.fnWrite = camera.fnWrite;
+		authCam.fnWriteOverrides = [](void*, void*, const CameraFrame&)
+		{
+			++overrideWrites;
+		};
+		authCam.fnActorPose = camera.fnActorPose;
+		authCam.fnAcquireAuthority = [](void*, uint64_t& outLeaseId, uint64_t& outEpoch)
+		{
+			++acquireCalls;
+			outLeaseId = nextLeaseId++;
+			outEpoch = 10 + acquireCalls;
+			return true;
+		};
+		authCam.fnSubmitAuthority = [](uint64_t leaseId, const CameraFrame& frame)
+		{
+			if (leaseId == 0) return false;
+			++submitCalls;
+			actual = frame;
+			return true;
+		};
+		authCam.fnReleaseAuthority = [](uint64_t leaseId, bool restoreNative)
+		{
+			++releaseCalls;
+			lastReleasedLease = leaseId;
+			lastRestoreNative = restoreNative;
+		};
+		authCam.fnConfirmAuthorityRelease = [](uint64_t leaseId, int32_t status)
+		{
+			Check(status == 0, "handoff confirm status is GAKU_OK");
+			++confirmCalls;
+			lastConfirmedLease = leaseId;
+		};
+		authCam.fnGetAuthorityLeaseState = [](uint64_t, uint32_t& outState, uint64_t& outEpoch)
+		{
+			outState = polledLeaseState;
+			outEpoch = 50;
+			return true;
+		};
+		authCam.fnReleaseVcamForCapture = []()
+		{
+			++vcamCalls;
+			return CaptureRestoreStatus{true, vcamConfirmed};
+		};
+		authCam.settings.mode = CameraMode::Follow;
+		authCam.Tick(true, 0, .016f, actor);
+		Check(authCam.owned && authCam.authorityLeaseId == 77 && acquireCalls == 1 && submitCalls == 1 && overrideWrites == 1,
+		      "authority mode acquires lease, submits desired frame, and applies overrides");
+
+		const int writesBeforeRender = writes;
+		authCam.BeforeRender(reinterpret_cast<void*>(0x10));
+		Check(overrideWrites == 2 && writes == writesBeforeRender,
+		      "authority BeforeRender applies overrides only without legacy fnWrite");
+
+		Check(!authCam.ReleaseForHandoff(77), "unconfirmed vcam restore defers authority release confirmation");
+		Check(!authCam.owned && authCam.handoffSuspended && authCam.captureRestorePending &&
+		      authCam.pendingHandoffLeaseId == 77 && confirmCalls == 0,
+		      "pending handoff suspends ownership without prematurely confirming");
+
+		authCam.Tick(true, 0.1f, .016f, actor);
+		Check(!authCam.owned && acquireCalls == 1 && submitCalls == 1,
+		      "playing tick cannot reclaim camera while handoff is suspended");
+
+		vcamConfirmed = true;
+		Check(authCam.RetryPendingHandoffRelease(), "retry finishes auxiliary restore and confirms handoff");
+		Check(!authCam.captureRestorePending && authCam.pendingHandoffLeaseId == 0 &&
+		      authCam.authorityLeaseId == 0 && confirmCalls == 1 && lastConfirmedLease == 77 &&
+		      authCam.handoffSuspended,
+		      "confirmed retry clears pending lease while keeping handoff suspension active");
+
+		authCam.Tick(true, 0.2f, .016f, actor);
+		Check(!authCam.owned && acquireCalls == 1,
+		      "playback stays suspended after confirm until coordinator notifies authority available");
+
+		authCam.OnAuthorityAvailable(42);
+		Check(!authCam.handoffSuspended && authCam.authorityEpoch == 42,
+		      "authority available notification lifts handoff suspension and updates epoch");
+		authCam.Tick(true, 0.3f, .016f, actor);
+		Check(authCam.owned && authCam.authorityLeaseId == 78 && acquireCalls == 2 && submitCalls == 2,
+		      "next active tick cleanly re-acquires a fresh lease epoch");
+
+		authCam.Tick(false, 0.4f, .016f, actor);
+		Check(!authCam.owned && authCam.authorityLeaseId == 0 && releaseCalls == 1 &&
+		      lastReleasedLease == 78 && lastRestoreNative,
+		      "stopping playback releases authority lease with restoreNative=true");
+
+		// ReleaseForHandoff prefers fnReleaseVcamForHandoff over capture restore
+		// and Authority Release(true) delegates baseline restoration to coordinator without double-writing saved.
+		static int handoffVcamCalls = 0, captureVcamCalls = 0, preRestoreWrites = 0;
+		handoffVcamCalls = captureVcamCalls = preRestoreWrites = 0;
+		authCam.fnWrite = [](void*, void*, const CameraFrame& frame)
+		{
+			++preRestoreWrites;
+			actual = frame;
+		};
+		authCam.fnReleaseVcamForCapture = []()
+		{
+			++captureVcamCalls;
+			return CaptureRestoreStatus{true, true};
+		};
+		authCam.fnReleaseVcamForHandoff = []()
+		{
+			++handoffVcamCalls;
+			return CaptureRestoreStatus{false, true};
+		};
+		authCam.OnAuthorityAvailable(43);
+		authCam.Tick(true, 0.5f, .016f, actor);
+		Check(authCam.owned && authCam.authorityLeaseId == 79, "reacquired lease 79");
+		Check(authCam.ReleaseForHandoff(79), "handoff uses dedicated fnReleaseVcamForHandoff");
+		Check(handoffVcamCalls == 1 && captureVcamCalls == 0,
+		      "handoff release must not invoke capture-only restore");
+		authCam.OnAuthorityAvailable(44);
+		authCam.Tick(true, 0.6f, .016f, actor);
+		authCam.Tick(false, 0.7f, .016f, actor);
+		Check(preRestoreWrites == 0 && releaseCalls == 2 && lastReleasedLease == 80,
+		      "authority release delegates baseline restoration to coordinator without double-writing saved");
+
+		// Revoked lease observed during pending handoff retry clears pending state without confirming.
+		vcamConfirmed = false;
+		authCam.fnReleaseVcamForHandoff = []()
+		{
+			++handoffVcamCalls;
+			return CaptureRestoreStatus{true, vcamConfirmed};
+		};
+		authCam.OnAuthorityAvailable(45);
+		authCam.Tick(true, 0.8f, .016f, actor);
+		Check(!authCam.ReleaseForHandoff(81) && authCam.pendingHandoffLeaseId == 81, "pending handoff lease 81");
+		polledLeaseState = 3u; // GAKU_CAMERA_LEASE_REVOKED
+		Check(authCam.RetryPendingHandoffRelease(), "revoked lease clears pending handoff");
+		Check(authCam.pendingHandoffLeaseId == 0 && authCam.authorityLeaseId == 0 && confirmCalls == 2,
+		      "revoked lease does not re-confirm release");
+		actual = before;
+	}
 }
