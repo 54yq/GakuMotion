@@ -2,6 +2,11 @@
 
 插件显示 `v<基础版本>+fork.<分支版本>`，Git 标签使用 `fork-v<分支版本>`。分支版本按自己的节奏递增。
 
+## 分支 v4.6.22-web
+
+- 支持 GakuActors 在暂停或预览时先释放指定角色的动作和物理绑定，并保留其余角色的播放进度。[PR #4](https://github.com/54yq/GakuMotion/pull/4)
+- 接入 GakuLoader Camera Authority，协调摄影镜头与 Actors 自由视角之间的交接。[PR #3](https://github.com/54yq/GakuMotion/pull/3)
+
 ## 分支 v4.6.21-web
 
 - Live 16:9 预览在原生镜头切换后重新采样，并在退出时恢复物理镜头与投影。
