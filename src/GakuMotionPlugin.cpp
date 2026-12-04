@@ -56,6 +56,7 @@
 #include <atomic>
 #include "../include/GakuMotionClock.h"
 #include "../include/GakuMotionStageState.h"
+#include "../include/GakuMotionActorRelease.h"
 #include "GkAudioPluginClient.hpp"
 #include <mutex>
 #include <limits>
@@ -4859,6 +4860,57 @@ static GakuStatus PublishStageMotionInput()
     return host.registerService(host.hostContext, kGakuStageMotionRigService, sizeof(rig), &rig);
 }
 
+static GakuStatus PublishActorReleaseApi()
+{
+	const GakuMotionActorReleaseServiceV1 service{GAKU_MOTION_ACTOR_RELEASE_VERSION, sizeof(service),
+		[](int32_t sceneHandle, int32_t actorInstanceId, uint32_t flags) -> GakuStatus {
+			try
+			{
+				if (sceneHandle == 0 || actorInstanceId == 0 || flags != 0) return GAKU_E_INVALID_ARGUMENT;
+				if (!ProtectionOnUnityThread()) return GAKU_E_CONFLICT;
+				if (!g_pluginInitialized || !g_runtimeReady.load(std::memory_order_acquire))
+					return GAKU_E_UNAVAILABLE;
+				auto& core = GakuMotion::Core::Instance();
+				std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
+				if (!g_sceneOwner.Valid() || g_sceneOwner.sceneHandle != sceneHandle) return GAKU_OK;
+				if (core.player.state == GakuMotion::PlaybackState::Playing) return GAKU_E_CONFLICT;
+
+				const bool released = core.ReleaseActorByInstanceId(actorInstanceId, true,
+					[&](void* actor, uint64_t token) -> bool
+					{
+						if (!ReleaseActorSecondaryPhysics(core, actor, token, /*departed=*/false))
+							return false;
+						HelperEraseActorAnimatorCache(actor);
+						return true;
+					});
+				if (!released)
+				{
+					core.ensembleRestoreUnconfirmed = true;
+					core.ensembleNotice = "销毁或换模前未能确认角色绑定已释放；请停止播放后重试";
+					MotionLogWarn("[GakuMotion][ActorRelease] failed to release scene=%d instance=%d",
+						sceneHandle, actorInstanceId);
+					return GAKU_E_INTERNAL;
+				}
+				MotionLogInfo("[GakuMotion][ActorRelease] released scene=%d instance=%d (remaining=%zu state=%d)",
+					sceneHandle, actorInstanceId, core.sceneActorRegistry.Entries().size(),
+					static_cast<int>(core.player.state));
+				return GAKU_OK;
+			}
+			catch (const std::exception& e)
+			{
+				MotionLogError("[GakuMotion][ActorRelease] exception: %s", e.what());
+				return GAKU_E_INTERNAL;
+			}
+			catch (...)
+			{
+				MotionLogError("[GakuMotion][ActorRelease] unknown exception");
+				return GAKU_E_INTERNAL;
+			}
+		}};
+	return GakuMotion::host::api.registerService(GakuMotion::host::api.hostContext,
+		GAKU_MOTION_ACTOR_RELEASE_SERVICE, sizeof(service), &service);
+}
+
 GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 {
 	if (!pluginState) return GAKU_E_INVALID_ARGUMENT;
@@ -4901,6 +4953,9 @@ GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 		MotionLogWarn("[GakuMotion] Capture stage state unavailable (%d)", stageStatus);
 	if (clockStatus != GAKU_OK)
 		MotionLogWarn("[GakuMotion] Recording clock unavailable (%d)", clockStatus);
+	const auto actorReleaseStatus = PublishActorReleaseApi();
+	if (actorReleaseStatus != GAKU_OK)
+		MotionLogWarn("[GakuMotion] Actor release service unavailable (%d)", actorReleaseStatus);
 	*pluginState = &GakuMotion::Core::Instance();
 
 	if (g_webPanelBridge) g_webPanelBridge->Invalidate("plugin-reactivation");

@@ -500,3 +500,62 @@ static void TestEnsembleIntegration(const std::string& repoRoot)
 	Check(many.ensemble.Followers()[0].player && many.PrepareInjection(),
 	      "a fresh actor can bind again in the same scene");
 }
+
+static void TestActorReleaseAndPoseApplied(const std::string& repoRoot)
+{
+	BeginTest("actor-release ABI and poseApplied rest-pose restoration without defensive mute");
+	Check(std::strcmp(GAKU_MOTION_ACTOR_RELEASE_SERVICE, "gakumotion.actor-release/v1") == 0 &&
+	      GAKU_MOTION_ACTOR_RELEASE_VERSION == 1u &&
+	      sizeof(GakuMotionActorReleaseServiceV1) == sizeof(uint32_t) * 2 + sizeof(void*),
+	      "GakuMotionActorReleaseServiceV1 ABI constants and layout are stable");
+
+	namespace fs = std::filesystem;
+	const auto root = fs::absolute(fs::path(repoRoot) / "build" / "tests" / "actor_release_pose_applied");
+	EnsembleFixture::WriteClip(root / "A" / "motion.gkclip", 35.0f);
+
+	MotionClip clip;
+	Check(clip.LoadFromFile(MotionPathToUtf8(root / "A" / "motion.gkclip")), "synthetic gkclip loads");
+
+	void* actor = reinterpret_cast<void*>(0x410000);
+	EnsembleFixture::rotations.clear();
+	EnsembleFixture::positions.clear();
+	EnsembleFixture::positions[EnsembleFixture::Bone(actor, 0)] = {0.0f, 0.9f, 0.0f};
+	EnsembleFixture::rotations[EnsembleFixture::Bone(actor, 0)] = Quaternion::Identity();
+
+	IdolController ctrl;
+	EnsembleFixture::Wire(ctrl);
+	ctrl.preserveAnimatorForSecondaryPhysics = true;
+	ctrl.SetTargetActor(actor);
+	ctrl.BindActor(actor, clip, nullptr);
+	auto it = ctrl.bindings.find(actor);
+	Check(it != ctrl.bindings.end() && it->second.bindPoseCaptured && !it->second.defensivelyMuted && !it->second.animatorStateCaptured,
+	      "preserve-graph binding captures rest pose without defensive animator mute");
+
+	ctrl.SetInitialPositionOffset({1.5f, 0.0f, -2.0f});
+	ctrl.ApplyMotion(clip, 0.0f, actor);
+	it = ctrl.bindings.find(actor);
+	Check(it != ctrl.bindings.end() && it->second.poseApplied,
+	      "ApplyMotion marks poseApplied when writing a pose");
+	Check(std::fabs(EnsembleFixture::positions[EnsembleFixture::Bone(actor, 0)].x - 1.5f) < 1e-4f,
+	      "preview/motion pose moves Hips away from rest position");
+
+	ctrl.RestoreMute();
+	it = ctrl.bindings.find(actor);
+	Check(it != ctrl.bindings.end() && !it->second.poseApplied,
+	      "RestoreMute clears poseApplied after restoring rest pose");
+	Check(std::fabs(EnsembleFixture::positions[EnsembleFixture::Bone(actor, 0)].x) < 1e-4f &&
+	      std::fabs(EnsembleFixture::positions[EnsembleFixture::Bone(actor, 0)].z) < 1e-4f &&
+	      QuatNear(EnsembleFixture::rotations[EnsembleFixture::Bone(actor, 0)], Quaternion::Identity()),
+	      "RestoreMute resets Hips and bones to rest pose even without defensive animator mute");
+
+	ctrl.ApplyMotion(clip, 0.0f, actor);
+	it = ctrl.bindings.find(actor);
+	Check(it != ctrl.bindings.end() && it->second.poseApplied, "second ApplyMotion re-arms poseApplied");
+	const auto restore = ctrl.RestoreForCapture();
+	it = ctrl.bindings.find(actor);
+	Check(restore.bodyModified && restore.bodyConfirmed && it != ctrl.bindings.end() && !it->second.poseApplied,
+	      "RestoreForCapture detects poseApplied, restores rest pose, and confirms body restoration");
+	Check(std::fabs(EnsembleFixture::positions[EnsembleFixture::Bone(actor, 0)].x) < 1e-4f &&
+	      std::fabs(EnsembleFixture::positions[EnsembleFixture::Bone(actor, 0)].z) < 1e-4f,
+	      "RestoreForCapture leaves Hips at exact rest position");
+}

@@ -30,6 +30,7 @@
 #include "GakuMotion.hpp"
 #include "GkLiveActorPropPolicy.hpp"
 #include "GkLiveAspectProjection.hpp"
+#include "GakuMotionActorRelease.h"
 #ifdef _WIN32
 #endif
 
@@ -3175,8 +3176,10 @@ int main(int argc, char** argv)
  TestRinhaFacialFit();
  TestSceneActorSelection();
  TestEnsembleIntegration(repoRoot);
+ TestActorReleaseAndPoseApplied(repoRoot);
 #ifdef _WIN32
  TestBurstBridgeMultiClient();
+ TestPausedSixActorPreReleaseAndDepartedCleanup(repoRoot);
 #endif
  TestFaceAnimatorCaptureLifecycle();
  TestFaceRuntimeMetadata();

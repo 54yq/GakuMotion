@@ -94,3 +94,137 @@ static void TestBurstBridgeMultiClient() {
     Check(client.Shutdown() && shutdowns==1,"one module shutdown covers all contexts");
     Check(!client.Shutdown() && shutdowns==1,"repeated client shutdown never repeats the module call");
 }
+
+static void TestPausedSixActorPreReleaseAndDepartedCleanup(const std::string& repoRoot) {
+    using namespace GakuMotion;
+    using namespace MultiBridgeFixture;
+    BeginTest("paused six-actor pre-release and departed cleanup preserve surviving actors");
+    namespace fs = std::filesystem;
+    const auto root = fs::absolute(fs::path(repoRoot) / "build" / "tests" / "six_actor_pre_release");
+    EnsembleFixture::WriteClip(root / "A" / "motion.gkclip", 25.0f);
+    MotionEntry entry;
+    entry.name = "A";
+    entry.dir = MotionPathToUtf8(root / "A");
+
+    Core core;
+    EnsembleFixture::rotations.clear();
+    EnsembleFixture::positions.clear();
+    EnsembleFixture::Wire(core.player.controller);
+    core.player.controller.fnGetLocalRotation = EnsembleFixture::GetRot;
+    core.player.controller.fnGetLocalPosition = EnsembleFixture::GetPos;
+    core.player.controller.preserveAnimatorForSecondaryPhysics = true;
+    core.motions = {entry};
+
+    std::array<void*, 6> actors{
+        reinterpret_cast<void*>(0x1000000), reinterpret_cast<void*>(0x2000000),
+        reinterpret_cast<void*>(0x3000000), reinterpret_cast<void*>(0x4000000),
+        reinterpret_cast<void*>(0x5000000), reinterpret_cast<void*>(0x6000000)
+    };
+    std::vector<SceneActorObservation> roster;
+    for (size_t i = 0; i < actors.size(); ++i) {
+        EnsembleFixture::positions[EnsembleFixture::Bone(actors[i], 0)] = {0.0f, 0.9f, 0.0f};
+        EnsembleFixture::rotations[EnsembleFixture::Bone(actors[i], 0)] = Quaternion::Identity();
+        roster.push_back({actors[i], static_cast<int>(100 + i), ""});
+    }
+    core.PublishSceneActors(roster);
+    Check(core.player.LoadMotion(entry.dir), "primary motion loads");
+    core.player.state = PlaybackState::Preview;
+
+    // Bind primary actor (actors[0]) and 5 followers (actors[1..5]) while Preview, then pause at 12.5s.
+    core.player.controller.SetInitialPositionOffset({0.75f, 0.0f, -0.5f});
+    core.player.controller.BindActor(actors[0], core.player.clip, nullptr);
+    core.player.controller.ApplyMotion(core.player.clip, 0.0f, actors[0]);
+
+    BurstBridgeMultiClient multiBridge;
+    BurstBridgeMultiClientTestAccess::Install(multiBridge);
+    core.ensemble.EnsureSlots(5);
+    for (size_t slot = 0; slot < 5; ++slot) {
+        void* followerActor = actors[slot + 1];
+        const auto token = core.sceneActorRegistry.Find(followerActor)->token;
+        Check(core.ensemble.Set(slot, token, core.sceneActorRegistry.Epoch(), entry, 0.0f,
+              core.sceneActorRegistry, core.player, core.globalOverrides, true),
+              "follower slot configures before pause");
+        auto* fp = core.ensemble.Followers()[slot].player.get();
+        Check(fp != nullptr, "follower player allocated");
+        if (fp) {
+            fp->controller.SetInitialPositionOffset({static_cast<float>(slot + 1), 0.0f, 0.0f});
+            core.ensemble.Tick(followerActor, reinterpret_cast<void*>(0x900 + slot), nullptr, core.player, core.sceneActorRegistry);
+            auto& binding = fp->controller.bindings[followerActor];
+            Check(multiBridge.Publish(slot, binding, fp->controller, 12.5f, 90),
+                  "follower slot acquires native physics context");
+        }
+    }
+    core.player.state = PlaybackState::Paused;
+    core.player.currentTime = 12.5f;
+
+    const auto slot3Token = multiBridge.State(3).token; // actors[4], instance 104
+    const auto slot4Token = multiBridge.State(4).token; // actors[5], instance 105
+    Check(slot3Token && slot4Token && core.ensemble.HasActiveFollowers(),
+          "followers hold active physics contexts and bindings");
+
+    auto releasePhysics = [&](void* actor, uint64_t token, bool departed) -> bool {
+        for (size_t i = 0; i < core.ensemble.Followers().size(); ++i) {
+            const auto& f = core.ensemble.Followers()[i];
+            if (!f.player) continue;
+            if ((token && f.actorToken == token) || (actor && f.player->controller.targetActor == actor)) {
+                if (!departed && !multiBridge.ClearForCapture(i)) return false;
+                if (!multiBridge.Clear(i)) return false;
+            }
+        }
+        return true;
+    };
+
+    // 1. Unconfirmed physics release must fail closed without dropping slot 4 or its physics context.
+    refuseDestroy = true;
+    Check(!core.ReleaseActorByInstanceId(105, true, [&](void* actor, uint64_t token) {
+        return releasePhysics(actor, token, false);
+    }), "unconfirmed physics release rejects actor release");
+    Check(core.sceneActorRegistry.Entries().size() == 6 &&
+          core.ensemble.Followers()[4].player != nullptr && Find(slot4Token),
+          "rejected release preserves sixth actor, follower slot, and physics context");
+    refuseDestroy = false;
+
+    // 2. Confirmed pre-release on follower 105 restores rest pose, drops physics context, and keeps remaining 5 actors & paused time.
+    Check(core.ReleaseActorByInstanceId(105, true, [&](void* actor, uint64_t token) {
+        return releasePhysics(actor, token, false);
+    }), "confirmed pre-release releases follower 105 while paused");
+    Check(!Find(slot4Token) && core.ensemble.Followers()[4].player == nullptr &&
+          core.sceneActorRegistry.Entries().size() == 5 &&
+          core.player.state == PlaybackState::Paused &&
+          std::fabs(core.player.currentTime - 12.5f) < 1e-4f &&
+          multiBridge.State(3).token == slot3Token && Find(slot3Token),
+          "surviving five actors keep their bindings, physics contexts, and paused playback position");
+    Check(std::fabs(EnsembleFixture::positions[EnsembleFixture::Bone(actors[5], 0)].x) < 1e-4f,
+          "released follower 105 was restored to rest position");
+
+    // 3. Confirmed pre-release on primary actor 100 restores primary rest pose and promotes a surviving actor without wiping remaining followers.
+    Check(core.ReleaseActorByInstanceId(100, true, [&](void* actor, uint64_t token) {
+        return releasePhysics(actor, token, false);
+    }), "confirmed pre-release on primary actor promotes a surviving actor");
+    Check(std::fabs(EnsembleFixture::positions[EnsembleFixture::Bone(actors[0], 0)].x) < 1e-4f &&
+          core.sceneActorRegistry.Entries().size() == 4 &&
+          core.player.controller.targetActor == actors[1] &&
+          core.ensemble.Followers()[0].player == nullptr &&
+          core.ensemble.Followers()[3].player != nullptr &&
+          Find(slot3Token) &&
+          core.player.state == PlaybackState::Paused &&
+          std::fabs(core.player.currentTime - 12.5f) < 1e-4f,
+          "primary actor release restores rest pose, promotes survivor, and preserves other followers and paused time");
+
+    // 4. Departed cleanup (restoreActor=false) destroys follower physics context without touching departed actor pointers.
+    const auto slot2Token = multiBridge.State(2).token; // actors[3], instance 103
+    Check(core.ReleaseActorByInstanceId(103, false, [&](void* actor, uint64_t token) {
+        return releasePhysics(actor, token, true);
+    }) && !Find(slot2Token) && core.sceneActorRegistry.Entries().size() == 3 &&
+        core.player.state == PlaybackState::Paused,
+        "departed cleanup removes physics context and actor while keeping survivors paused");
+
+    // 5. Releasing remaining actors down to 0 stops playback cleanly.
+    Check(core.ReleaseActorByInstanceId(101, true, [&](void* a, uint64_t t) { return releasePhysics(a, t, false); }) &&
+          core.ReleaseActorByInstanceId(102, true, [&](void* a, uint64_t t) { return releasePhysics(a, t, false); }) &&
+          core.ReleaseActorByInstanceId(104, true, [&](void* a, uint64_t t) { return releasePhysics(a, t, false); }),
+          "releasing all remaining actors succeeds");
+    Check(core.sceneActorRegistry.Entries().empty() && core.player.state == PlaybackState::Stopped,
+          "releasing last actor stops playback");
+    core.AbandonScene();
+}

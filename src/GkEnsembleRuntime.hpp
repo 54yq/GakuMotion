@@ -161,6 +161,39 @@ namespace GakuMotion
 			return ok;
 		}
 
+		bool ReleaseActor(uint64_t actorToken, void* actor, bool restoreActor)
+		{
+			for (auto& follower : followers_)
+			{
+				if (!follower.player) continue;
+				const bool matchesToken = actorToken != 0 && follower.actorToken == actorToken;
+				const bool matchesActor = actor != nullptr && follower.player->controller.targetActor == actor;
+				if (!matchesToken && !matchesActor) continue;
+				if (restoreActor && actor && actor == follower.player->controller.targetActor)
+				{
+					auto& ctrl = follower.player->controller;
+					if (!ctrl.bindings.empty() && (!ctrl.fnCanDriveActor || ctrl.fnCanDriveActor(actor)))
+					{
+						const auto res = ctrl.RestoreForCapture();
+						if (!res.bodyConfirmed || !res.faceConfirmed || !res.gazeConfirmed)
+						{
+							restoreUnconfirmed_ = true;
+							return false;
+						}
+					}
+					ctrl.RestoreMute();
+				}
+				else if (!restoreActor)
+				{
+					follower.player->AbandonScene();
+				}
+				follower.player->controller.DiscardBindings();
+				follower.player->controller.SetTargetActor(nullptr);
+				follower = {};
+			}
+			return true;
+		}
+
 		// The complete Live census includes inactive actors. Restore surviving
 		// instances while the old registry can still validate their identity.
 		bool ClearForLiveRosterChange(const SceneActorRegistry& registry,
