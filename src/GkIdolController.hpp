@@ -269,6 +269,7 @@ namespace GakuMotion
 		bool bindPoseCaptured{false};
 		bool defensivelyMuted{false};
 		bool eyePoseModified{false};
+		bool poseApplied{false};
 		std::array<NativeTalkBinding, 2> talks{};
 		size_t boundBoneCount{0}; // 成功绑定的骨骼数（日志/面板状态展示）
 
@@ -316,6 +317,7 @@ namespace GakuMotion
 			bindPoseCaptured = false;
 			defensivelyMuted = false;
 			eyePoseModified = false;
+			poseApplied = false;
 			talks = {};
 			boundBoneCount = 0;
 			cachedAnimator = nullptr;
@@ -1767,6 +1769,7 @@ namespace GakuMotion
 			restoreAuxRest(b.rightArmAux.handH, b.rightArmAux.handHRestLocal, b.rightArmAux.handHRestRel);
 			if (!b.upperChestInClip)
 				restoreAuxRest(b.upperChestTransform, Quaternion::Identity(), b.upperChestRestRel);
+			b.poseApplied = false;
 		}
 
 		BodyFaceRestoreResult RestoreForCapture()
@@ -1794,7 +1797,7 @@ namespace GakuMotion
 			};
 			auto restoreOne = [&](IdolBoneBinding& b)
 			{
-				const bool bodyOwned = b.animatorStateCaptured || b.defensivelyMuted || b.eyePoseModified;
+				const bool bodyOwned = b.animatorStateCaptured || b.defensivelyMuted || b.eyePoseModified || b.poseApplied;
 				result.bodyModified |= bodyOwned;
 				result.gazeModified |= b.eyePoseModified;
 				bool bodyOk = true;
@@ -1890,7 +1893,7 @@ namespace GakuMotion
 			auto restoreOne = [this](IdolBoneBinding& b)
 			{
 				if (!b.actor || !b.bindPoseCaptured) return;
-				if (b.animatorStateCaptured || b.defensivelyMuted)
+				if (b.animatorStateCaptured || b.defensivelyMuted || b.poseApplied)
 				{
 					// 停止播放瞬间，立即回写纯净静息姿态，杜绝停在动作中间帧
 					ResetToRestPose(b);
@@ -3551,6 +3554,7 @@ namespace GakuMotion
 			}
 
 #endif
+			b.poseApplied = true;
 			lastAppliedOverrideCount = appliedOverrides;
 			probeFirstFrameDone = true; // PROBE A3/A6 are strictly one-shot
 		}

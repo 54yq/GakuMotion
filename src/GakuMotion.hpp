@@ -3858,6 +3858,148 @@ namespace GakuMotion
 			else if (!sceneActors.empty()) SetTargetActor(sceneActors.front());
 		}
 
+		// Releases a single actor by Unity instance ID before the caller
+		// destroys or rebuilds it. Releases secondary physics (via fnBeforeRelease)
+		// before restoring and discarding controller/follower bindings so surviving
+		// actors and playback state remain intact.
+		template<class FnBeforeRelease>
+		bool ReleaseActorByInstanceId(int32_t actorInstanceId, bool restoreActor, FnBeforeRelease&& fnBeforeRelease)
+		{
+			if (actorInstanceId == 0) return false;
+			void* targetActor = nullptr;
+			uint64_t targetToken = 0;
+			for (const auto& entry : sceneActorRegistry.Entries())
+			{
+				if (entry.instanceId == actorInstanceId)
+				{
+					targetActor = entry.actor;
+					targetToken = entry.token;
+					break;
+				}
+			}
+			if (!targetActor && !targetToken)
+			{
+				return fnBeforeRelease(nullptr, 0);
+			}
+
+			if (!fnBeforeRelease(targetActor, targetToken))
+			{
+				return false;
+			}
+
+			if (!ensemble.ReleaseActor(targetToken, targetActor, restoreActor))
+			{
+				ensembleRestoreUnconfirmed = true;
+				return false;
+			}
+
+			const bool isPrimary = targetActor && (player.controller.targetActor == targetActor ||
+				player.controller.bindings.count(targetActor) != 0);
+			if (isPrimary)
+			{
+				if (restoreActor)
+				{
+					if (!player.controller.bindings.empty() &&
+						(!player.controller.fnCanDriveActor || player.controller.fnCanDriveActor(targetActor)))
+					{
+						const auto res = player.controller.RestoreForCapture();
+						if (!res.bodyConfirmed || !res.faceConfirmed || !res.gazeConfirmed)
+						{
+							ensembleRestoreUnconfirmed = true;
+							return false;
+						}
+					}
+					player.controller.RestoreMute();
+					player.controller.DiscardBindings();
+					player.controller.SetTargetActor(nullptr);
+					if (camera.actor == targetActor) camera.Release(false);
+				}
+				else
+				{
+					player.AbandonScene();
+					if (camera.actor == targetActor) camera.Release(false);
+				}
+			}
+
+			if (currentActor == targetActor)
+			{
+				currentActor = nullptr;
+			}
+
+			std::vector<SceneActorObservation> remaining;
+			std::vector<uint64_t> remainingTokens;
+			remaining.reserve(sceneActorRegistry.Entries().size());
+			remainingTokens.reserve(sceneActorRegistry.Entries().size());
+			for (const auto& entry : sceneActorRegistry.Entries())
+			{
+				if (entry.instanceId == actorInstanceId || (targetActor && entry.actor == targetActor)) continue;
+				remaining.push_back(entry);
+				remainingTokens.push_back(entry.token);
+			}
+
+			if (isPrimary && !remaining.empty())
+			{
+				// Pick a surviving actor for primary before PublishSceneActors so we
+				// preserve surviving follower slots instead of triggering SetTargetActor -> ClearAll.
+				void* nextPrimary = nullptr;
+				uint64_t nextPrimaryToken = 0;
+				for (size_t i = 0; i < remaining.size(); ++i)
+				{
+					const auto& entry = remaining[i];
+					const uint64_t entryToken = remainingTokens[i];
+					bool isFollower = false;
+					for (const auto& follower : ensemble.Followers())
+					{
+						if (follower.player && (follower.actorToken == entryToken ||
+							follower.player->controller.targetActor == entry.actor))
+						{
+							isFollower = true;
+							break;
+						}
+					}
+					if (!isFollower)
+					{
+						nextPrimary = entry.actor;
+						nextPrimaryToken = entryToken;
+						break;
+					}
+				}
+				if (!nextPrimary)
+				{
+					nextPrimary = remaining.front().actor;
+					nextPrimaryToken = remainingTokens.front();
+					if (!fnBeforeRelease(nextPrimary, nextPrimaryToken) ||
+						!ensemble.ReleaseActor(nextPrimaryToken, nextPrimary, restoreActor))
+					{
+						ensembleRestoreUnconfirmed = true;
+						return false;
+					}
+				}
+				EnsembleRuntime::ArmCalibration savedArm;
+				if (ensemble.GetArmCalibration(nextPrimaryToken, savedArm))
+				{
+					player.controller.wristTwistShare = savedArm.share;
+					player.controller.forearmAxisAdjustmentDeg = savedArm.degrees;
+					forearmAxisLocked = savedArm.locked;
+				}
+				EnsembleRuntime::Placement savedPlacement;
+				if (ensemble.GetPlacement(nextPrimaryToken, savedPlacement))
+				{
+					player.controller.SetInitialPositionOffset(savedPlacement.position);
+					player.controller.SetInitialYawDegrees(savedPlacement.yawDegrees);
+				}
+				player.controller.SetTargetActor(nextPrimary);
+			}
+
+			PublishSceneActors(remaining, /*preserveExisting=*/true);
+			if (remaining.empty() && player.state != PlaybackState::Stopped)
+			{
+				StopPerformance();
+			}
+			++injectionSession;
+			return true;
+		}
+
 		// =========================================================================
 		// 视线
 		// =========================================================================

@@ -56,6 +56,7 @@
 #include <atomic>
 #include "../include/GakuMotionClock.h"
 #include "../include/GakuMotionStageState.h"
+#include "../include/GakuMotionActorRelease.h"
 #include "GkAudioPluginClient.hpp"
 #include <mutex>
 #include <limits>
@@ -307,6 +308,7 @@ namespace
 	};
 	std::deque<FollowerPhysics> g_followerPhysics;
 	bool RestoreFollowerClock(size_t index);
+	void ResetFollowerClock(size_t index);
 
 	bool ClearFollowerPhysics(size_t index, GakuMotion::MotionPlayer* player, bool abandoned = false)
 	{
@@ -509,6 +511,85 @@ namespace
 		g_physicsLastTick = {};
 	}
 
+	bool ReleaseActorSecondaryPhysics(GakuMotion::Core& core, void* actor, uint64_t token, bool departed)
+	{
+		bool clean = true;
+		const auto& followers = core.ensemble.Followers();
+		const size_t slotCount = (std::max)(g_followerPhysics.size(), followers.size());
+		for (size_t i = 0; i < slotCount; ++i)
+		{
+			const bool hasPhysicsSlot = i < g_followerPhysics.size();
+			const bool hasFollowerSlot = i < followers.size();
+			const bool matchesActor = actor && hasPhysicsSlot && g_followerPhysics[i].actor == actor;
+			const bool matchesFollower = hasFollowerSlot &&
+				((token != 0 && followers[i].actorToken == token) ||
+				 (actor && followers[i].player && followers[i].player->controller.targetActor == actor));
+			if (!matchesActor && !matchesFollower) continue;
+
+			if (!departed && !RestoreFollowerClock(i))
+			{
+				g_capturePhysicsUnconfirmed = true;
+				clean = false;
+				continue;
+			}
+			if (departed)
+			{
+				ResetFollowerClock(i);
+			}
+			GakuMotion::MotionPlayer* followerPlayer = hasFollowerSlot ? followers[i].player.get() : nullptr;
+			if (hasPhysicsSlot)
+			{
+				clean = ClearFollowerPhysics(i, followerPlayer, departed) && clean;
+			}
+			else
+			{
+				if (!departed && !g_followerBridge.ClearForCapture(i))
+				{
+					g_capturePhysicsUnconfirmed = true;
+					clean = false;
+					continue;
+				}
+				if (!g_followerBridge.Clear(i))
+				{
+					g_capturePhysicsUnconfirmed = true;
+					clean = false;
+				}
+			}
+		}
+
+		const bool hasSoloPhysics = g_physicsActor != nullptr || g_fallbackPhysics.HasCaptureWrites() ||
+			g_burstBridge.HasCaptureInput();
+		const bool matchesSolo = (actor && g_physicsActor == actor) ||
+			(actor && core.IsTargetActor(actor) && hasSoloPhysics);
+		if (matchesSolo)
+		{
+			if (!departed)
+			{
+				const bool fallbackClean = !g_fallbackPhysics.HasCaptureWrites() ||
+					g_fallbackPhysics.RestoreForCapture(core.player.controller);
+				const bool bridgeClean = !g_burstBridge.HasCaptureInput() || g_burstBridge.ClearForCapture();
+				if (!fallbackClean || !bridgeClean)
+				{
+					g_capturePhysicsUnconfirmed = true;
+					return false;
+				}
+			}
+			if (g_burstBridge.HasCaptureInput()) g_burstBridge.Clear();
+			g_fallbackPhysics.Clear();
+			g_physicsDiagnostic = {};
+			g_physicsActual = 0;
+			g_physicsFrame = -1;
+			g_physicsActor = nullptr;
+			g_physicsMotionGeneration = 0;
+			g_physicsSeeks = -1;
+			g_physicsBeforeQuartz = g_physicsSleeveDiagnostics = false;
+			g_physicsTime = -1.0f;
+			g_physicsReason.clear();
+			g_physicsLastTick = {};
+		}
+		return clean;
+	}
+
 	HMODULE g_gameAssembly{nullptr};
 
 	// Typedefs for IL2CPP exported APIs
@@ -590,6 +671,11 @@ namespace
 	void HelperClearActorAnimatorCache()
 	{
 		g_actorAnimatorMap.clear();
+	}
+
+	void HelperEraseActorAnimatorCache(void* actor)
+	{
+		if (actor) g_actorAnimatorMap.erase(actor);
 	}
 
 	void* HelperGetActorAnimator(void* actor)
@@ -1663,6 +1749,10 @@ static void ResetPlacementDynamicBone(void* actor)
 			g_capturePhysicsUnconfirmed = true;
 		}
 		return ok;
+	}
+	void ResetFollowerClock(size_t index)
+	{
+		if (index < g_followerClocks.size()) g_followerClocks[index] = {};
 	}
 #include "GkLiveAnimatorProbe.hpp"
 #ifdef GKMOTION_ENABLE_SHOE_MESH_PROBE
@@ -3401,10 +3491,13 @@ static bool RefreshSceneActors(GakuMotion::Core& core, bool force, bool refreshP
 		return false;
 	}
 	const auto oldEpoch = core.sceneActorRegistry.Epoch();
-	const auto& oldEntries = core.sceneActorRegistry.Entries();
+	const auto oldEntries = core.sceneActorRegistry.Entries();
 	const size_t oldCount = oldEntries.size();
 	const bool previousActorMissing = std::any_of(oldEntries.begin(), oldEntries.end(), [&](const auto& old) {
 		return !GakuMotion::ObservedSceneActor(observations, old);
+	});
+	const bool anyPreviousSurvived = oldCount && std::any_of(oldEntries.begin(), oldEntries.end(), [&](const auto& old) {
+		return GakuMotion::ObservedSceneActor(observations, old);
 	});
 	const bool actorSetChanged = oldCount != observations.size() || previousActorMissing;
 	const bool liveRosterChanged = oldCount && actorSetChanged && core.liveTakeoverActive &&
@@ -3428,11 +3521,29 @@ static bool RefreshSceneActors(GakuMotion::Core& core, bool force, bool refreshP
 				    GakuMotion::ObservedSceneActor(loaded, actor);
 		    }))
 			return true;
+		bool departedRemoved = false;
 		for (const auto& actor : oldEntries)
 		{
 			if (GakuMotion::ObservedSceneActor(observations, actor)) continue;
+			if (!ReleaseActorSecondaryPhysics(core, actor.actor, actor.token, /*departed=*/true))
+			{
+				core.ensembleRestoreUnconfirmed = true;
+				core.ensembleNotice = "离场角色的物理绑定未能释放；已暂停动作注入";
+				core.player.Pause();
+				if (core.fnNotifyMotionPlaying) core.fnNotifyMotionPlaying(false);
+				g_motionSceneAllowed = false;
+				return false;
+			}
+			HelperEraseActorAnimatorCache(actor.actor);
 			LiveActorProps::AbandonActor(actor.token);
 			ActorModelVisibility::AbandonActor(actor.token);
+			departedRemoved = true;
+		}
+		if (departedRemoved)
+		{
+			core.ensembleNotice = "已解除离场角色绑定";
+			if (g_hostContext.logInfo)
+				g_hostContext.logInfo("[GakuMotion][PhotographyRoster] released departed physics & bindings; surviving actors preserved");
 		}
 	}
 	if (liveRosterChanged && !addedLiveActors)
@@ -3483,12 +3594,16 @@ static bool RefreshSceneActors(GakuMotion::Core& core, bool force, bool refreshP
 	}
 	if (lostTarget)
 	{
-		ClearSecondaryPhysics(true);
-		HelperClearActorAnimatorCache();
+		if (!(preservePhotographyActors && anyPreviousSurvived))
+		{
+			ClearSecondaryPhysics(true);
+			HelperClearActorAnimatorCache();
+		}
 		NativeAudio::Release(GakuMotion::bgm::ReleaseReason::SceneLost);
 		core.PickBoundActorAsTarget(); // Old physics has been abandoned; bind only a fresh actor.
 	}
-	if (!addedLiveActors && oldCount && oldEpoch != core.sceneActorRegistry.Epoch())
+	if (!addedLiveActors && oldCount && oldEpoch != core.sceneActorRegistry.Epoch() &&
+		!(preservePhotographyActors && anyPreviousSurvived))
 	{
 		void* current = observations.empty() ? nullptr : observations.front().actor;
 		if (current) StageLoader::BindContext(g_sceneOwner.sceneHandle, current);
@@ -4745,6 +4860,57 @@ static GakuStatus PublishStageMotionInput()
     return host.registerService(host.hostContext, kGakuStageMotionRigService, sizeof(rig), &rig);
 }
 
+static GakuStatus PublishActorReleaseApi()
+{
+	const GakuMotionActorReleaseServiceV1 service{GAKU_MOTION_ACTOR_RELEASE_VERSION, sizeof(service),
+		[](int32_t sceneHandle, int32_t actorInstanceId, uint32_t flags) -> GakuStatus {
+			try
+			{
+				if (sceneHandle == 0 || actorInstanceId == 0 || flags != 0) return GAKU_E_INVALID_ARGUMENT;
+				if (!ProtectionOnUnityThread()) return GAKU_E_CONFLICT;
+				if (!g_pluginInitialized || !g_runtimeReady.load(std::memory_order_acquire))
+					return GAKU_E_UNAVAILABLE;
+				auto& core = GakuMotion::Core::Instance();
+				std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
+				if (!g_sceneOwner.Valid() || g_sceneOwner.sceneHandle != sceneHandle) return GAKU_OK;
+				if (core.player.state == GakuMotion::PlaybackState::Playing) return GAKU_E_CONFLICT;
+
+				const bool released = core.ReleaseActorByInstanceId(actorInstanceId, true,
+					[&](void* actor, uint64_t token) -> bool
+					{
+						if (!ReleaseActorSecondaryPhysics(core, actor, token, /*departed=*/false))
+							return false;
+						HelperEraseActorAnimatorCache(actor);
+						return true;
+					});
+				if (!released)
+				{
+					core.ensembleRestoreUnconfirmed = true;
+					core.ensembleNotice = "销毁或换模前未能确认角色绑定已释放；请停止播放后重试";
+					MotionLogWarn("[GakuMotion][ActorRelease] failed to release scene=%d instance=%d",
+						sceneHandle, actorInstanceId);
+					return GAKU_E_INTERNAL;
+				}
+				MotionLogInfo("[GakuMotion][ActorRelease] released scene=%d instance=%d (remaining=%zu state=%d)",
+					sceneHandle, actorInstanceId, core.sceneActorRegistry.Entries().size(),
+					static_cast<int>(core.player.state));
+				return GAKU_OK;
+			}
+			catch (const std::exception& e)
+			{
+				MotionLogError("[GakuMotion][ActorRelease] exception: %s", e.what());
+				return GAKU_E_INTERNAL;
+			}
+			catch (...)
+			{
+				MotionLogError("[GakuMotion][ActorRelease] unknown exception");
+				return GAKU_E_INTERNAL;
+			}
+		}};
+	return GakuMotion::host::api.registerService(GakuMotion::host::api.hostContext,
+		GAKU_MOTION_ACTOR_RELEASE_SERVICE, sizeof(service), &service);
+}
+
 GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 {
 	if (!pluginState) return GAKU_E_INVALID_ARGUMENT;
@@ -4787,6 +4953,9 @@ GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 		MotionLogWarn("[GakuMotion] Capture stage state unavailable (%d)", stageStatus);
 	if (clockStatus != GAKU_OK)
 		MotionLogWarn("[GakuMotion] Recording clock unavailable (%d)", clockStatus);
+	const auto actorReleaseStatus = PublishActorReleaseApi();
+	if (actorReleaseStatus != GAKU_OK)
+		MotionLogWarn("[GakuMotion] Actor release service unavailable (%d)", actorReleaseStatus);
 	*pluginState = &GakuMotion::Core::Instance();
 
 	if (g_webPanelBridge) g_webPanelBridge->Invalidate("plugin-reactivation");
@@ -4823,7 +4992,7 @@ GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 // Unity main thread, at most once per frame. Frame-scoped work that needs no
 // actor (deferred queue drains, timers) would go here; actor work belongs to
 // MotionActorTick.
-void MotionTick(void*, float)
+static void MotionTickImpl(const char*& phase)
 {
     const auto tickStarted = PluginTickClock::now();
     const auto phases = g_livePerf;
@@ -4837,6 +5006,7 @@ void MotionTick(void*, float)
 	// Preferences and file jobs do not need a dancer. The import UI is already
 	// usable in Photography preparation, before any actor callback can arrive.
 	// Playback and scene commands retain their actor timing and queue order.
+	phase = "pending-commands";
 	{
 		auto& core = GakuMotion::Core::Instance();
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
@@ -4846,14 +5016,18 @@ void MotionTick(void*, float)
 	if (g_runtimeReady.load(std::memory_order_acquire))
 	{
 		// Also restore at the next tick if the pipeline inlined its end event.
+		phase = "release-projection";
 		if (CameraBridge::OnUnityThread()) LiveAspectPreview::ReleaseProjection();
+		phase = "resolve-types";
 		ResolveDeferredManagedTypes();
 		StageLoader::ResolveDeferredTypeObjects();
+		phase = "refresh-context";
 		RefreshProtectedContext();
 		auto& core = GakuMotion::Core::Instance();
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
         if (ProtectionOnUnityThread())
         {
+            phase = "external-stage";
             const bool photographyLightingContext = IsStagePhotography();
             const int photographyScene = photographyLightingContext ? g_sceneOwner.sceneHandle : 0;
             if (photographyScene != core.photographyLightingScene)
@@ -4944,8 +5118,10 @@ void MotionTick(void*, float)
                 GakuMotion::stage_load::receipt.Context(SceneOwnerRuntime::cachedActiveScene,
                     g_verifiedOwnerSceneName, g_sceneOwner) == GakuMotion::injection::Context::Photography);
         }
+		phase = "actor-ambient";
 		ExternalStage::TickActorAmbient(core);
 		PollCostumeCapture(core);
+        phase = "live-frame-monitor";
         const bool frameLog = core.liveFrameMonitor.Update(tickStarted,
             core.liveViewingConfirmed && core.liveObservation.confirmed, core.liveOwnerToken, core.liveOwnerScene);
         if (frameLog && g_hostContext.logWarn) {
@@ -5175,6 +5351,7 @@ void MotionTick(void*, float)
 			else { core.physicsMonitor.liveObserveOwner = core.liveOwnerToken; core.physicsMonitor.liveObserveState = -1; }
 			if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][LiveNativeObserve] begin=%d; no motion input", beginResult);
 		}
+		phase = "live-takeover";
 		if (core.liveTakeoverFault && core.liveOwnerToken && core.liveFaultOwner &&
 			core.liveOwnerToken != core.liveFaultOwner)
 		{
@@ -5333,6 +5510,7 @@ void MotionTick(void*, float)
 				"未能确认 Live 状态，操作未完成；请检查场景或日志。";
 			RefreshProtectedContext(true);
 		}
+		phase = "actor-clock";
 		{
             const LivePhaseTimer timer{g_livePerf.clock};
 			const double now=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -5463,7 +5641,25 @@ void MotionTick(void*, float)
 			if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][LiveSeek] dispatched=%d target=%.3f", int(dispatched), target);
 			RefreshProtectedContext(true);
 		}
+		phase = "refresh-actors";
 		RefreshSceneActors(core);
+	}
+}
+
+void MotionTick(void*, float)
+{
+	const char* phase = "init";
+	try
+	{
+		MotionTickImpl(phase);
+	}
+	catch (const std::exception& e)
+	{
+		MotionLogError("[GakuMotion][ABI] MotionTick exception at phase=%s: %s", phase, e.what());
+	}
+	catch (...)
+	{
+		MotionLogError("[GakuMotion][ABI] MotionTick unknown exception at phase=%s", phase);
 	}
 }
 
