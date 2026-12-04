@@ -1587,11 +1587,12 @@ namespace GakuMotion
 				}
 			}
 			if (!cameraActor) cameraActor = actor;
+			camera.RetryPendingHandoffRelease();
 			if (camera_handoff::Requested()) {
 				// The host processes the release before the injection gate, so a
 				// disabled Motion session can still hand the camera to GakuActors.
 			}
-			else if (player.state == PlaybackState::Stopped) camera.Release();
+			else if (player.state == PlaybackState::Stopped) camera.ReleaseIfOwned();
 			else if (actor == cameraActor)
 			{
 				camera.LoadTrack(player.currentMotionDir, player.clip);

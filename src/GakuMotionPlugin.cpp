@@ -4852,9 +4852,10 @@ void MotionTick(void*, float)
 		RefreshProtectedContext();
 		auto& core = GakuMotion::Core::Instance();
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
-        if (ProtectionOnUnityThread())
-        {
-            const bool photographyLightingContext = IsStagePhotography();
+		if (ProtectionOnUnityThread())
+		{
+			core.camera.RetryPendingHandoffRelease();
+			const bool photographyLightingContext = IsStagePhotography();
             const int photographyScene = photographyLightingContext ? g_sceneOwner.sceneHandle : 0;
             if (photographyScene != core.photographyLightingScene)
             {
