@@ -22,6 +22,7 @@
 #include "GkPhotographyEnsembleProbe.hpp"
 #include "GkPortraitCache.hpp"
 #include "GkCoverCache.hpp"
+#include "GkLiveEquipment.hpp"
 #include <cstddef>
 #include "GkFaceRuntime.hpp"
 #include "GkBurstBridgeClient.hpp"
@@ -89,6 +90,7 @@ namespace
 #include "GkStudioDiagnostics.hpp"
 #include "GkPageObservation.hpp"
 
+#include "plugin/GkPluginLiveEquipment.inl"
 #include "plugin/GkPluginProtectedContext.inl"
 #include "plugin/GkPluginHostAndPortraits.inl"
 
@@ -234,6 +236,7 @@ void MotionShutdown(void*)
 	if (GakuMotion::host::mainThread.isMainThread &&
 		GakuMotion::host::mainThread.isMainThread(GakuMotion::host::mainThread.context))
 		RevokeProtectedInjection();
+	LiveEquipmentRuntime::Shutdown();
 	GakuMotion::capture::Shutdown();
 	StageLoadOverride::Shutdown();
 	SceneOwnerRuntime::Shutdown();
