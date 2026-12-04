@@ -258,6 +258,10 @@ namespace GakuMotion
 		// Rotate around the original actor pivot, then retain the world-axis XYZ
 		// translation. Never rotate the official actor/layout transform itself.
 			ApplyPlacementYawToBinding(b, curActorPos, worldOffset, clipWritesRoot);
+		// Both inputs must be fresh. The native method corrects both eyes, so a
+		// single keyed eye would also apply pitch twice to its untouched sibling.
+		if (eyePoseWriteStamp.mask == 3u && faceApi.correctNativeEyePitch)
+			faceApi.correctNativeEyePitch(b.actor);
 
 #if GAKUMOTION_ENABLE_GEOMETRY_PROBE
 			ProbeMotionPostApplyGeometry(b, clip, vmdRootPos, curActorRot, currentTimeSeconds, probeA3Pending);

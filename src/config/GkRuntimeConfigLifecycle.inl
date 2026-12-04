@@ -52,6 +52,7 @@ namespace GakuMotion
 			"    \"enable_baseline\": true,\n"
 			"    \"baseline_multiplier\": 1.0,\n"
 			"    \"miku_mouth_fit\": true,\n"
+			"    \"native_pipeline\": false,\n"
 			"    \"miku_eye_fit\": true,\n"
 			"    \"miku_fit_allow_unverified\": false\n"
 			"  },\n"

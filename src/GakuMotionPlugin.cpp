@@ -80,6 +80,7 @@ namespace
 			GakuMotion::host::mainThread.isMainThread(GakuMotion::host::mainThread.context);
 	}
 
+#include "plugin/GkNativeFacePipeline.inl"
 #include "GkSceneOwnerRuntime.hpp"
 #include "GkPhotographyEnsembleProbeRuntime.inl"
 #include "GkStageLoadOverride.hpp"
@@ -258,6 +259,7 @@ void MotionShutdown(void*)
 	ClearSecondaryPhysics();
 	const bool multiShutdown = g_multiBurstBridge.Shutdown();
 	g_burstBridge.Shutdown(!multiShutdown);
+	NativeFace::Shutdown();
 	EyeGazeProbe::Shutdown();
 	BodyShadowProbe::Shutdown();
 	g_bodyShadowProbeAttempted = false;
