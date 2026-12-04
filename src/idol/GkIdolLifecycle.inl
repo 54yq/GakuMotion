@@ -279,6 +279,9 @@ namespace GakuMotion
 		fnGetChildCount = source.fnGetChildCount; fnGetChild = source.fnGetChild;
 		fnGetTransformName = source.fnGetTransformName;
 		faceApi = source.faceApi; fnCanDriveActor = source.fnCanDriveActor;
+		fnHasNativeQuartzOutput = source.fnHasNativeQuartzOutput;
+		fnHasQuartzDriver = source.fnHasQuartzDriver;
+		fnSolveNativeWaist = source.fnSolveNativeWaist;
 		fnLogInfo = source.fnLogInfo; fnLogWarn = source.fnLogWarn;
 		armOffsetPitch = source.armOffsetPitch; armOffsetYaw = source.armOffsetYaw; armOffsetRoll = source.armOffsetRoll;
 		useRestRotations = source.useRestRotations; legRestBasis = source.legRestBasis;

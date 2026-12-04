@@ -24,6 +24,12 @@ void MotionRuntimeReady(void*)
 	ctrl.fnCanDriveActor = HelperCanDriveActor;
 	void* timeClass = FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Time");
 	g_faceUnityFrame = reinterpret_cast<int (*)()>(FindMethodPointer(timeClass, "get_frameCount", 0));
+	ctrl.fnHasNativeQuartzOutput = [](const GakuMotion::IdolBoneBinding& binding)
+	{
+		return g_faceUnityFrame && CurrentNativeQuartzOutput(binding, g_faceUnityFrame());
+	};
+	ctrl.fnHasQuartzDriver = HasActiveQuartzDriver;
+	ctrl.fnSolveNativeWaist = SolveNativeWaist;
 	g_unityUnscaledDeltaTime = reinterpret_cast<float (*)()>(FindMethodPointer(timeClass, "get_unscaledDeltaTime", 0));
 	g_unityRenderedFrameCount = reinterpret_cast<int (*)()>(FindMethodPointer(timeClass, "get_renderedFrameCount", 0));
 	CameraBridge::onFrameRenderCompleted = []()

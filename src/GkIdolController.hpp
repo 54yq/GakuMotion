@@ -105,6 +105,10 @@ namespace GakuMotion
 		// Runtime supplies the photography-scene boundary. Offline users may omit
 		// it; the native plugin fails closed when its scene API is unavailable.
 		bool (*fnCanDriveActor)(void*){nullptr};
+		bool (*fnHasNativeQuartzOutput)(const IdolBoneBinding&){nullptr};
+		bool (*fnHasQuartzDriver)(void* transform){nullptr};
+		bool (*fnSolveNativeWaist)(const WaistSupportChain&, const Vector3&, const Quaternion&,
+		                          const Vector3&, Quaternion& localRotation, Vector3& worldPosition){nullptr};
 
 		bool CanDriveActor(void* actor) const
 		{
@@ -172,7 +176,7 @@ namespace GakuMotion
 		static bool WaistSupportRotationValid(const Quaternion& q) noexcept;
 		void RestoreWaistSupport(IdolBoneBinding& b);
 		void RestoreWaistSupportSide(WaistSupportChain& saved, const WaistSupportChain& live);
-		void ApplyWaistSupport(IdolBoneBinding& b);
+		void ApplyWaistSupport(IdolBoneBinding& b, bool nativeQuartzOutput);
 
 		void BindArmAuxiliaryChains(void* actor, IdolBoneBinding& b, const MotionClip& clip) const;
 		bool ComputeMainBoneTarget(IdolBoneBinding& b, const MotionClip& clip, size_t i, int hid, void* trans,
@@ -214,7 +218,7 @@ namespace GakuMotion
 
 		static void* ResolveModelSourceTransform(const IdolBoneBinding& b, int hid) noexcept;
 		static void* ResolveModelAuxTransform(const IdolBoneBinding& b, const char* auxBone) noexcept;
-		void ApplyAuxModelToBinding(const IdolBoneBinding& b) const;
+		void ApplyAuxModelToBinding(const IdolBoneBinding& b, bool nativeQuartzOutput = false) const;
 		void SetAuxDriveMode(int mode);
 		void CycleAuxDriveMode() { SetAuxDriveMode((auxDriveMode + 1) % kAuxModeCount); }
 		bool IsAuxInjectionEnabled() const noexcept { return auxDriveMode == kAuxNormal; }

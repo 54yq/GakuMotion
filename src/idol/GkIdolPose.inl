@@ -246,13 +246,15 @@ namespace GakuMotion
 				ApplyArmAuxiliaryForBone(b, hid, rRestRel, curActorRot, rTarget, writtenWorldRots, writtenWorldRotValid, currentTimeSeconds);
 			}
 
-		if (auxDriveMode == kAuxNormal)
+		const bool nativeQuartzOutput = auxDriveMode == kAuxNormal && fnHasNativeQuartzOutput &&
+			fnHasNativeQuartzOutput(b);
+		if (nativeQuartzOutput != b.nativeQuartzOutput)
 		{
-			ApplyAuxModelToBinding(b);
+			b.nativeQuartzOutput = nativeQuartzOutput;
+			GM_DEBUG("[GakuMotion][Quartz] actor=%p paired stream output=%d", b.actor, nativeQuartzOutput);
 		}
-		// This opt-in geometric support sees the completed main pose and arm
-		// auxiliary postpass. It writes only exact Waist_H local transforms.
-		ApplyWaistSupport(b);
+		if (auxDriveMode == kAuxNormal) ApplyAuxModelToBinding(b, nativeQuartzOutput);
+		ApplyWaistSupport(b, nativeQuartzOutput);
 		// Placement is one rigid world-Y rotation of the completed Hips subtree.
 		// Child locals, auxiliary output and face pose remain mutually coherent.
 		// Rotate around the original actor pivot, then retain the world-axis XYZ

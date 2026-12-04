@@ -83,6 +83,7 @@ namespace
 #include "GkSceneOwnerRuntime.hpp"
 #include "GkPhotographyEnsembleProbeRuntime.inl"
 #include "GkStageLoadOverride.hpp"
+#include "plugin/GkPluginNativeQuartz.inl"
 #include "GkStudioRuntime.hpp"
 #include "GkStudioLightingRuntime.hpp"
 #include "GkStudioVideoRuntime.hpp"
