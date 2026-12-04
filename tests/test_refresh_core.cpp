@@ -3193,6 +3193,8 @@ static void TestNativeAudioSettingsPersistence()
 	fs::remove_all(root, ec);
 }
 
+#include "test_artnet_protocol.hpp"
+
 int main(int argc, char** argv)
 {
  std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -3210,6 +3212,7 @@ int main(int argc, char** argv)
    repoRoot = arg;
   }
  }
+ TestArtNetProtocol();
  TestJsonLite();
  TestConfigTemplate();
  TestCommandSeq();
