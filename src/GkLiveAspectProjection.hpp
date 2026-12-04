@@ -46,4 +46,29 @@ namespace GakuMotion::live_aspect
         projection[13] *= aspectScale;
         return true;
     }
+
+    inline float PhysicalVerticalScale(float focalLength, float sensorHeight)
+    {
+        if (!std::isfinite(focalLength) || !std::isfinite(sensorHeight) ||
+            focalLength <= 0.f || sensorHeight <= 0.f) return 0.f;
+        const float scale = 2.f * focalLength / sensorHeight;
+        return std::isfinite(scale) ? scale : 0.f;
+    }
+
+    inline float PhysicalHorizontalCorrection(const Projection& projection, float focalLength,
+        float sensorHeight, float originalAspect)
+    {
+        const float verticalScale = PhysicalVerticalScale(focalLength, sensorHeight);
+        if (verticalScale <= 0.f || projection[0] <= 0.f || originalAspect <= 0.f) return 0.f;
+        return verticalScale / originalAspect / projection[0];
+    }
+
+    inline bool ExpandLiveCameraProjection(Projection& projection, float cameraAspect,
+        float originalAspect, float outputAspect, float measuredHorizontalScale)
+    {
+        const bool wideCamera = std::abs(cameraAspect - originalAspect) < 0.005f;
+        if (wideCamera && !ProjectionMatchesAspect(projection, originalAspect)) return false;
+        if (!wideCamera && !(std::abs(cameraAspect - outputAspect) < 0.005f)) return false;
+        return PreserveHorizontalFraming(projection, originalAspect, outputAspect, measuredHorizontalScale);
+    }
 }

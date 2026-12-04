@@ -25,10 +25,26 @@ static void TestSceneActorSelection()
 			live_aspect::PreserveHorizontalFraming(resized, wide, target, scale) &&
 			std::abs(resized[0] - wideNative[0]) < 0.0001f,
 			"native 16:9 lens already preserving width does not receive a second zoom correction");
+		for (float focal : {36.501f, 56.0f}) {
+			const float sourceVertical = live_aspect::PhysicalVerticalScale(focal, 24.f);
+			live_aspect::Projection relaxed{};
+			relaxed[0] = 2.74748f / target;
+			relaxed[5] = 2.74748f;
+			relaxed[8] = 0.125f;
+			relaxed[9] = -0.125f;
+			const float correction = live_aspect::PhysicalHorizontalCorrection(relaxed, focal, 24.f, wide);
+			Check(live_aspect::ExpandLiveCameraProjection(relaxed, target, wide, target, correction) &&
+				std::abs(relaxed[0] - sourceVertical / wide) < 0.0001f &&
+				std::abs(relaxed[5] * 2160.f - sourceVertical * (3840.f / wide)) < 0.001f &&
+				relaxed[8] == 0.125f && std::abs(relaxed[9] * 2160.f + 0.125f * (3840.f / wide)) < 0.001f,
+				"physical focal length preserves each shot after the native projection falls back to 40 degrees");
+		}
 		auto explicitWide = wideNative;
-		Check(live_aspect::PreserveHorizontalFraming(explicitWide, wide, target) &&
+		Check(live_aspect::ExpandLiveCameraProjection(explicitWide, wide, wide, target, scale) &&
 			explicitWide[0] == wideNative[0] &&
-			std::abs(explicitWide[5] / explicitWide[0] - target) < 0.0001f,
+			std::abs(explicitWide[5] / explicitWide[0] - target) < 0.0001f &&
+			explicitWide[8] == wideNative[8] &&
+			std::abs(explicitWide[9] * 2160.f - wideNative[9] * (3840.f / wide)) < 0.001f,
 			"wide projection surviving the native switch is adapted without changing horizontal magnification");
 	}
 	Check(live_actor_props::IsSupportedPair("Root_Microphone","Prop_Microphone") &&

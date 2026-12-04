@@ -21,6 +21,8 @@ namespace LiveAspectPreview
         bool restoring{};
         float nativeHorizontalScale{};
         float originalLiveTime{};
+        float originalSensorRatio{};
+        bool physicalLens{}, originalPhysicalMode{};
         GakuMotion::live_aspect::Projection originalProjection{};
     };
 
@@ -28,10 +30,24 @@ namespace LiveAspectPreview
     using Projection = GakuMotion::live_aspect::Projection;
     inline const void *getProjection{}, *setProjection{}, *resetProjection{}, *getAspect{}, *getStereo{};
     inline CameraBridge::Render managerEnd{};
+    inline const void *getSensorScale{}, *getPhysicalSensor{}, *getFocalLength{}, *getFieldOfView{};
+    inline const void *getPhysicalMode{}, *setPhysicalMode{}, *setPhysicalSensor{}, *setFocalLength{}, *setFieldOfView{}, *setAspect{};
+    inline void* cameraModelClass{};
+    inline void* nativeHelperClass{};
+    inline std::chrono::steady_clock::time_point restoreObservationDeadline{};
+    inline uintptr_t restoredOwner{};
+    inline int restoredScene{};
+    inline StageLoader::Handle restoredHelper{};
+    inline StageLoader::Handle restoredCamera{};
+    inline unsigned restoreRenderChecks{};
+    inline unsigned fovWriteSamples{};
+    inline unsigned lensRenderSamples{};
+    inline std::chrono::steady_clock::time_point nextLensSample{};
     inline StageLoader::Handle projectedCamera{};
     inline Projection writtenProjection{}, displacedProjection{};
-    inline bool displacedWideProjection{}, projectionWritten{};
+    inline bool displacedWideProjection{}, displacedPhysicalMode{}, projectionWritten{};
     inline bool projectionObserved{};
+    inline unsigned wideCameraFrames{}, unsupportedProjectionFrames{}, cameraHandoffs{};
     inline bool projectionRefreshLogged{}, projectionDisplacedLogged{};
     using SetupParaffin = void (*)(void*, void*, float, void*, const void*);
     using ValidParaffinAspect = bool (*)(void*, float, const void*);
@@ -47,6 +63,45 @@ namespace LiveAspectPreview
         void* args[]{argument};
         g_faceRuntime.invoke(method, object, argument ? args : nullptr, &exception);
         return exception == nullptr;
+    }
+
+    inline void ReportLens(const char* phase, void* helper, void* camera)
+    {
+        if (!g_hostContext.logInfo || !CameraBridge::IsAlive(camera)) return;
+        const float missing = std::numeric_limits<float>::quiet_NaN();
+        float sensorScale = missing, zoomRatio = missing, focalLength = missing, fov = missing, aspect = missing;
+        std::array<float, 2> sensor{missing, missing};
+        Projection projection{};
+        projection.fill(missing);
+        void* model = nullptr;
+        const auto modelField = helper && g_faceRuntime.readField
+            ? g_faceRuntime.InstanceField(helper, "_model", 0x12) : nullptr;
+        if (modelField) g_faceRuntime.readField(helper, modelField, &model);
+        if (model && g_faceRuntime.objectClass(model) == cameraModelClass) {
+            LiveLetterboxProbe::Read(getSensorScale, model, sensorScale);
+            void* zoomProperty = nullptr;
+            auto zoomField = g_faceRuntime.InstanceField(model, "_zoomRatio", 0x15);
+            if (!zoomField) zoomField = g_faceRuntime.InstanceField(model, "_zoomRatio", 0x12);
+            if (zoomField) g_faceRuntime.readField(model, zoomField, &zoomProperty);
+            if (zoomProperty && il2cpp_class_get_method_from_name) {
+                const auto md = GroundShadowProbeBootstrap::Resolve(g_gameAssembly).method;
+                void* zoomClass = g_faceRuntime.objectClass(zoomProperty);
+                const auto getValue = zoomClass ? il2cpp_class_get_method_from_name(zoomClass, "get_Value", 0) : nullptr;
+                uint32_t implementation{};
+                if (getValue && md.flags && md.result && md.typeCode && md.byRef &&
+                    !(md.flags(getValue, &implementation) & (0x10 | 0x400)) &&
+                    md.Matches(md.result(getValue), {0x0c}))
+                    LiveLetterboxProbe::Read(getValue, zoomProperty, zoomRatio);
+            }
+        }
+        LiveLetterboxProbe::Read(getFieldOfView, camera, fov);
+        LiveLetterboxProbe::Read(getPhysicalSensor, camera, sensor);
+        LiveLetterboxProbe::Read(getFocalLength, camera, focalLength);
+        LiveLetterboxProbe::Read(getAspect, camera, aspect);
+        LiveLetterboxProbe::Read(getProjection, camera, projection);
+        g_hostContext.logInfo("[GakuMotion][LiveLens] phase=%s time=%.3f camera=%p zoom=%.5f sensor_scale=%.5f sensor=%.4f,%.4f focal=%.4f fov=%.4f aspect=%.4f projection=%.5f,%.5f shift=%.5f,%.5f",
+            phase, GakuMotion::Core::Instance().liveObservation.time, camera, zoomRatio, sensorScale,
+            sensor[0], sensor[1], focalLength, fov, aspect, projection[0], projection[5], projection[8], projection[9]);
     }
 
     inline bool Matches(float a, float b) { return std::abs(a - b) < 0.005f; }
@@ -112,7 +167,13 @@ namespace LiveAspectPreview
                 // Automatic 16:9 inputs must go back to Unity's automatic lens.
                 if (displacedWideProjection) {
                     if (!Invoke(setProjection, camera, displacedProjection.data())) return false;
-                } else if (!Invoke(resetProjection, camera, nullptr)) return false;
+                } else {
+                    if (!Invoke(resetProjection, camera, nullptr)) return false;
+                    if (displacedPhysicalMode) {
+                        bool physical = true;
+                        if (!Invoke(setPhysicalMode, camera, &physical)) return false;
+                    }
+                }
             }
         }
         StageLoader::freeHandle(projectedCamera);
@@ -120,6 +181,8 @@ namespace LiveAspectPreview
         projectionWritten = false;
         return true;
     }
+
+    inline void FinishRestoreObservation();
 
     inline void AfterCamera(void* context, void* camera, void* method)
     {
@@ -150,21 +213,23 @@ namespace LiveAspectPreview
         float aspect{};
         Projection native{};
         if (!LiveLetterboxProbe::Read(getStereo, camera, stereo) || stereo ||
-            !LiveLetterboxProbe::Read(getAspect, camera, aspect) || !Matches(aspect, previewRatio) ||
+            !LiveLetterboxProbe::Read(getAspect, camera, aspect) ||
             !LiveLetterboxProbe::Read(getProjection, camera, native)) return;
 
         // The pipeline and manager callbacks can both run for the same camera.
         // Reuse our write if it survived, or follow the newer native lens.
         if (projectedCamera) {
             const auto target = LiveActorProps::Target();
-            if (!target || target(projectedCamera) != camera ||
-                (projectionWritten && native == writtenProjection)) return;
-            if (projectionWritten && !projectionRefreshLogged && g_hostContext.logInfo) {
+            if (!target) return;
+            const bool sameCamera = target(projectedCamera) == camera;
+            if (sameCamera && projectionWritten && native == writtenProjection) return;
+            if (sameCamera && projectionWritten && !projectionRefreshLogged && g_hostContext.logInfo) {
                 projectionRefreshLogged = true;
                 g_hostContext.logInfo("[GakuMotion][LiveAspectPreview] refreshing projection after a render callback changed it: previous_x=%.5f native_x=%.5f",
                     writtenProjection[0], native[0]);
             }
-            if (!ReleaseProjection(camera)) return;
+            if (!ReleaseProjection()) return;
+            if (!sameCamera) ++cameraHandoffs;
         }
 
         using namespace GakuMotion::live_aspect;
@@ -176,20 +241,44 @@ namespace LiveAspectPreview
             std::abs(GakuMotion::Core::Instance().liveObservation.time - lease.originalLiveTime) < 0.02f)
             lease.nativeHorizontalScale = HorizontalScaleAfterSwitch(
                 lease.originalProjection, native, lease.originalCameraAspect, aspect);
-        const float lensScale = initialCamera && !motionLens ? lease.nativeHorizontalScale : 0.f;
+        float lensScale = initialCamera && !motionLens ? lease.nativeHorizontalScale : 0.f;
+        if (lease.physicalLens && !motionLens) {
+            std::array<float, 2> sensor{};
+            float focal{};
+            if (LiveLetterboxProbe::Read(getPhysicalSensor, camera, sensor) &&
+                LiveLetterboxProbe::Read(getFocalLength, camera, focal))
+                lensScale = PhysicalHorizontalCorrection(native, focal, sensor[1], lease.originalCameraAspect);
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const bool sampleLens = leaseCamera && lensRenderSamples < 20 && now >= nextLensSample;
+        if (sampleLens) {
+            ++lensRenderSamples;
+            nextLensSample = now + std::chrono::milliseconds(500);
+            ReportLens("render_before_compensation", leaseCamera(lease.helper), camera);
+        }
         auto widened = native;
-        if (!PreserveHorizontalFraming(widened, lease.originalCameraAspect, aspect, lensScale)) return;
+        // The output stays 16:9 even when a newly selected Live camera
+        // reports the original wide lens aspect.
+        if (!ExpandLiveCameraProjection(widened, aspect, lease.originalCameraAspect, previewRatio, lensScale)) {
+            ++unsupportedProjectionFrames;
+            return;
+        }
+        const bool wideCamera = Matches(aspect, lease.originalCameraAspect);
         const bool wideProjection = ProjectionMatchesAspect(native, lease.originalCameraAspect);
         projectedCamera = StageLoader::newHandle(camera, false);
         if (!projectedCamera) return;
         writtenProjection = widened;
         displacedProjection = native;
-        displacedWideProjection = wideProjection;
+        displacedPhysicalMode = false;
+        if (setPhysicalMode) LiveLetterboxProbe::Read(getPhysicalMode, camera, displacedPhysicalMode);
+        displacedWideProjection = wideProjection && !wideCamera;
         projectionWritten = widened != native;
         if (projectionWritten && !Invoke(setProjection, camera, widened.data())) {
             ReleaseProjection(camera);
             return;
         }
+        if (wideCamera) ++wideCameraFrames;
+        if (sampleLens) ReportLens("render_with_preview", leaseCamera(lease.helper), camera);
         if (!projectionObserved) {
             Projection actual{};
             projectionObserved = LiveLetterboxProbe::Read(getProjection, camera, actual) && actual == widened;
@@ -234,6 +323,115 @@ namespace LiveAspectPreview
         lease = {};
     }
 
+    inline void ReportManagedFovWriter(void* pc, void* klass)
+    {
+        if (!pc || !klass || !g_hostContext.logInfo) return;
+        DWORD64 imageBase{};
+        const auto address = reinterpret_cast<DWORD64>(pc);
+        const auto* function = RtlLookupFunctionEntry(address - 1, &imageBase, nullptr);
+        if (!function) return;
+        const auto start = imageBase + function->BeginAddress;
+        const auto md = GroundShadowProbeBootstrap::Resolve(g_gameAssembly).method;
+        if (!md.methods || !md.name) return;
+        void* iterator = nullptr;
+        while (const auto* method = md.methods(klass, &iterator)) {
+            if (reinterpret_cast<DWORD64>(GroundShadowProbeBootstrap::MethodPointer(method)) == start)
+                g_hostContext.logInfo("[GakuMotion][LiveLens] managed 40-degree caller: %s", md.name(method));
+        }
+    }
+
+    inline void ObserveRestoredFov(void* camera, float fov)
+    {
+        if (fovWriteSamples >= 3 || !Matches(fov, 40.f) || CameraBridge::writing ||
+            (!restoredOwner && (!lease.owner || !lease.restoring))) return;
+        const auto target = LiveActorProps::Target();
+        const auto cameraHandle = restoredCamera ? restoredCamera : lease.camera;
+        if (!target || !cameraHandle) return;
+        void* main = target(cameraHandle);
+        if (!CameraBridge::IsAlive(main) || camera != CameraBridge::Self(main)) return;
+        ++fovWriteSamples;
+        void* stack[8]{};
+        const auto count = CaptureStackBackTrace(0, 8, stack, nullptr);
+        const auto base = reinterpret_cast<uintptr_t>(g_gameAssembly);
+        if (g_hostContext.logInfo)
+            g_hostContext.logInfo("[GakuMotion][LiveLens] 40-degree write: frames=%u game_base=%p caller=%p,%p,%p,%p,%p,%p,%p,%p",
+                unsigned(count), reinterpret_cast<void*>(base), stack[0], stack[1], stack[2], stack[3],
+                stack[4], stack[5], stack[6], stack[7]);
+        if (fovWriteSamples == 1) {
+            for (unsigned i = 2; i < count; ++i) {
+                ReportManagedFovWriter(stack[i], CameraBridge::brainKlass);
+                ReportManagedFovWriter(stack[i], nativeHelperClass);
+            }
+        }
+    }
+
+    inline void FinishRestoreObservation()
+    {
+        if (restoredHelper) StageLoader::freeHandle(restoredHelper);
+        if (restoredCamera) StageLoader::freeHandle(restoredCamera);
+        restoredHelper = restoredCamera = {};
+        restoredOwner = 0;
+        CameraBridge::projectionBegin = nullptr;
+        CameraBridge::observeFovWrite = nullptr;
+    }
+
+    inline void CheckNativeHandback(void* camera)
+    {
+        if (restoredOwner != g_sceneOwner.presenterIdentity || restoredScene != g_sceneOwner.sceneHandle ||
+            GakuMotion::Core::Instance().injectionPolicy.Read().captureDepth != 0) {
+            FinishRestoreObservation();
+            return;
+        }
+        const auto target = LiveActorProps::Target();
+        if (!target || camera != target(restoredCamera)) return;
+        void* helper = target(restoredHelper);
+        ReportLens("after_native_render_update", helper, camera);
+        if (++restoreRenderChecks >= 2) FinishRestoreObservation();
+    }
+
+    inline bool RestorePhysicalLens(void* camera, std::array<float, 2> sensor, float focal)
+    {
+        using namespace GakuMotion::live_aspect;
+        float aspect = lease.originalCameraAspect;
+        bool physical = lease.originalPhysicalMode;
+        const float vertical = PhysicalVerticalScale(focal, sensor[1]);
+        if (vertical <= 0.f) return false;
+        sensor[0] = sensor[1] * lease.originalSensorRatio;
+        float fov = 2.f * std::atan(1.f / vertical) * (180.f / 3.14159265358979323846f);
+
+        std::array<float, 2> actualSensor{};
+        float actualAspect{}, actualFocal{};
+        bool actualPhysical{};
+        Projection actual{};
+        // Reset the temporary matrix before restoring the automatic lens mode.
+        bool modeAfterReset{};
+        if (!Invoke(resetProjection, camera, nullptr)) return false;
+        LiveLetterboxProbe::Read(getPhysicalMode, camera, modeAfterReset);
+        if (!Invoke(setPhysicalSensor, camera, sensor.data()) ||
+            !Invoke(setFocalLength, camera, &focal) ||
+            !Invoke(setAspect, camera, &aspect) ||
+            !Invoke(setPhysicalMode, camera, &physical) ||
+            (!physical && !Invoke(setFieldOfView, camera, &fov)) ||
+            !LiveLetterboxProbe::Read(getPhysicalSensor, camera, actualSensor) ||
+            !LiveLetterboxProbe::Read(getAspect, camera, actualAspect) ||
+            !LiveLetterboxProbe::Read(getFocalLength, camera, actualFocal) ||
+            !LiveLetterboxProbe::Read(getProjection, camera, actual)) return false;
+        const bool lensRestored = Matches(actualAspect, aspect) && Matches(actualFocal, focal) &&
+            Matches(actualSensor[0], sensor[0]) && Matches(actualSensor[1], sensor[1]) &&
+            ProjectionMatchesAspect(actual, aspect) && Matches(actual[5], vertical);
+        const bool modeRead = LiveLetterboxProbe::Read(getPhysicalMode, camera, actualPhysical);
+        if (g_hostContext.logInfo)
+            g_hostContext.logInfo("[GakuMotion][LiveLens] restore mode after_matrix_reset=%d final=%d expected=%d",
+                int(modeAfterReset), int(actualPhysical), int(physical));
+        if ((!lensRestored || !modeRead || actualPhysical != physical) && g_hostContext.logWarn)
+            g_hostContext.logWarn("[GakuMotion][LiveLens] restore verification: lens_ok=%d mode_read=%d mode_expected=%d mode_actual=%d focal=%.6f/%.6f sensor=%.6f,%.6f/%.6f,%.6f aspect=%.6f/%.6f scale_y=%.6f/%.6f",
+                int(lensRestored), int(modeRead), int(physical), int(actualPhysical), actualFocal, focal,
+                actualSensor[0], actualSensor[1], sensor[0], sensor[1], actualAspect, aspect, actual[5], vertical);
+        // Cinemachine can own Unity's mode flag while yielding the original
+        // lens. Once the visible lens matches, let the native timeline resume.
+        return lensRestored;
+    }
+
     inline bool Restore(bool sameOwner)
     {
         if (!lease.owner) return ReleaseProjection();
@@ -250,17 +448,42 @@ namespace LiveAspectPreview
         float currentAspect{};
         const bool needsCameraRestore = sameOwner || (reusedCamera &&
             LiveLetterboxProbe::Read(getAspect, camera, currentAspect) && Matches(currentAspect, previewRatio));
+        if (sameOwner) ReportLens("before_restore", helper, camera);
+        std::array<float, 2> sensor{};
+        float focal{};
+        const bool restoreLens = sameOwner && lease.physicalLens && CameraBridge::IsAlive(camera);
+        const bool lensRead = !restoreLens || (LiveLetterboxProbe::Read(getPhysicalSensor, camera, sensor) &&
+            LiveLetterboxProbe::Read(getFocalLength, camera, focal));
         bool useNativeWide = false;
-        const bool cameraOk = !needsCameraRestore || Invoke(lease.setCamera, helper, &useNativeWide);
+        CameraBridge::observeFovWrite = ObserveRestoredFov;
+        const bool nativeOk = !needsCameraRestore || Invoke(lease.setCamera, helper, &useNativeWide);
+        const bool cameraOk = nativeOk && lensRead && (!restoreLens || RestorePhysicalLens(camera, sensor, focal));
         float ratio = 0.0f;
         const bool uiOk = !fitter || !CameraBridge::IsAlive(fitter) ||
             (Invoke(lease.setRatio, fitter, &lease.originalRatio) &&
              LiveLetterboxProbe::Read(lease.getRatio, fitter, ratio) && Matches(ratio, lease.originalRatio));
+        if (sameOwner) ReportLens("after_restore", helper, camera);
         const bool ok = cameraOk && uiOk;
         if (g_hostContext.logInfo)
             g_hostContext.logInfo("[GakuMotion][LiveAspectPreview] restore scene=%d same_owner=%d camera_requested=%d camera_ok=%d ui=%d",
                 lease.scene, int(sameOwner), int(needsCameraRestore), int(cameraOk), int(uiOk));
-        if (ok) DropLease();
+        if (g_hostContext.logInfo)
+            g_hostContext.logInfo("[GakuMotion][LiveAspectPreview] render summary wide_camera=%u unsupported_projection=%u camera_handoffs=%u",
+                wideCameraFrames, unsupportedProjectionFrames, cameraHandoffs);
+        if (ok) {
+            if (sameOwner && restoreLens) {
+                restoredOwner = lease.owner;
+                restoredScene = lease.scene;
+                restoredHelper = lease.helper;
+                restoredCamera = lease.camera;
+                lease.helper = lease.camera = {};
+                restoreRenderChecks = 0;
+                restoreObservationDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+            }
+            DropLease();
+            if (restoredOwner) CameraBridge::projectionBegin = CheckNativeHandback;
+            else CameraBridge::observeFovWrite = nullptr;
+        }
         return ok;
     }
 
@@ -289,6 +512,9 @@ namespace LiveAspectPreview
         if (field) g_faceRuntime.readField(presenter, field, &helper);
         if (!helper || !helperClass || g_faceRuntime.objectClass(helper) != helperClass) return false;
 
+        if (restoredOwner) FinishRestoreObservation();
+        nativeHelperClass = helperClass;
+        fovWriteSamples = 0;
         const void* setCamera = md.Find(helperClass, "SetVLCameraAspectRatio", false, {0x01}, {{0x02}});
         const void* setRatio = md.Find(ui.fitterClass, "set_aspectRatio", false, {0x01}, {{0x0c}});
         if (!setCamera || !setRatio) return false;
@@ -301,10 +527,40 @@ namespace LiveAspectPreview
             return false;
         }
 
+        cameraModelClass = FindClass("Assembly-CSharp.dll", "Campus.Live", "LiveSceneCameraModel");
+        getSensorScale = cameraModelClass ? md.Find(cameraModelClass, "get_SensorScale", false, {0x0c}, {}) : nullptr;
+        void* cameraClass = FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Camera");
+        void* vector2 = FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Vector2");
+        getPhysicalSensor = cameraClass && LiveLetterboxProbe::HasValueSize(vector2, 8)
+            ? md.Find(cameraClass, "get_sensorSize", false, {0x11, vector2}, {}) : nullptr;
+        getFocalLength = cameraClass ? md.Find(cameraClass, "get_focalLength", false, {0x0c}, {}) : nullptr;
+        getFieldOfView = cameraClass ? md.Find(cameraClass, "get_fieldOfView", false, {0x0c}, {}) : nullptr;
+        getPhysicalMode = cameraClass ? md.Find(cameraClass, "get_usePhysicalProperties", false, {0x02}, {}) : nullptr;
+        setPhysicalMode = cameraClass ? md.Find(cameraClass, "set_usePhysicalProperties", false, {0x01}, {{0x02}}) : nullptr;
+        setPhysicalSensor = getPhysicalSensor ? md.Find(cameraClass, "set_sensorSize", false, {0x01}, {{0x11, vector2}}) : nullptr;
+        setFocalLength = cameraClass ? md.Find(cameraClass, "set_focalLength", false, {0x01}, {{0x0c}}) : nullptr;
+        setFieldOfView = cameraClass ? md.Find(cameraClass, "set_fieldOfView", false, {0x01}, {{0x0c}}) : nullptr;
+        setAspect = cameraClass ? md.Find(cameraClass, "set_aspect", false, {0x01}, {{0x0c}}) : nullptr;
+        std::array<float, 2> sensor{};
+        float focal{};
+        if (setPhysicalMode && setPhysicalSensor && setFocalLength && setFieldOfView && setAspect &&
+            LiveLetterboxProbe::Read(getPhysicalMode, camera, lease.originalPhysicalMode) &&
+            LiveLetterboxProbe::Read(getPhysicalSensor, camera, sensor) &&
+            LiveLetterboxProbe::Read(getFocalLength, camera, focal)) {
+            const float vertical = GakuMotion::live_aspect::PhysicalVerticalScale(focal, sensor[1]);
+            lease.physicalLens = vertical > 0.f &&
+                Matches(vertical, originalProjection[5]) &&
+                Matches(sensor[0] / sensor[1], originalCameraAspect) &&
+                GakuMotion::live_aspect::ProjectionMatchesAspect(originalProjection, originalCameraAspect);
+            if (lease.physicalLens) lease.originalSensorRatio = sensor[0] / sensor[1];
+        }
+        ReportLens("before_native_switch", helper, camera);
         bool useNative169 = true;
+        const bool cameraSwitched = Invoke(setCamera, helper, &useNative169);
+        ReportLens("after_native_switch", helper, camera);
         float target = previewRatio;
         float actual = 0.0f;
-        if (!Invoke(setCamera, helper, &useNative169) || !Invoke(setRatio, ui.fitter, &target) ||
+        if (!cameraSwitched || !Invoke(setRatio, ui.fitter, &target) ||
             !LiveLetterboxProbe::Read(ui.getRatio, ui.fitter, actual) || !Matches(actual, target)) {
             Restore(true);
             return false;
@@ -318,7 +574,11 @@ namespace LiveAspectPreview
             LiveLetterboxProbe::Read(getProjection, camera, switchedProjection))
             lease.nativeHorizontalScale = GakuMotion::live_aspect::HorizontalScaleAfterSwitch(
                 originalProjection, switchedProjection, originalCameraAspect, switchedAspect);
+        ReportLens("after_ui_switch", helper, camera);
+        lensRenderSamples = 0;
+        nextLensSample = {};
         projectionObserved = false;
+        wideCameraFrames = unsupportedProjectionFrames = cameraHandoffs = 0;
         projectionRefreshLogged = false;
         projectionDisplacedLogged = false;
         flareAspectObserved = false;
@@ -337,6 +597,8 @@ namespace LiveAspectPreview
         const auto owner = g_sceneOwner.Valid() && g_sceneOwner.role == GakuMotion::injection::OwnerRole::Live
             ? g_sceneOwner.presenterIdentity : 0;
         const int scene = owner ? g_sceneOwner.sceneHandle : 0;
+        if (restoredOwner && (restoredOwner != owner || restoredScene != scene || now >= restoreObservationDeadline))
+            FinishRestoreObservation();
         const bool takeover = owner && owner == core.liveOwnerToken && scene == core.liveOwnerScene &&
             core.liveTakeoverActive && !core.liveTakeoverFault;
         // The handoff releases pose and lens driving. The render-scoped
