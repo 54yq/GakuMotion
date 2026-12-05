@@ -2632,6 +2632,7 @@ static void TestOrderedPlaybackCommands()
 #include "test_rinha_facial_fit.hpp"
 #include "test_scene_actor_selection.hpp"
 #include "test_waist_support.hpp"
+#include "test_foot_grounding.hpp"
 #include "test_waist_support_core.hpp"
 #include "test_waist_support_integration.hpp"
 #include "test_scene_nodes.hpp"
@@ -3246,6 +3247,7 @@ int main(int argc, char** argv)
  TestCameraController(repoRoot);
  TestCameraCoreWorkflow(repoRoot);
  TestWaistSupport();
+ TestFootGrounding();
  TestWaistSupportCore();
  TestWaistSupportIntegration();
  TestSceneNodes();
