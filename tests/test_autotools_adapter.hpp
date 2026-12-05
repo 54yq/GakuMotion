@@ -727,12 +727,12 @@ static void TestAutoToolsAdapter()
 
 		reg.available = true;
 		adapter.OnTick();
-		Check(adapter.IsConnected() && reg.tools.size() == 16,
+		Check(adapter.IsConnected() && reg.tools.size() == 17,
 		      "onTick lazily connects and registers all 16 tools when GakuAutoTools loads later");
 
 		const char* expectedTools[] = {
 			"motion.status", "motion.list", "motion.load", "motion.transport", "motion.scene_nodes",
-			"motion.formation", "motion.experiment",
+			"motion.formation", "motion.experiment", "motion.foot_grounding",
 			"motion.camera", "motion.stage", "motion.facial", "motion.bone", "motion.gaze", "motion.studio",
 			"diag.physics", "diag.face", "diag.burst"
 		};

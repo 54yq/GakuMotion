@@ -293,6 +293,12 @@ namespace GakuMotion
 			return {true, targetDistance, true};
 		}
 
+		float ReadFloorYOffset() const
+		{
+			std::lock_guard<std::mutex> lock(stageMutex);
+			return settings.stageFloorYOffset;
+		}
+
 		void ReadCameraRangeInputs(bool& hasMountedStage, bool& hideBackgroundOrNodes,
 			float& stagePosX, float& stageFloorY, float& stagePosZ) const
 		{

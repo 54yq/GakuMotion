@@ -201,6 +201,17 @@ namespace GakuMotion
 		experimentalSolePitchSnapshot.actor = actor;
 		experimentalSolePitchSnapshot.clipTime = player.currentTime;
 		experimentalSolePitchSnapshot.poseSerial = stamp.serial;
+		const auto it = controller.bindings.find(actor);
+		if (footGroundingSettings.enabled && it != controller.bindings.end())
+		{
+			const auto& sample = it->second.footGrounding.sample;
+			if (sample.sampled && (sample.feet[0].valid || sample.feet[1].valid))
+			{
+				for (auto& trace : experimentalSolePitchSnapshot.feet)
+					trace.status = "VMD 接地 IK 已接管";
+				return;
+			}
+		}
 		for (int side = 0; side < 2; ++side)
 		{
 			auto& trace = experimentalSolePitchSnapshot.feet[side];

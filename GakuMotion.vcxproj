@@ -242,6 +242,9 @@
     <ClInclude Include="src\GkJsonLite.hpp" />
     <ClInclude Include="src\GkLookAtManager.hpp" />
     <ClInclude Include="src\GkMotionData.hpp" />
+    <ClInclude Include="src\GkFootGrounding.hpp" />
+    <ClInclude Include="src\core\GkCoreFootGrounding.inl" />
+    <ClInclude Include="src\idol\GkIdolFootGrounding.inl" />
     <ClInclude Include="src\GkDataLayout.hpp" />
     <ClInclude Include="src\GkWindowsPaths.hpp" />
     <ClInclude Include="src\GkMotionPlayer.hpp" />

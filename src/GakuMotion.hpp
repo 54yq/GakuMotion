@@ -148,6 +148,9 @@ namespace GakuMotion
 		std::string initialPositionNotice;
 		std::string facialWeightsNotice;
 		std::string musicVolumeNotice;
+		foot_grounding::Settings footGroundingSettings;
+		std::string footGroundingNotice;
+		std::string ReadFootGroundingStatusJson();
 		SoleMeasurementSettings soleSettings;
 		SoleMeasurementSnapshot soleSnapshot;
 		sole_pitch::Settings experimentalSolePitchSettings;
@@ -414,6 +417,8 @@ namespace GakuMotion
 		void ApplyExperimentalSolePitch(void* actor);
 		bool LoadSoleSettings();
 		bool SaveSoleSettings();
+		void LoadFootGroundingSettings();
+		bool SetFootGroundingSettings(const foot_grounding::Settings& settings);
 		bool LoadMusicVolume();
 		bool SaveMusicVolume();
 		bool LoadNativeAudioSettings();
@@ -506,6 +511,7 @@ namespace GakuMotion
 #include "core/GkCoreLibraryImport.inl"
 #include "core/GkCoreClock.inl"
 #include "core/GkCoreSoles.inl"
+#include "core/GkCoreFootGrounding.inl"
 #include "core/GkCoreSettingsStageCam.inl"
 #include "core/GkCoreSettingsMedia.inl"
 #include "core/GkCoreConfigSync.inl"

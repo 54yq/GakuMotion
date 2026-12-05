@@ -10,6 +10,7 @@
 			case K::SetStudio:
 			case K::ResetStudio:
 			case K::SetExperiments:
+			case K::SetFootGrounding:
 			case K::SetGaze:
 			case K::SetBoneMaster:
 			case K::SetBoneOverride:
@@ -545,7 +546,7 @@
 		{
 			using namespace control_v1;
 			if (!output) return Error::InvalidArgument;
-			if (size != sizeof(ExperimentState)) return Error::SizeMismatch;
+			if (size != sizeof(ExperimentState) && size != LegacyExperimentStateSize) return Error::SizeMismatch;
 			std::lock_guard<std::recursive_mutex> lock(stateMutex);
 			ExperimentState state;
 			state.secondaryPhysicsBackend = static_cast<uint32_t>(std::clamp(config.secondaryPhysicsBackend, 0, 2));
@@ -566,7 +567,11 @@
 			state.selectedMouthWeight = (formation.active && sel)
 				? sel->facialWeights.mouth
 				: player.controller.facialWeights.mouth;
-			*output = state;
+			const auto& f = footGroundingSettings;
+			state.footGrounding = {f.enabled, f.diagnostics, f.contactHeightM, f.blendSeconds,
+				f.maxHipsDropM, f.maxSoleAngleDeg};
+			state.structSize = size;
+			std::memcpy(output, &state, size);
 			return Error::Ok;
 		}
 
@@ -1060,6 +1065,20 @@
 			case CommandKind::ResetStudio:
 				if (!SetStudioSettings(studio::Settings{})) return Error::Failed;
 				break;
+			case CommandKind::SetFootGrounding:
+			{
+				const auto mask = command.fieldMask ? command.fieldMask : FootGroundingField_All;
+				const auto& f = command.footGrounding;
+				auto next = footGroundingSettings;
+				if (mask & FootGroundingField_Enabled) next.enabled = f.enabled != 0;
+				if (mask & FootGroundingField_Diagnostics) next.diagnostics = f.diagnostics != 0;
+				if (mask & FootGroundingField_ContactHeight) next.contactHeightM = f.contactHeightM;
+				if (mask & FootGroundingField_BlendSeconds) next.blendSeconds = f.blendSeconds;
+				if (mask & FootGroundingField_MaxHipsDrop) next.maxHipsDropM = f.maxHipsDropM;
+				if (mask & FootGroundingField_MaxSoleAngle) next.maxSoleAngleDeg = f.maxSoleAngleDeg;
+				if (configRoot.empty()) return Error::NotReady;
+				return SetFootGroundingSettings(next) ? Error::Ok : Error::Failed;
+			}
 			case CommandKind::SetExperiments:
 			{
 				const uint64_t mask = command.fieldMask ? command.fieldMask : ExperimentField_All;
@@ -1153,8 +1172,8 @@
 				std::lock_guard<std::mutex> queueLock(guiCommandMutex);
 				for (auto it = guiCommands.begin(); it != guiCommands.end();)
 				{
-					if (it->action == GuiAction::ControlV1 &&
-						IsActorlessControlV1Command(it->controlV1Command.kind))
+					if (it->action == GuiAction::FootGroundingSettings ||
+						(it->action == GuiAction::ControlV1 && IsActorlessControlV1Command(it->controlV1Command.kind)))
 					{
 						commands.push_back(std::move(*it));
 						it = guiCommands.erase(it);
@@ -1167,6 +1186,8 @@
 			}
 			for (const auto& command : commands)
 			{
-				CompleteControlV1Command(command);
+				if (command.action == GuiAction::FootGroundingSettings)
+					SetFootGroundingSettings(command.footGroundingSettings);
+				else CompleteControlV1Command(command);
 			}
 		}

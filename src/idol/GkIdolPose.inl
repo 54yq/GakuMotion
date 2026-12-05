@@ -119,6 +119,7 @@ namespace GakuMotion
 		const bool overridesActive =
 			(boneOverrides != nullptr) && boneOverrides->enabled && !boneOverrides->Empty();
 		int appliedOverrides = 0;
+		std::array<unsigned, 2> groundingWrites{};
 
 		// 缓存本帧已写入骨骼的世界旋转，供下游子关节与半角支撑骨实时引用
 		std::array<Quaternion, 64> writtenWorldRots;
@@ -203,6 +204,12 @@ namespace GakuMotion
 				fnSetLocalRotation(trans, rTarget.x, rTarget.y, rTarget.z, rTarget.w);
 				mainRotationWritten = true;
 			}
+			if (mainRotationWritten && ((hid >= 1 && hid <= 6) || hid == 19 || hid == 20))
+			{
+				const int side = (hid - 1) % 2;
+				const int joint = hid <= 6 ? (hid - 1) / 2 : 3;
+				if (trans == b.footGrounding.bones[side][joint]) groundingWrites[side] |= 1u << joint;
+			}
 			if (mainRotationWritten && (hid == 5 || hid == 6))
 			{
 				const unsigned side = static_cast<unsigned>(hid - 5);
@@ -245,6 +252,11 @@ namespace GakuMotion
 			}
 				ApplyArmAuxiliaryForBone(b, hid, rRestRel, curActorRot, rTarget, writtenWorldRots, writtenWorldRotValid, currentTimeSeconds);
 			}
+
+		// GroundAnchor and the authored main pose are complete here. Placement
+		// yaw is about world Y, so it leaves the layout floor heights invariant.
+		ApplyFootGrounding(b, clip, currentTimeSeconds,
+			(curActorPos + worldOffset).y + footGroundingFloorOffset, groundingWrites);
 
 		const bool nativeQuartzOutput = auxDriveMode == kAuxNormal && fnHasNativeQuartzOutput &&
 			fnHasNativeQuartzOutput(b);

@@ -340,6 +340,21 @@ namespace GakuMotion::control::v1
             break;
         }
 
+        case CommandKind::SetFootGrounding:
+        {
+            if ((command->fieldMask & ~FootGroundingField_All) != 0) return Error::InvalidArgument;
+            const auto mask = command->fieldMask ? command->fieldMask : FootGroundingField_All;
+            const auto& f = command->footGrounding;
+            if (((mask & FootGroundingField_Enabled) && f.enabled > 1) ||
+                ((mask & FootGroundingField_Diagnostics) && f.diagnostics > 1) ||
+                ((mask & FootGroundingField_ContactHeight) && !detail::InRange(f.contactHeightM, .005f, .15f)) ||
+                ((mask & FootGroundingField_BlendSeconds) && !detail::InRange(f.blendSeconds, 0.f, 1.f)) ||
+                ((mask & FootGroundingField_MaxHipsDrop) && !detail::InRange(f.maxHipsDropM, 0.f, .30f)) ||
+                ((mask & FootGroundingField_MaxSoleAngle) && !detail::InRange(f.maxSoleAngleDeg, 0.f, 90.f)))
+                return Error::InvalidArgument;
+            break;
+        }
+
         case CommandKind::SetExperiments:
         {
             if ((command->fieldMask & ~ExperimentField_All) != 0) return Error::InvalidArgument;

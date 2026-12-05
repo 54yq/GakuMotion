@@ -19,14 +19,14 @@ GakuMotion 启动就绪后，会向 `GakuAutoTools` 的进程内注册表（`own
 - **通用调用方式**：也可使用 `gaku_tools(owner="gakumotion")` 实时拉取完整 Schema，或通过 `gaku_call(name="motion.stage", arguments={...})` / HTTP `POST /call` 调用。
 - **线程模型（调用方透明）**：
   - `motion.status`、`motion.scene_nodes`、`diag.physics`、`diag.face`、`diag.burst` 注册为 `GAKU_AUTOTOOLS_THREAD_MAIN`。
-  - 其余 11 个控制/变更工具均注册为 `GAKU_AUTOTOOLS_THREAD_ANY`，经 `gakumotion.control/v1` 异步提交到 Unity 主线程消费并等待完成（默认超时 5000 ms）。
+  - 其余 12 个控制/变更工具均注册为 `GAKU_AUTOTOOLS_THREAD_ANY`，经 `gakumotion.control/v1` 异步提交到 Unity 主线程消费并等待完成（默认超时 5000 ms）。
 - **统一响应与错误语义**：
   - 所有工具返回 JSON 对象，包含 `"ok": true | false`。
   - 失败时附带 `"status"`（如 `InvalidArgument`、`Unavailable`、`Unsupported`、`NotFound`、`NotReady`、`Protected`、`StaleSession`、`StaleMotion`、`Busy`、`Failed`、`WrongThread`）与 `"error"` 诊断信息。
 
 ---
 
-## 2. 工具速查总览（16 个）
+## 2. 工具速查总览（17 个）
 
 | 注册名 | MCP 名称 | 线程 | 职责 |
 |---|---|---|---|
@@ -43,6 +43,7 @@ GakuMotion 启动就绪后，会向 `GakuAutoTools` 的进程内注册表（`own
 | `motion.gaze` | `gaku_motion_gaze` | `ANY` | 视线模式、桌面注视及眼/头/身追随权重 |
 | `motion.studio` | `gaku_motion_studio` | `ANY` | 摄影棚三点布光与背景视频幕布配置/重置 |
 | `motion.experiment` | `gaku_motion_experiment` | `ANY` | 内存态实验开关（物理后端、BeforeQuartz、Miku 拟合等） |
+| `motion.foot_grounding` | `gaku_motion_foot_grounding` | `ANY` | 读取或保存 VMD 脚底接地设置 |
 | `diag.physics` | `gaku_diag_physics` | `MAIN` | 单人或多人全槽位次级物理诊断快照 |
 | `diag.face` | `gaku_diag_face` | `MAIN` | 选中/指定角色表情通道数值诊断（支持过滤与差异筛选） |
 | `diag.burst` | `gaku_diag_burst` | `MAIN` | `GakuBurstBridge` 物理桥摘要与可选 Trace 导出 |
@@ -61,6 +62,8 @@ GakuMotion 启动就绪后，会向 `GakuAutoTools` 的进程内注册表（`own
   - `camera`：`available`、`enabled`、`owned`、`restorePending`、`output`（`position`、`fov`、`orthographic`）、`projection`（`physical`、`focalLengthMm`、`sensorSizeMm`、`gateFittedFov`、`matrixFov`）、`focus`（`locked`、`overrideState`、`targetDepth`、`profileDepth`、`aperture`）
   - `actor`：`available`、`actorToken`、`character`、`displayName`、`faceName`
   - `clock`：`available`、`playbackState`、`currentTimeSeconds`、`timelineDurationSeconds`、`playbackSpeed`、`trackTitle`
+  - `footGrounding` 含 `enabled`、`diagnostics` 和每个播放角色的 `actors`。每项含 `actorToken`、`character`、零起始 `slotIndex`（单人 `-1`）、`clipTimeSeconds`、`floorY`、`hipsDeltaM` 和 `hipsDropM`。
+  - `feet` 按左右脚返回 `side`、`valid` 和有效脚的 `contactWeight`（0–1）、`heelBeforeM`、`toeBeforeM`、`heelAfterM`、`toeAfterM`、`reachClamped`。高度为相对参考地面的带符号米数；`toe*` 取前掌代理和随 ToeBase 转动的脚尖代理两者最低点。打开诊断后读取 Unity 写入后的变换，并每个活跃角色最多每秒记录一次摘要。IK 关闭时可同时开启诊断做对照。
 
 #### `motion.list`
 - **参数**：
@@ -193,6 +196,21 @@ GakuMotion 启动就绪后，会向 `GakuAutoTools` 的进程内注册表（`own
 #### `motion.experiment`
 读写内存态实验开关（不落盘修改 `control.json`）及当前选中角色的嘴部权重：
 - **参数**：`before_quartz_experiment`（`boolean`）、`secondary_physics_backend`（`0|1|2` 或 `"off"|"fallback"|"native"`）、`preserve_animator`（`boolean`）、`miku_mouth_fit`（`boolean | -1..1 | null`）、`mouth_weight`（`[0, 2]`）、`waist_support`（`boolean`）
+
+#### `motion.foot_grounding`
+
+传入 `{}` 读取当前配置。写入任意字段即合并并保存至 GakuMotion 配置目录的 `foot_grounding.json`。以下参数均可省略。
+
+| 参数 | 默认值 | 范围或用途 |
+|---|---:|---|
+| `enabled` | `true` | 启用 VMD 脚底接地 |
+| `diagnostics` | `false` | 开启变换读回和每秒摘要 |
+| `contact_height_m` | 0.035 | 0.005–0.15 m |
+| `blend_seconds` | 0.10 | 0–1 s |
+| `max_hips_drop_m` | 0.08 | 0–0.30 m |
+| `max_sole_angle_deg` | 35 | 0–90° |
+
+用 `{"enabled":false,"diagnostics":true}` 记录原始姿态。使用 `{"enabled":true}` 重新开启并保留诊断设置。地面为各角色布局位置的水平面，加 `stageFloorYOffset`。
 
 #### `diag.physics`
 - **参数**：`slot_index`（可选，整数 `>= 0`）

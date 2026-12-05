@@ -1,4 +1,5 @@
 import type {
+  FootGroundingSettings,
   SolePitchState,
   SoleSettings,
   SoleState,
@@ -108,6 +109,17 @@ export function createSoleStudioSlice(
       },
 
       applySoleSettings,
+
+      saveFootGrounding: async (grounding: FootGroundingSettings): Promise<boolean> => {
+        try {
+          await ctx.client().request('sole.set', { grounding })
+          ctx.set({ actionError: null })
+          return true
+        } catch (error) {
+          ctx.reportActionError(error)
+          return false
+        }
+      },
 
       reloadSoleDraft: (): void => {
         ctx.set({ soleDraft: { ...ctx.getState().sole.settings } })

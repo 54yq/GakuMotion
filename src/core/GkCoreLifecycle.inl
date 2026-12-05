@@ -77,6 +77,7 @@ namespace GakuMotion
 		ApplyDeclarativeConfig();
 		LoadCameraSettings();
 		LoadSoleSettings();
+		LoadFootGroundingSettings();
 		LoadNativeAudioSettings();
 		LoadClockSettings();
 		LoadOverrides(true);

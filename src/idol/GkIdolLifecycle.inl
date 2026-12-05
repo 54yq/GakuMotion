@@ -5,6 +5,8 @@ namespace GakuMotion
 		for (auto& entry : bindings)
 		{
 			entry.second.clipBindingDirty = true;
+			entry.second.footGrounding.state = {};
+			entry.second.footGrounding.sample = {};
 			entry.second.face.boundClip = nullptr;
 		}
 		currentBinding.clipBindingDirty = true;

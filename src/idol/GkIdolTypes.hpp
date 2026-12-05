@@ -4,6 +4,8 @@
 #include "../GkBlendshapePlayer.hpp"
 #include "../GkEyePose.hpp"
 #include "../GkWaistSupport.hpp"
+#include "../GkFootGrounding.hpp"
+#include <chrono>
 #include <array>
 #include <string>
 #include <unordered_map>
@@ -86,6 +88,18 @@ namespace GakuMotion
 		}
 	};
 
+	struct FootGroundingBinding
+	{
+		static constexpr int Hids[2][4] = {{1, 3, 5, 19}, {2, 4, 6, 20}};
+		std::array<std::array<void*, 4>, 2> bones{}, parents{};
+		std::array<foot_grounding::Geometry, 2> geometry{};
+		foot_grounding::Settings appliedSettings;
+		foot_grounding::State state;
+		foot_grounding::Frame sample;
+		int seek{-1};
+		std::chrono::steady_clock::time_point lastLog{};
+	};
+
 	// Structure caching bone transforms and bind poses for a specific actor
 	struct IdolBoneBinding
 	{
@@ -104,6 +118,7 @@ namespace GakuMotion
 		float groundLift{0.0f};
 		float bindGroundLift{0.0f};
 		float calibratedRootHeight{0.0f};
+		FootGroundingBinding footGrounding;
 		bool clipGroundAnchored{false};
 		bool clipBindingDirty{false};
 		float lastGeometryProbeTime{-99.0f};
@@ -163,6 +178,7 @@ namespace GakuMotion
 			groundLift = 0.0f;
 			bindGroundLift = 0.0f;
 			calibratedRootHeight = 0.0f;
+			footGrounding = {};
 			clipGroundAnchored = false;
 			clipBindingDirty = false;
 			lastGeometryProbeTime = -99.0f;

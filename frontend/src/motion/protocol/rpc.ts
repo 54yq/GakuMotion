@@ -33,6 +33,7 @@ import type {
   EditEntryInfo,
   ExperimentSettings,
   ExperimentsState,
+  FootGroundingSettings,
   GazeSettings,
   GazeState,
   ImportClassification,
@@ -153,7 +154,7 @@ export interface MotionMethods {
   'experiments.set': { params: { patch: Partial<ExperimentSettings> }; result: Record<string, never> }
   'telemetry.get': { params: void; result: TelemetrySnapshot }
   'sole.get': { params: void; result: SoleState }
-  'sole.set': { params: { settings: SoleSettings }; result: Record<string, never> }
+  'sole.set': { params: { settings: SoleSettings } | { grounding: FootGroundingSettings }; result: Record<string, never> }
   'sole.save': { params: void; result: Record<string, never> }
   'sole.load': { params: void; result: Record<string, never> }
   'solePitch.get': { params: void; result: SolePitchState }

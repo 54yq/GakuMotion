@@ -331,6 +331,7 @@ namespace GakuMotion
 #endif
 
 		BindArmAuxiliaryChains(actor, b, clip);
+		BindFootGrounding(b);
 
 		b.bindPoseCaptured = true;
 		currentBinding = b;

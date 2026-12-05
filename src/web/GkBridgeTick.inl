@@ -852,6 +852,8 @@ namespace GakuMotion::webpanel
 				const auto* soleActor = core_.sceneActorRegistry.Find(core_.soleSnapshot.actor);
 				const uint64_t soleActorToken = soleActor ? soleActor->token : 0;
 				soleDirty = coldCache ||
+					!(core_.footGroundingSettings == lastFootGroundingSettings_) ||
+					core_.footGroundingNotice != lastFootGroundingNotice_ ||
 					!detail_tick::SoleSettingsEqual(core_.soleSettings, lastSoleSettings_) ||
 					core_.soleCalibrationGeneration != lastSoleGen_ ||
 					core_.soleNotice != lastSoleNotice_ ||
@@ -859,6 +861,8 @@ namespace GakuMotion::webpanel
 						lastSoleSnapshot_, lastSoleActorToken_);
 				if (soleDirty)
 				{
+					lastFootGroundingSettings_ = core_.footGroundingSettings;
+					lastFootGroundingNotice_ = core_.footGroundingNotice;
 					lastSoleSettings_ = core_.soleSettings;
 					lastSoleGen_ = core_.soleCalibrationGeneration;
 					lastSoleNotice_ = core_.soleNotice;
