@@ -313,6 +313,7 @@ namespace GakuMotion
 		b.boundBoneCount = boundCount;
 
 		b.bindGroundLift = b.groundLift;
+		BindFootGrounding(b);
 		UpdateClipGroundAnchor(b, clip);
 
 		// ---- PROBE A2: dump the captured restLocal, and compare against the
@@ -331,7 +332,6 @@ namespace GakuMotion
 #endif
 
 		BindArmAuxiliaryChains(actor, b, clip);
-		BindFootGrounding(b);
 
 		b.bindPoseCaptured = true;
 		currentBinding = b;

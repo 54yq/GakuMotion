@@ -30,7 +30,8 @@ namespace GakuMotion
 	inline void IdolController::UpdateClipGroundAnchor(IdolBoneBinding& b, const MotionClip& clip)
 	{
 		b.groundLift = b.bindGroundLift;
-		b.calibratedRootHeight = 0.0f;
+		b.markerGroundLift = b.bindGroundLift;
+		b.calibratedRootHeight.reset();
 		b.clipGroundAnchored = false;
 		if (clip.version >= 2 &&
 			b.actorTransform && fnGetLocalPosition)
@@ -46,16 +47,18 @@ namespace GakuMotion
 				offsets[hid] = Vector3(p[0], p[1], p[2]);
 				present[hid] = true;
 			}
-			float lift = 0.0f;
-			b.clipGroundAnchored = ComputeClipGroundLift(clip, offsets, present, lift);
+			ClipGroundLift lift;
+			b.clipGroundAnchored = ComputeClipGroundLift(clip, offsets, present, lift, b.footGrounding.geometry);
 			if (b.clipGroundAnchored)
 			{
-				b.groundLift = lift;
+				b.groundLift = lift.soles;
+				b.markerGroundLift = lift.markers;
 				b.calibratedRootHeight = rootHeightCalibration.Match(offsets, present);
 			}
 			GM_DEBUG(
-				"[GakuMotion][GroundAnchor] actor=%p version=%u valid=%d lift=%.4f (foot/toe markers; actor pivot floor)",
-				b.actor, clip.version, int(b.clipGroundAnchored), b.groundLift);
+				"[GakuMotion][GroundAnchor] actor=%p version=%u valid=%d lift=%.4f marker_lift=%.4f calibrated=%d",
+				b.actor, clip.version, int(b.clipGroundAnchored), b.groundLift, b.markerGroundLift,
+				int(b.calibratedRootHeight.has_value()));
 		}
 	}
 

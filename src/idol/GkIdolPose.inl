@@ -88,10 +88,13 @@ namespace GakuMotion
 		// expressed in slot-1 local coordinates and rotated by curActorRot.
 		if (b.rootTransform)
 		{
+			// Existing recorded calibrations are relative to the joint-marker anchor.
+			const float groundLift = rootHeightCalibrationEnabled && b.calibratedRootHeight
+				? b.markerGroundLift + *b.calibratedRootHeight
+				: b.groundLift;
 			Vector3 localTarget(
 				b.restRootPos.x + vmdRootPos.x,
-				(b.clipGroundAnchored ? 0.0f : b.restRootPos.y) + vmdRootPos.y + b.groundLift +
-				(rootHeightCalibrationEnabled ? b.calibratedRootHeight : 0.0f),
+				(b.clipGroundAnchored ? 0.0f : b.restRootPos.y) + vmdRootPos.y + groundLift,
 				b.restRootPos.z + vmdRootPos.z
 			);
 			Vector3 worldTarget = curActorPos + curActorRot.Rotate(localTarget) + worldOffset;

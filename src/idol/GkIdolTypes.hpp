@@ -7,6 +7,7 @@
 #include "../GkFootGrounding.hpp"
 #include <chrono>
 #include <array>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -117,7 +118,8 @@ namespace GakuMotion
 		// otherwise. bindGroundLift preserves the original fallback across songs.
 		float groundLift{0.0f};
 		float bindGroundLift{0.0f};
-		float calibratedRootHeight{0.0f};
+		float markerGroundLift{0.0f};
+		std::optional<float> calibratedRootHeight;
 		FootGroundingBinding footGrounding;
 		bool clipGroundAnchored{false};
 		bool clipBindingDirty{false};
@@ -177,7 +179,8 @@ namespace GakuMotion
 			placementRestRootCaptured = placementYawApplied = false;
 			groundLift = 0.0f;
 			bindGroundLift = 0.0f;
-			calibratedRootHeight = 0.0f;
+			markerGroundLift = 0.0f;
+			calibratedRootHeight.reset();
 			footGrounding = {};
 			clipGroundAnchored = false;
 			clipBindingDirty = false;
