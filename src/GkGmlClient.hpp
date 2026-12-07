@@ -147,7 +147,7 @@ inline GakuStatus PublishPlayback() {
     const VisualService cameras{1u,sizeof(VisualService),camera_handoff::Request,camera_handoff::IsReleased};
     const auto cameraStatus=api.registerService(api.hostContext,"gakumotion.camera-handoff",sizeof(cameras),&cameras);
     if(cameraStatus!=GAKU_OK)Warn("[GakuMotion] Camera handoff service unavailable: %d",cameraStatus);
-    const GakuMotionCameraObserverV1 writes{1u,sizeof(CameraWrites),camera_handoff::NativeAbi,camera_handoff::Subscribe,camera_handoff::Unsubscribe,camera_handoff::SetTargets};
+    const GakuMotionCameraObserverV1 writes{1u,sizeof(writes),camera_handoff::NativeAbi,camera_handoff::Subscribe,camera_handoff::Unsubscribe,camera_handoff::SetTargets};
     const auto writeStatus=api.registerService(api.hostContext,"gakumotion.camera-write-observer",sizeof(writes),&writes);
     if(writeStatus!=GAKU_OK)Warn("[GakuMotion] Camera observer service unavailable: %d",writeStatus);
     const GakuMotionCameraObserverV1 render{

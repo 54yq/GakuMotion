@@ -370,6 +370,29 @@ namespace GakuMotion
 			if (!ctx.facialWeightsNotice.empty()) ImGui::TextWrapped("%s", ctx.facialWeightsNotice.c_str());
 		}
 
+		// Facing: the photo background sets the native facing, which may not
+		// match the camera. This turns the driven dancer around world up.
+		ImGui::Spacing();
+		ImGui::TextUnformatted("角色朝向（绕竖直轴，度）");
+		auto setYaw = [&](float degrees)
+		{
+			overlay.initialYawEdit = IdolController::NormalizeYaw(degrees);
+			if (ctx.fnSetInitialYaw) ctx.fnSetInitialYaw(ctx.self, overlay.initialYawEdit);
+			else controller.SetInitialYawDegrees(overlay.initialYawEdit);
+		};
+		if (ImGui::Button("左转 90°", ImVec2(80, 24))) setYaw(controller.initialYawDegrees - 90.0f);
+		ImGui::SameLine();
+		if (ImGui::Button("右转 90°", ImVec2(80, 24))) setYaw(controller.initialYawDegrees + 90.0f);
+		ImGui::SameLine();
+		if (ImGui::Button("转身 180°", ImVec2(84, 24))) setYaw(controller.initialYawDegrees + 180.0f);
+		GuiIcons::SameLineIfRoom("重置朝向", ImVec2(84, 24));
+		if (GuiIcons::Button("重置朝向", GuiIcons::Icon::Reset, ImVec2(84, 24))) setYaw(0.0f);
+		ImGui::BeginDisabled(!ctx.fnFaceCamera);
+		if (ImGui::Button("让角色面向镜头", ImVec2(150, 24)) && ctx.fnFaceCamera) ctx.fnFaceCamera(ctx.self);
+		ImGui::EndDisabled();
+		if (!ctx.facingNotice.empty()) ImGui::TextWrapped("%s", ctx.facingNotice.c_str());
+		ImGui::TextWrapped("“让角色面向镜头”按当前游戏镜头位置水平转动角色，使其正面朝向镜头；启用镜头跟随主角色朝向时，镜头会同步转动。朝向和位置偏移一起用“保存初始位置为默认”保存，停止后恢复场景原朝向。");
+
 		ImGui::Spacing();
 		ImGui::Separator();
 		ImGui::Spacing();

@@ -344,6 +344,7 @@ namespace
 
 	#include "test_timing_gui.hpp"
 	#include "test_responsive_layout.hpp"
+	#include "test_stage_gui.hpp"
 
 	void TestCameraPursuitControls(const std::filesystem::path& root)
 	{
@@ -919,8 +920,15 @@ void ImGuiTestEngineHook_ItemAdd(ImGuiContext* context, ImGuiID id, const ImRect
 	// This vendored BeginCombo emits ItemAdd but no ItemInfo. Identify its real
 	// submitted item by the current ID stack without changing production code.
 	if (context->CurrentWindow && !context->CurrentWindow->IDStack.empty())
-		for (const char* label : {"##play_mode", "##playback_speed", "##camera_quick_mode", "##physics_engine_select", "##drive_actor_combo", "##camera_mode", "跟随部位", "##ensemble_actor", "##ensemble_motion", "##aux_drive_mode", "校正角色", "文件夹"})
+	{
+		for (const char* label : {"##play_mode", "##playback_speed", "##camera_quick_mode", "##physics_engine_select", "##drive_actor_combo", "##camera_mode", "跟随部位", "##ensemble_actor", "##ensemble_motion", "##aux_drive_mode", "校正角色", "文件夹", "灯光效果", "灯光配色", "下次摄影背景", "原生灯光模板"})
 			if (ImHashStr(label, 0, context->CurrentWindow->IDStack.back()) == id) items[id].label = label;
+		// ColorEdit3 pushes its label, then adds a "##ColorButton" swatch with no ItemInfo.
+		const auto& stack = context->CurrentWindow->IDStack;
+		if (stack.Size >= 2 && ImHashStr("##ColorButton", 0, stack.back()) == id)
+			for (const char* label : {"颜色 1", "颜色 2", "颜色 3", "颜色 4"})
+				if (ImHashStr(label, 0, stack[stack.Size - 2]) == stack.back()) items[id].label = label;
+	}
 }
 void ImGuiTestEngineHook_ItemInfo(ImGuiContext*, ImGuiID id, const char* label, ImGuiItemStatusFlags status)
 {
@@ -966,12 +974,52 @@ int main(int argc, char** argv)
 		Check(app.core.gui.activePage == GuiPage::Motion && app.ItemWithLabel("表情幅度"),
 			"compact navigation opens the motion page with a dedicated facial section");
 	}
+	TestStageLightingGui(root);
+	TestEmptyNativeLiveGui(root);
+	TestNativeLiveGui(root);
 	TestCameraPursuitControls(root);
 	TestCameraFollowTargetControls(root);
 	TestUnifiedCameraModeControls(root);
 	TestAuxDriveModeControls(root);
 	TestEnsembleControls(root);
 	TestFormationAlignment(root);
+	{
+		// Outside Photography the panel is disabled, but the lighting template
+		// decides the next stage load and must be choosable and saved there.
+		Harness app(root);
+		const auto config = app.fixture / "config-lighting";
+		std::filesystem::create_directories(config);
+		app.core.configRoot = config.string();
+		app.contextPatch = [](GuiContext& context) { context.injectionAllowed = false; };
+		app.Settle();
+		app.Click("Live 舞台灯光（下次进入偶像摄影时生效）"); app.Settle();
+		app.Click("灯光效果"); app.Click("原生模板 · 跟随曲库节拍"); app.Settle();
+		app.core.ProcessPendingStageLoadCommands();
+		Check(app.core.stageManager.settings.liveLighting.mode == stage_light::Mode::SongTimeline,
+			"disabled panel lighting choice reaches the next-load preference");
+		stage_load::Settings saved; std::string error;
+		Check(saved.Load((config / "stage.json").string(), error) && saved.lighting.mode == stage_light::Mode::SongTimeline,
+			"disabled panel lighting choice is saved before entering Photography");
+		Check(app.Text().find("无需再切换一次") != std::string::npos,
+			"disabled panel explains that the next Photography entry uses the choice directly");
+	}
+	{
+		Harness app(root);
+		app.core.gui.activePage = GuiPage::Motion;
+		app.contextPatch = [](GuiContext& context) { context.injectionAllowed = true; };
+		app.Settle();
+		app.Click("右转 90°"); app.Settle();
+		Check(app.core.player.controller.initialYawDegrees == 90.0f, "turn right button sets facing +90");
+		app.Click("转身 180°"); app.Settle();
+		Check(app.core.player.controller.initialYawDegrees == -90.0f, "turn around wraps facing into range");
+		app.Click("左转 90°"); app.Settle();
+		Check(app.core.player.controller.initialYawDegrees == 180.0f, "turn left button subtracts 90");
+		app.Click("重置朝向"); app.Settle();
+		Check(app.core.player.controller.initialYawDegrees == 0.0f, "reset facing returns to native facing");
+		app.Click("让角色面向镜头"); app.Settle();
+		Check(app.Text().find("无法读取角色或游戏镜头位置") != std::string::npos,
+			"face camera without a target reports why nothing turned");
+	}
 	{
 		const ImGuiConfigFlags originalConfigFlags = io.ConfigFlags;
 		io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard; // Escape closes native combo popups.

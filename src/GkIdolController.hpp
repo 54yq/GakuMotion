@@ -2233,8 +2233,7 @@ namespace GakuMotion
 				curActorPos = Vector3(aPos[0], aPos[1], aPos[2]);
 				curActorRot = Quaternion(aRot[0], aRot[1], aRot[2], aRot[3]);
 			}
-			const Quaternion placementYaw = initialYawDegrees == 0.0f ? Quaternion::Identity() :
-				Quaternion::FromEulerDegreesXYZ(0.0f, initialYawDegrees, 0.0f);
+			const Quaternion placementYaw = InitialYawRotation();
 
 			// Anchor supported v2+ clips to the actor pivot using one clip-wide
 			// FK floor offset. Bind-time hips height never enters that path.
@@ -3633,11 +3632,24 @@ namespace GakuMotion
 			return true;
 		}
 
+		static float NormalizeYaw(float degrees)
+		{
+			if (!std::isfinite(degrees)) return 0.0f;
+			degrees = std::fmod(degrees, 360.0f);
+			if (degrees > 180.0f) degrees -= 360.0f;
+			if (degrees <= -180.0f) degrees += 360.0f;
+			return degrees;
+		}
 		bool SetInitialYawDegrees(float degrees)
 		{
 			if (!std::isfinite(degrees)) return false;
-			initialYawDegrees = std::remainder(degrees, 360.0f);
+			initialYawDegrees = NormalizeYaw(degrees);
 			return true;
+		}
+		Quaternion InitialYawRotation() const
+		{
+			return initialYawDegrees == 0.0f ? Quaternion::Identity() :
+				Quaternion::FromEulerDegreesXYZ(0.0f, initialYawDegrees, 0.0f);
 		}
 
 		void ApplyMotion(const MotionClip& clip, float currentTimeSeconds, void* actor = nullptr,

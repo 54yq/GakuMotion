@@ -158,6 +158,10 @@ namespace GakuMotion
 		std::string initialPositionNotice;
 		std::string facialWeightsNotice;
 		void (*fnSaveFacialWeights)(void*){nullptr};
+		tempo::Result libraryTempo;
+		bool tempoAnalyzing{};
+		std::string facingNotice;
+		void (*fnFaceCamera)(void*){nullptr};
 		SoleMeasurementSettings soleSettings;
 		SoleMeasurementSnapshot soleSnapshot;
 		sole_pitch::Settings experimentalSolePitchSettings;
@@ -192,7 +196,11 @@ namespace GakuMotion
 		std::string stageMountedKey;
 		std::string stageStatusNotice;
 		std::string stageLoadNotice;
+		std::string stageLightingNotice;
+		std::string nativeLiveCatalogNotice;
 		void (*fnSetStageLoadReplacement)(void*, const char*){nullptr};
+		// Saves only the Live lighting preference; usable outside Photography.
+		void (*fnSetLiveLightingPreference)(void*, const stage_light::Settings&){nullptr};
 		void (*fnSetStageSettings)(void*, const StageSettings&){nullptr};
 		void (*fnSetStagePreset)(void*, int){nullptr};
 		void (*fnToggleStageCandidate)(void*, int, bool){nullptr};
@@ -377,6 +385,7 @@ namespace GakuMotion
 #endif
     void DrawStageLoadReplacementControl(const GuiContext& ctx);
 	void DrawPhysicsDiagnostics(const GuiContext& ctx);
+	void DrawLiveLightingPreference(const GuiContext& ctx);
 
 	class GuiOverlay
 	{
@@ -675,7 +684,10 @@ namespace GakuMotion
 					if (!ctx.stageSettings.loadReplacementKey.empty())
 						ImGui::TextWrapped("已保留实验舞台选择；可在下方开发者选项中修改或恢复原生背景。");
                     if (ImGui::CollapsingHeader("外部舞台")) DrawExternalStageControl();
-                    if (ImGui::CollapsingHeader("开发者选项"))
+					// The lighting template picks the next Photography stage, so it
+					// must be choosable before entering Photography.
+					DrawLiveLightingPreference(ctx);
+					if (ImGui::CollapsingHeader("开发者选项"))
 					{
 						ImGui::Checkbox("开发者模式", &developerMode);
 						if (developerMode) DrawStageLoadReplacementControl(ctx);

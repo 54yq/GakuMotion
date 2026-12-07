@@ -38,7 +38,7 @@ $inputs = switch ($Target) {
     'Runtime' { $runtimeInputs }
     'NativeAOT' { $importInputs }
     'Frontend' { $frontendInputs }
-    'Contracts' { @('tests/test_stage_load_runtime.cpp') }
+    'Contracts' { @('tests/test_stage_load_runtime.cpp', 'tests/test_native_live.cpp') }
     default { $runtimeInputs + $importInputs + $frontendInputs }
 }
 foreach ($inputPath in $inputs) {
@@ -174,11 +174,6 @@ $env:LIB = @((Join-Path $msvc.FullName 'lib\x64'), (Join-Path $sdk "Lib\$($sdkVe
     (Join-Path $sdk "Lib\$($sdkVersion.Name)\um\x64")) -join ';'
 $env:PATH = (Join-Path $msvc.FullName 'bin\Hostx64\x64') + ';' + (Join-Path $sdk "bin\$($sdkVersion.Name)\x64") + ';' + $env:PATH
 $compiler = Join-Path $msvc.FullName 'bin\Hostx64\x64\cl.exe'
-$exe = Join-Path $OutputRoot 'stage_runtime_contracts.exe'
-$obj = Join-Path $OutputRoot 'stage_runtime_contracts.obj'
-$argsForCompiler = @('/nologo', '/std:c++20', '/utf-8', '/EHsc', '/MT', '/W4',
-    "/I$(Join-Path $repo 'src')", "/I$(Join-Path $repo 'include')",
-    (Join-Path $repo 'tests\test_stage_load_runtime.cpp'), "/Fe:$exe", "/Fo:$obj")
 Push-Location -LiteralPath $OutputRoot
 try {
     & $compiler @argsForCompiler
@@ -259,5 +254,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw ('Web/fork bridge contract build failed: ' + $LASTEXITCODE) }
     & $webForkExe
     if ($LASTEXITCODE -ne 0) { throw ('Web/fork bridge contract tests failed: ' + $LASTEXITCODE) }
+    foreach ($test in @('stage_lighting', 'stage_lighting_runtime', 'native_live', 'native_live_graph', 'native_live_task', 'native_live_catalog', 'native_live_composition', 'native_live_media', 'library_tempo')) {
+        $exe = Join-Path $OutputRoot ($test + '_contracts.exe')
+        $obj = Join-Path $OutputRoot ($test + '_contracts.obj')
+        $argsForCompiler = @('/nologo', '/std:c++20', '/utf-8', '/EHsc', '/MT', '/W4',
+            "/I$(Join-Path $repo 'src')", "/I$(Join-Path $repo 'include')", "/I$(Join-Path $repo 'deps\KineTexture\src')",
+            (Join-Path $repo ('tests\test_' + $test + '.cpp')), "/Fe:$exe", "/Fo:$obj")
+        & $compiler @argsForCompiler
+        if ($LASTEXITCODE -ne 0) { throw ('Synthetic contract build failed: ' + $test + ' ' + $LASTEXITCODE) }
+        & $exe
+        if ($LASTEXITCODE -ne 0) { throw ('Synthetic contract tests failed: ' + $test + ' ' + $LASTEXITCODE) }
+    }
 } finally { Pop-Location }
 Write-Host 'Synthetic contracts passed.'

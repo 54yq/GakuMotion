@@ -22,6 +22,7 @@
 #include "GkDataLayout.hpp"
 #include "GkVisualHandoff.hpp"
 #include "GkCameraHandoff.hpp"
+#include "GkLibraryTempo.hpp"
 
 #include <cstdarg>
 #include <cstdio>
@@ -123,6 +124,18 @@ namespace GakuMotion
 		StageManager stageManager;
 		std::string stageLoadNotice;
 		stage_load::SceneMusicPreference photographySceneMusic;
+		std::string nativeLiveCatalogNotice;
+		tempo::Library libraryTempo;
+		void UpdateLibraryTempo()
+		{
+			const auto mode=stageManager.settings.liveLighting.mode;
+			const bool needed=mode==stage_light::Mode::SongTimeline || mode==stage_light::Mode::AutoBeat;
+			libraryTempo.Update(needed && !loadedMotionKey.empty() && !loadedSourceMissing && !loadedSourceChanged ? player.currentMotionDir : "",loadedMotionGeneration);
+		}
+		double LightingAudioTime(double performanceTime) const
+		{ return TrackSourceTime(static_cast<float>(performanceTime),player.timing.audio); }
+		bool LibraryTempoReady() const
+		{ return !loadedMotionKey.empty() && !loadedSourceMissing && !loadedSourceChanged && libraryTempo.Matches(player.currentMotionDir,loadedMotionGeneration) && libraryTempo.value.Ready(); }
 		injection::Policy injectionPolicy;
 		// The runtime enables enforcement before initialization. Offline consumers
 		// may exercise the playback core without a game or native hook service.
@@ -563,7 +576,8 @@ namespace GakuMotion
 			StageSettings, StagePreset, ToggleStageCandidate, ScanStageCandidates,
 			MountCustomStage, UnloadCustomStage, RestoreCameraSkybox,
 			SeekFrame, StepFrame, ReloadMotion, DeleteFiles, StageLoadReplacement, SelectTarget, SetActorPropHidden, SetActorModelHidden, InitializeBeforeMotion,
-			AddLibraryFolder, RemoveLibraryFolder, SetEnsembleFollower, ReorderEnsembleFollowers, ClearEnsembleFollower, EnsemblePosition, EnsembleYaw, FollowerArm, SceneArm, AlignEnsemble, AutoAssignEnsemble, SaveEnsemblePreset, ApplyEnsemblePreset
+			AddLibraryFolder, RemoveLibraryFolder, SetEnsembleFollower, ReorderEnsembleFollowers, ClearEnsembleFollower, EnsemblePosition, EnsembleYaw, FollowerArm, SceneArm, AlignEnsemble, AutoAssignEnsemble, SaveEnsemblePreset, ApplyEnsemblePreset,
+			LiveLightingPreference, FaceCamera
 		};
 
 		std::atomic<int> guiPhysicsBackend{2};
@@ -702,6 +716,52 @@ namespace GakuMotion
 			return sceneActorRegistry.Resolve(cmd.actorToken, cmd.actorEpoch) == player.controller.targetActor;
 		}
 
+		void QueueFaceCamera()
+		{
+			GuiCommand cmd{GuiAction::FaceCamera};
+			cmd.actorEpoch = sceneActorRegistry.Epoch();
+			if (const auto* actor = sceneActorRegistry.Find(player.controller.targetActor)) cmd.actorToken = actor->token;
+			QueueGui(std::move(cmd));
+		}
+
+		// A changed facing invalidates the plugin camera's captured actor frame;
+		// releasing it makes the next tick re-anchor to the turned dancer.
+		bool SetInitialYaw(float degrees)
+		{
+			const float before = player.controller.initialYawDegrees;
+			if (!player.controller.SetInitialYawDegrees(degrees)) return false;
+			if (player.controller.initialYawDegrees != before) camera.Release();
+			ensembleAutoAlignPending = false;
+			RememberCurrentPlacement();
+			return true;
+		}
+
+		// Turn the dancer to face the game's current camera, horizontally.
+		// Uses only the actor pivot, the camera position and the native facing,
+		// so the result does not depend on the current animated pose.
+		std::string facingNotice;
+		bool FaceCamera()
+		{
+			void* actor = player.controller.targetActor;
+			Vector3 origin, hips, cameraPosition;
+			Quaternion actorRotation;
+			if (!actor || !camera.fnActorPose || !camera.fnCameraPosition ||
+				!camera.fnActorPose(actor, origin, actorRotation, hips) || !camera.fnCameraPosition(cameraPosition))
+			{
+				facingNotice = "无法读取角色或游戏镜头位置；请在偶像摄影中选中角色后重试";
+				return false;
+			}
+			const auto yaw = FacingYawToward(actorRotation, origin, cameraPosition);
+			if (!yaw)
+			{
+				facingNotice = "镜头与角色水平位置重合，无法判断方向";
+				return false;
+			}
+			if (!SetInitialYaw(*yaw)) return false;
+			facingNotice = "已让角色正面朝向当前镜头（朝向修正 " + jsonlite::FormatNumber(player.controller.initialYawDegrees, 1) + "°）";
+			return true;
+		}
+
 		void QueueCameraSettings(const GakuMotion::CameraSettings& settings)
 		{
 			GuiCommand cmd{GuiAction::CameraSettings};
@@ -819,12 +879,37 @@ namespace GakuMotion
 				std::lock_guard<std::mutex> lock(guiCommandMutex);
 				for (auto it = guiCommands.begin(); it != guiCommands.end();)
 				{
-					if (it->action != GuiAction::StageLoadReplacement) { ++it; continue; }
+					if (it->action != GuiAction::StageLoadReplacement && it->action != GuiAction::LiveLightingPreference)
+					{ ++it; continue; }
 					commands.push_back(std::move(*it));
 					it = guiCommands.erase(it);
 				}
 			}
-			for (const auto& command : commands) SetStageLoadReplacement(command.key);
+			for (const auto& command : commands)
+				if (command.action == GuiAction::StageLoadReplacement) SetStageLoadReplacement(command.key);
+				else SetLiveLightingPreference(command.stageSettings.liveLighting);
+		}
+
+		// The lighting template decides which stage the next Photography load
+		// uses, so it must be saved even while injection is denied (e.g. on the
+		// native background or the preparation page). This stores preferences
+		// only; it never touches Unity, playback or the current scene.
+		bool SetLiveLightingPreference(const stage_light::Settings& requested)
+		{
+			const auto lighting = stage_light::Sanitize(requested);
+			if (lighting == stageManager.settings.liveLighting) return true;
+			if (!SaveStageLightingSettings(lighting)) return false;
+			StageSettings settings = stageManager.settings;
+			settings.liveLighting = lighting;
+			stageManager.ApplySettings(settings);
+			return true;
+		}
+
+		void QueueLiveLightingPreference(const stage_light::Settings& lighting)
+		{
+			GuiCommand cmd{GuiAction::LiveLightingPreference};
+			cmd.stageSettings.liveLighting = lighting;
+			QueueGui(std::move(cmd));
 		}
 
 		bool HasPendingTargetSelection()
@@ -894,6 +979,11 @@ namespace GakuMotion
                 if (cmd.action == GuiAction::StageLoadReplacement)
 				{
 					SetStageLoadReplacement(cmd.key);
+					continue;
+				}
+				if (cmd.action == GuiAction::LiveLightingPreference)
+				{
+					SetLiveLightingPreference(cmd.stageSettings.liveLighting);
 					continue;
 				}
 				// Never replay controls queued before a scene/capture boundary.
@@ -1219,7 +1309,10 @@ namespace GakuMotion
 					break;
 				case GuiAction::InitialYaw:
                     ensembleAutoAlignPending=false;
-					if (IsCurrentPlacementTarget(cmd) && player.controller.SetInitialYawDegrees(cmd.value)) RememberCurrentPlacement();
+					if (IsCurrentPlacementTarget(cmd)) SetInitialYaw(cmd.value);
+					break;
+				case GuiAction::FaceCamera:
+					if (IsCurrentPlacementTarget(cmd)) FaceCamera();
 					break;
 				case GuiAction::SaveInitialPosition: SaveInitialPosition();
 					break;
@@ -1247,6 +1340,10 @@ namespace GakuMotion
                             settings.muteNativeBgm = stageManager.settings.muteNativeBgm;
                             settings.muteNativeSoundEffects = stageManager.settings.muteNativeSoundEffects;
                         }
+						settings.liveLighting = stage_light::Sanitize(settings.liveLighting);
+						if (settings.liveLighting != stageManager.settings.liveLighting &&
+							!SaveStageLightingSettings(settings.liveLighting))
+							settings.liveLighting = stageManager.settings.liveLighting;
 						stageManager.ApplySettings(settings);
 					}
 					break;
@@ -1933,6 +2030,7 @@ namespace GakuMotion
 			player.loadedMotionFile.clear();
 			currentMotionIndex = -1;
 			loadedMotionKey.clear();
+			libraryTempo.Update("");
 			loadedMotionEntry = {};
 			loadedSourceMissing = loadedSourceChanged = false;
 			++loadedMotionGeneration;
@@ -2162,6 +2260,7 @@ namespace GakuMotion
 			StageSettings settings = stageManager.settings;
 			settings.loadReplacementKey = loaded ? saved.key : "";
 			photographySceneMusic.savedMute = loaded ? saved.muteSceneMusic : std::nullopt;
+			settings.liveLighting = loaded ? saved.lighting : stage_light::Settings{};
 			stageManager.ApplySettings(settings);
 			if (ec || (exists && !loaded))
 			{
@@ -2176,12 +2275,12 @@ namespace GakuMotion
 
 		bool SetStageLoadReplacement(const std::string& key)
 		{
-			if ((!key.empty() && !stage_load::IsTarget(key)) || configRoot.empty())
+			if ((!key.empty() && !stage_load::IsSavedTarget(key)) || configRoot.empty())
 			{
 				stageLoadNotice = "舞台选择未保存：选项无效或配置目录尚未就绪";
 				return false;
 			}
-			stage_load::Settings saved{key, photographySceneMusic.savedMute};
+			stage_load::Settings saved{key, photographySceneMusic.savedMute, stageManager.settings.liveLighting};
 			std::string error;
 			if (!saved.Save(configRoot + "/stage.json", error))
 			{
@@ -2205,7 +2304,7 @@ namespace GakuMotion
 				error = "配置目录尚未就绪";
 				return false;
 			}
-			stage_load::Settings saved{stageManager.GetLoadReplacementKey(), muted};
+			stage_load::Settings saved{stageManager.GetLoadReplacementKey(), muted, stageManager.settings.liveLighting};
 			if (!saved.Save(configRoot + "/stage.json", error)) return false;
 			photographySceneMusic.savedMute = muted;
 			return true;
@@ -2278,6 +2377,21 @@ namespace GakuMotion
 			}
 			forearmAxisLocked = locked;
 			forearmAxisNotice = locked ? "已锁定并保存前臂校正" : "已解锁；调整后可重新锁定保存";
+			return true;
+		}
+
+		bool SaveStageLightingSettings(const stage_light::Settings& lighting)
+		{
+			std::string error;
+			stage_load::Settings saved{stageManager.GetLoadReplacementKey(), photographySceneMusic.savedMute, lighting};
+			if (configRoot.empty() || !saved.Save(configRoot + "/stage.json", error))
+			{
+				stageLoadNotice = "灯光设置保存失败，保留原设置: " + error;
+				LogWarn("[GakuMotion][StageLight] settings save failed: " + error);
+				return false;
+			}
+			stageLoadNotice = "舞台与灯光设置已保存";
+			stageStoppedByTransport = false;
 			return true;
 		}
 
@@ -2861,6 +2975,7 @@ namespace GakuMotion
 			}
 			const auto* values = root.Find("offset_m");
 			const auto* yawValue = root.Find("yaw_degrees");
+			if (!yawValue) yawValue = root.Find("yaw_deg");
 			if (root.IntPath("version", 0) != 1 || root.StringPath("space", "") != "world" ||
 				!values || !values->IsArray() || values->Size() != 3 ||
 				!values->At(0)->IsNumber() || !values->At(1)->IsNumber() || !values->At(2)->IsNumber() ||
@@ -3037,6 +3152,7 @@ namespace GakuMotion
 
 			currentMotionIndex = index;
 			loadedMotionKey = entry.name;
+			libraryTempo.Update("");
 			loadedMotionEntry = entry;
 			loadedMotionVersion = ReadMotionFileVersion(entry.dir);
 			loadedSourceMissing = loadedSourceChanged = false;
@@ -4376,6 +4492,8 @@ namespace GakuMotion
 			};
 			ctx.libraryRefreshing = libraryScan.valid();
 			ctx.loadedMotionKey = loadedMotionKey;
+			ctx.libraryTempo = libraryTempo.value;
+			ctx.tempoAnalyzing = libraryTempo.analyzing;
 			ctx.loadedSourceMissing = loadedSourceMissing;
 			ctx.loadedSourceChanged = loadedSourceChanged;
 			ctx.actorRosterEpoch = sceneActorRegistry.Epoch();
@@ -4538,6 +4656,7 @@ namespace GakuMotion
 			ctx.initialPositionNotice = initialPositionNotice;
 			ctx.facialWeightsNotice = facialWeightsNotice;
 			ctx.fnSaveFacialWeights = [](void* self) { static_cast<Core*>(self)->QueueGui({GuiAction::SaveFacialWeights}); };
+			ctx.facingNotice = facingNotice;
 			ctx.soleSettings = soleSettings;
 			ctx.soleSnapshot = soleSnapshot;
 			ctx.soleNotice = soleNotice;
@@ -4572,6 +4691,7 @@ namespace GakuMotion
 			{
 				static_cast<Core*>(self)->QueueGui({GuiAction::SaveInitialPosition});
 			};
+			ctx.fnFaceCamera = [](void* self) { static_cast<Core*>(self)->QueueFaceCamera(); };
 			ctx.fnPickFile = fnPickFile;
 			ctx.fnBeginPickFile = fnBeginPickFile;
 			ctx.fnPollPickFile = fnPollPickFile;
@@ -4709,9 +4829,15 @@ namespace GakuMotion
 			ctx.stageMountedKey = stageManager.mountedStageKey;
 			ctx.stageStatusNotice = stageManager.statusNotice;
 			ctx.stageLoadNotice = stageLoadNotice;
+			ctx.stageLightingNotice = stageManager.lightingStatusNotice;
+			ctx.nativeLiveCatalogNotice = nativeLiveCatalogNotice;
 			ctx.fnSetStageLoadReplacement = [](void* self, const char* key)
 			{
 				static_cast<Core*>(self)->QueueStageLoadReplacement(key ? key : "");
+			};
+			ctx.fnSetLiveLightingPreference = [](void* self, const stage_light::Settings& lighting)
+			{
+				static_cast<Core*>(self)->QueueLiveLightingPreference(lighting);
 			};
 			ctx.fnSetStageSettings = [](void* self, const StageSettings& settings)
 			{

@@ -79,7 +79,7 @@ $sdkRoot = $null
 foreach ($candidate in @($WindowsSdkRoot, 'D:\Windows Kits\10',
                         "${env:ProgramFiles(x86)}\Windows Kits\10",
                         "${env:ProgramFiles}\Windows Kits\10")) {
-    if ($candidate -and (Test-Path (Join-Path $candidate 'Include'))) { $sdkRoot = $candidate; break }
+    if ($candidate -and (Test-Path -LiteralPath "$candidate\Include")) { $sdkRoot = $candidate; break }
 }
 if (-not $sdkRoot) { throw "No Windows 10/11 SDK found." }
 $sdkVer = Get-ChildItem -Path (Join-Path $sdkRoot 'Include') -Directory -ErrorAction SilentlyContinue |
@@ -165,7 +165,33 @@ if ($LASTEXITCODE -ne 0) { throw "Stage-load detour test build failed (exit=$LAS
 & $stageLoadExe
 if ($LASTEXITCODE -ne 0) { throw "Stage-load detour tests failed (exit=$LASTEXITCODE)" }
 
+$stageLightExe = Join-Path $buildDir 'test_stage_lighting.exe'
+$stageLightArgs = @('-nologo', '/std:c++20', '/utf-8', '/EHsc', '/MT', '/W4',
+    "/I$srcDir", "/I$incDir", "/I$KineTextureInclude", (Join-Path $PSScriptRoot 'test_stage_lighting.cpp'),
+    "/Fe:$stageLightExe", "/Fo:$(Join-Path $objDir 'test_stage_lighting.obj')")
+& $compiler @stageLightArgs
+if ($LASTEXITCODE -ne 0) { throw "Stage-lighting contract build failed (exit=$LASTEXITCODE)" }
+& $stageLightExe
+if ($LASTEXITCODE -ne 0) { throw "Stage-lighting contract tests failed (exit=$LASTEXITCODE)" }
+
+$stageLightRuntimeExe = Join-Path $buildDir 'test_stage_lighting_runtime.exe'
+$stageLightRuntimeArgs = @('-nologo', '/std:c++20', '/utf-8', '/EHsc', '/MT', '/W4',
+    "/I$srcDir", "/I$incDir", (Join-Path $PSScriptRoot 'test_stage_lighting_runtime.cpp'),
+    "/Fe:$stageLightRuntimeExe", "/Fo:$(Join-Path $objDir 'test_stage_lighting_runtime.obj')")
+& $compiler @stageLightRuntimeArgs
+if ($LASTEXITCODE -ne 0) { throw "Stage-lighting adapter build failed (exit=$LASTEXITCODE)" }
+& $stageLightRuntimeExe
+if ($LASTEXITCODE -ne 0) { throw "Stage-lighting adapter tests failed (exit=$LASTEXITCODE)" }
+
 Write-Host "=== [3/3] ImGui overlay skeleton syntax check ===" -ForegroundColor Cyan
+foreach ($nativeTest in @('native_live', 'native_live_graph', 'native_live_task', 'native_live_catalog', 'library_tempo')) {
+    $nativeExe = Join-Path $buildDir ('test_' + $nativeTest + '.exe')
+    & $compiler '/nologo' '/std:c++20' '/utf-8' '/EHsc' '/MT' '/W4' "/I$srcDir" "/I$incDir" "/I$KineTextureInclude" `
+        (Join-Path $PSScriptRoot ('test_' + $nativeTest + '.cpp')) "/Fe:$nativeExe" "/Fo:$(Join-Path $objDir ($nativeTest + '.obj'))"
+    if ($LASTEXITCODE -ne 0) { throw ('Native Live contract build failed: ' + $nativeTest) }
+    & $nativeExe
+    if ($LASTEXITCODE -ne 0) { throw ('Native Live contract test failed: ' + $nativeTest) }
+}
 if (Test-Path (Join-Path $ImGuiInclude 'imgui.h')) {
     $syntaxArgs = @('-nologo', '/std:c++20', '/utf-8', '/Zs', '/W3', '/EHsc', '/DGKMOTION_ENABLE_IMGUI',
                     "/I$srcDir", "/I$incDir", "/I$KineTextureInclude", "/I$ImGuiInclude", $syntaxSource)

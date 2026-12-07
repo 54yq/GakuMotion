@@ -1796,6 +1796,8 @@ static void ResetPlacementDynamicBone(void* actor)
 #include "GkExternalStageShadows.hpp"
 #include "GkPhotographyBgm.hpp"
 #include "GkStageLoadOverride.hpp"
+#include "GkStageLightingRuntime.hpp"
+#include "GkNativeLiveRuntime.hpp"
 #include "GkPageObservation.hpp"
 
 	GakuMotion::injection::OwnerSnapshot g_captureOriginOwner;
@@ -2466,6 +2468,13 @@ static void ResetPlacementDynamicBone(void* actor)
 		if (g_sceneOwner.Valid() || oldSceneLost) g_pendingProtectionFault.store(false, std::memory_order_release);
 		// A retired asynchronous load can finish even with no actor callbacks.
 		StageLoader::EnsureNoOrphanedStages();
+		const auto& stage = core.stageManager.settings;
+		NativeLiveRuntime::PollRestoration(core.InjectionAllowed() && !core.stageStoppedByTransport &&
+			core.stageManager.injectionEnabled && stage.lightingEffectsEnabled && !stage.customNodeControl &&
+			stage.liveLighting.mode != GakuMotion::stage_light::Mode::Native, stage.liveLighting);
+		core.nativeLiveCatalogNotice = NativeLiveRuntime::catalogNotice;
+		if (stage.liveLighting.mode == GakuMotion::stage_light::Mode::SongTimeline)
+			core.stageManager.lightingStatusNotice = NativeLiveRuntime::Notice(stage.liveLighting);
 		const auto state = core.injectionPolicy.Read();
 #ifdef GKMOTION_CAPTURE_DIAGNOSTICS
 		PageObservation::Poll(CustomCaptureActive());
@@ -3115,6 +3124,8 @@ void MotionRuntimeReady(void*)
 	stageApi.fnAbandonScene = StageLoader::Abandon;
 	stageApi.fnSetMountedStageActive = StageLoader::SetMountedStageActive;
 	stageApi.fnIsMountedStageObject = StageLoader::IsMountedStageObject;
+	stageApi.fnUpdateStageLighting = NativeLiveRuntime::Update;
+	stageApi.fnRestoreStageLighting = NativeLiveRuntime::Restore;
 
 	StageLoader::ResolveReflection(g_gameAssembly);
 	// Metadata inspection only. Live remains denied by the existing policy;
@@ -3131,6 +3142,8 @@ void MotionRuntimeReady(void*)
 	if (g_hostContext.logInfo) g_hostContext.logInfo(
 		"[GakuMotion][Live] exact playback metadata %s; viewing gate %s; takeover remains disabled",
 		g_liveApi.Ready() ? "resolved" : "unavailable", g_liveViewingGate.ready ? "resolved" : "unavailable");
+	StageLightingRuntime::Resolve(g_gameAssembly);
+	NativeLiveRuntime::Initialize(g_gameAssembly);
 	g_captureAnimatorUpdateMethod = StageLoader::metadata.Find(g_animatorKlass, "Update", false, {0x01}, {{0x0c}});
 	void* sceneClass = FindClass("UnityEngine.CoreModule.dll", "UnityEngine.SceneManagement", "Scene");
 	g_activeSceneMethod = StageLoader::metadata.Find(
@@ -3608,9 +3621,12 @@ static bool RefreshSceneActors(GakuMotion::Core& core, bool force, bool refreshP
 	{
 		void* current = observations.empty() ? nullptr : observations.front().actor;
 		if (current) StageLoader::BindContext(g_sceneOwner.sceneHandle, current);
-		if (!core.stageManager.OnActorSetChanged(current)) {
-			ProtectedCaptureFault("stage restoration failed during actor replacement");
-			return false;
+		if (!core.stageManager.OnActorSetChanged(current))
+		{
+			// Actor replacement is not a capture transaction. A pending native
+			// scene unload keeps stage injection suspended and retries next tick;
+			// it must not permanently revoke the installed capture hooks.
+			GakuMotion::host::Info("[GakuMotion][Stage] actor replacement: restoration pending; stage injection suspended");
 		}
 	}
 	if (propScanDue || (refreshProps && propsScene && actorSetChanged)) scanProps(observations);
@@ -4341,7 +4357,7 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 		const bool applyStage = !GakuMotion::visual_handoff::Requested() && core.InjectionAllowed() && !core.stageStoppedByTransport &&
 			core.stageManager.HasCustomizations() && core.PrepareInjection();
 		core.stageManager.SetInjectionEnabled(applyStage, mainCam);
-		core.stageManager.OnLateUpdate(activeActor, dtToPass, g_currentSceneName, mainCam);
+		core.stageManager.OnLateUpdate(activeActor, dtToPass, g_currentSceneName, mainCam, player.currentTime);
 		if (core.InjectionAllowed() && !core.stageManager.candidatesDiscovered)
 			core.stageManager.RescanCandidates(activeActor); // Read-only discovery while GM stage controls are inactive.
 	}
@@ -4702,6 +4718,7 @@ void MotionShutdown(void*)
 	std::lock_guard<std::recursive_mutex> stateLock(core.stateMutex);
 	if (g_costumeCapture.Opened()) FinishCostumeCapture(core, "shutdown", false);
 	core.WaitForLibraryRefresh();
+	core.libraryTempo.Wait();
 	core.injectionPolicy.SetSceneAllowed(false);
 	core.injectionPolicy.SetCaptureHooksReady(false);
 	if (GakuMotion::host::mainThread.isMainThread &&
@@ -4715,6 +4732,7 @@ void MotionShutdown(void*)
 		RevokeProtectedInjection();
 	}
 	GakuMotion::capture::Shutdown();
+	NativeLiveRuntime::Shutdown();
 	StageLoadOverride::Shutdown();
 	PhotographyBgm::Release();
 	ExternalStage::ResetTimeline();
@@ -5013,6 +5031,7 @@ static void MotionTickImpl(const char*& phase)
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
 		core.ProcessPendingStageLoadCommands();
 		core.ProcessPendingLibraryCommands();
+		core.UpdateLibraryTempo();
 	}
 	if (g_runtimeReady.load(std::memory_order_acquire))
 	{
