@@ -968,6 +968,38 @@ namespace GakuMotion
 			}
 		}
 
+		void ApplyNativeSoundEffectsPreference(bool muted)
+		{
+			config.muteNativeSoundEffects = muted ? 1 : 0;
+			applied.muteNativeSoundEffects = config.muteNativeSoundEffects;
+			std::lock_guard<std::mutex> lock(stageManager.stageMutex);
+			stageManager.settings.muteNativeSoundEffects = muted;
+		}
+
+		void LoadNativeAudioSettings()
+		{
+			if (configRoot.empty() || config.muteNativeSoundEffects >= 0) return;
+			jsonlite::Value root;
+			std::string error;
+			if (!jsonlite::ParseFile(configRoot + "/native_audio.json", root, error) || root.IntPath("version", 0) != 1) return;
+			const auto* muted = root.Find("mute_sound_effects");
+			if (muted && muted->IsBool()) ApplyNativeSoundEffectsPreference(muted->boolValue);
+		}
+
+		bool SetNativeSoundEffectsPreference(bool muted)
+		{
+			if (!configRoot.empty())
+			{
+				std::string error;
+				const std::string json = std::string("{\"version\":1,\"mute_sound_effects\":") +
+					(muted ? "true}\n" : "false}\n");
+				if (!WriteTrackInfoJsonAtomically(MotionPathFromUtf8(configRoot + "/native_audio.json"), json, error))
+					return false;
+			}
+			ApplyNativeSoundEffectsPreference(muted);
+			return true;
+		}
+
 		struct LiveExperimentUpdate
 		{
 			bool hasSecondaryPhysicsBackend{false};
@@ -1087,13 +1119,8 @@ namespace GakuMotion
 					if (follower.player) follower.player->controller.SetExperimentalWaistSupportEnabled(update.waistSupport);
 				}
 			}
-			if (update.hasMuteNativeSoundEffects)
-			{
-				config.muteNativeSoundEffects = update.muteNativeSoundEffects ? 1 : 0;
-				applied.muteNativeSoundEffects = config.muteNativeSoundEffects;
-				std::lock_guard<std::mutex> lock(stageManager.stageMutex);
-				stageManager.settings.muteNativeSoundEffects = update.muteNativeSoundEffects;
-			}
+			if (update.hasMuteNativeSoundEffects && !SetNativeSoundEffectsPreference(update.muteNativeSoundEffects))
+				return false;
 			return true;
 		}
 
@@ -1919,6 +1946,7 @@ namespace GakuMotion
 			}
 
 			// 5. 配置与覆盖首次应用
+			LoadNativeAudioSettings();
 			ApplyDeclarativeConfig();
 			LoadCameraSettings();
 			LoadSoleSettings();

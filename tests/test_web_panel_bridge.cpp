@@ -1080,9 +1080,8 @@ static void TestExperimentsTelemetry()
 	f.ClearCommands();
 	Check(f.Ok(f.Req("experiments.set", "{\"patch\":{\"muteNativeSoundEffects\":false}}")),
 		"muteNativeSoundEffects false accepted");
-	const auto* muteSeCmd = f.FindCommand(Core::GuiAction::StageSettings);
-	Check(muteSeCmd && !muteSeCmd->stageSettings.muteNativeSoundEffects && !f.core.stageManager.settings.muteNativeSoundEffects,
-		"muteNativeSoundEffects false queued and reflected");
+	Check(!f.core.stageManager.settings.muteNativeSoundEffects &&
+		f.core.config.muteNativeSoundEffects == 0, "muteNativeSoundEffects false updates the saved preference");
 	const auto updatedExperiments = f.ReqJson("experiments.get");
 	Check(!updatedExperiments.Find("result")->Find("settings")->Find("muteNativeSoundEffects")->boolValue,
 		"experiments.get reflects updated muteNativeSoundEffects");

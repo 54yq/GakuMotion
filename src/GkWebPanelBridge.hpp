@@ -1754,15 +1754,8 @@ namespace GakuMotion::webpanel
 				core_.guiBeforeQuartzExperiment.store(beforeQuartz);
 				core_.QueueBeforeQuartzExperiment(beforeQuartz);
 			}
-			if (setMute)
-			{
-				auto settings = [&] {
-					std::lock_guard<std::mutex> lock(core_.stageManager.stageMutex);
-					return core_.stageManager.settings;
-				}();
-				settings.muteNativeSoundEffects = mute;
-				core_.QueueStageSettings(settings);
-			}
+			if (setMute && !core_.SetNativeSoundEffectsPreference(mute))
+				return CmdResult::Err("failed", "无法保存音效设置");
 			return CmdResult::Ok();
 		}
 
