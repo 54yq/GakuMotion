@@ -593,7 +593,7 @@ namespace GakuMotion
 			MountCustomStage, UnloadCustomStage, RestoreCameraSkybox,
 			SeekFrame, StepFrame, ReloadMotion, DeleteFiles, StageLoadReplacement, SelectTarget, SetActorPropHidden, SetActorModelHidden, InitializeBeforeMotion,
 			AddLibraryFolder, RemoveLibraryFolder, SetEnsembleFollower, ReorderEnsembleFollowers, ClearEnsembleFollower, EnsemblePosition, EnsembleYaw, FollowerArm, SceneArm, AlignEnsemble, AutoAssignEnsemble, SaveEnsemblePreset, ApplyEnsemblePreset,
-			LiveLightingPreference, FaceCamera, Control, ControlV1
+			LiveLightingPreference, StudioSettings, FaceCamera, Control, ControlV1
 		};
 
 		std::atomic<int> guiPhysicsBackend{2};
@@ -617,6 +617,7 @@ namespace GakuMotion
 			SoleMeasurementSettings soleSettings;
 			sole_pitch::Settings experimentalSolePitchSettings;
 			GakuMotion::StageSettings stageSettings;
+			studio::Settings studioSettings;
 			int stagePresetIndex{0};
 			int candidateIndex{-1};
 			int64_t frame{0};
@@ -714,6 +715,14 @@ namespace GakuMotion
 			if (sameFollowerPosition || sameMainPlacement || sameScrub)
 				guiCommands.back() = std::move(cmd);
 			else guiCommands.push_back(std::move(cmd));
+		}
+
+		studio::Settings PendingStudioSettings()
+		{
+			std::lock_guard<std::mutex> lock(guiCommandMutex);
+			for (auto it = guiCommands.rbegin(); it != guiCommands.rend(); ++it)
+				if (it->action == GuiAction::StudioSettings) return it->studioSettings;
+			return studioSettings;
 		}
 
 		void QueueEnsemblePresetCommand(GuiAction action, const char* name = nullptr)
@@ -1240,6 +1249,11 @@ namespace GakuMotion
 					SetStageLoadReplacement(cmd.key);
 					continue;
 				}
+				if (cmd.action == GuiAction::StudioSettings)
+				{
+					SetStudioSettings(cmd.studioSettings);
+					continue;
+				}
 				if (cmd.action == GuiAction::LiveLightingPreference)
 				{
 					SetLiveLightingPreference(cmd.stageSettings.liveLighting);
@@ -1267,6 +1281,12 @@ namespace GakuMotion
 #endif
 				switch (cmd.action)
 				{
+				case GuiAction::AddLibraryFolder:
+				case GuiAction::RemoveLibraryFolder:
+				case GuiAction::StageLoadReplacement:
+				case GuiAction::StudioSettings:
+				case GuiAction::LiveLightingPreference:
+					break;
 				case GuiAction::Select: SelectMotionByIndex(FindPlaylistIndex(motions, cmd.key), cmd.flag, !cmd.flag);
 					break;
 				case GuiAction::InitializeBeforeMotion: player.initializeBeforeMotion = cmd.flag; break;

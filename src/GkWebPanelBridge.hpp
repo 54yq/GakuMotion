@@ -187,6 +187,9 @@ namespace GakuMotion::webpanel
 		"library.refresh", "library.select", "library.delete", "library.openFolder",
 		"library.import", "library.probeFiles", "library.findSiblingMedia", "library.startEdit",
 		"actors.selectTarget",
+		"formation.get", "formation.selectSlot", "formation.swapSlots", "formation.setSlotOffset",
+		"formation.resetSlotOffset", "formation.saveSlotOffset", "formation.setSlotSource",
+		"studio.get", "studio.set", "studio.setLighting", "studio.setVideo", "studio.reset",
 		"facial.setWeights", "facial.save",
 		"position.set", "position.save",
 		"camera.set", "camera.save",
@@ -208,7 +211,7 @@ namespace GakuMotion::webpanel
 	inline constexpr const char* kSupportedEvents[] = {
 		"player.stateChanged", "permission.changed", "library.changed", "loaded.changed",
 		"playlist.changed", "actors.changed", "camera.changed", "stage.changed",
-		"stage.nodesChanged",
+		"stage.nodesChanged", "formation.changed", "studio.changed", "experiments.changed",
 		"facial.changed", "position.changed", "settings.changed",
 		"import.progress", "appearance.changed", "bridge.closed",
 		"gaze.changed", "bone.changed", "sole.changed", "solePitch.changed",
@@ -472,6 +475,8 @@ namespace GakuMotion::webpanel
 				return CmdResult::Ok(ForkStateLocked());
 			}
 			if (method == "fork.command") return ForkCommand(params);
+			if (method.starts_with("formation.")) return DispatchFormation(method, params);
+			if (method.starts_with("studio.")) return DispatchStudio(method, params);
 			if (method == "player.play") return TransportSimple(GuiAction::Play, true);
 			if (method == "player.pause") return TransportSimple(GuiAction::Pause, false);
 			if (method == "player.resume") return TransportSimple(GuiAction::Resume, true);
@@ -1429,6 +1434,7 @@ namespace GakuMotion::webpanel
 		}
 
 #include "GkWebPanelFork.inl"
+#include "web/GkBridgeFormationStudio.inl"
 
 		CmdResult StageToggleNode(const jsonlite::Value& params)
 		{
@@ -2579,6 +2585,8 @@ namespace GakuMotion::webpanel
 			{
 			case MikuFitDecision::Applied: return "已应用";
 			case MikuFitDecision::ExternalApplied: return "已应用（Rinha 发布配置）";
+			case MikuFitDecision::ExternalSoftA: return "已应用（krnh Soft-A）";
+			case MikuFitDecision::ExternalMouthV2: return "已应用（krnh 口型 v2）";
 			case MikuFitDecision::ExternalUnverified: return "已回退：该配置未经实测验收";
 			case MikuFitDecision::MissingRawSource: return "已回退：旧曲目缺原始五元音";
 			case MikuFitDecision::MissingRawEyeSource: return "已回退：曲目缺原始眼眉源（需重新导入）";
@@ -2688,8 +2696,9 @@ namespace GakuMotion::webpanel
 				",\"dpiScale\":1,\"scaleLimited\":false}";
 		}
 
-		std::string BuildSnapshotLocked() const
+		std::string BuildSnapshotLocked()
 		{
+			core_.RefreshFormationView();
 			return "{\"permission\":" + PermissionJsonLocked() +
 				",\"player\":" + PlayerStateJsonLocked() +
 				",\"library\":" + LibraryJsonLocked() +
@@ -2698,6 +2707,8 @@ namespace GakuMotion::webpanel
 				",\"actors\":" + ActorsJsonLocked() +
 				",\"camera\":" + CameraJsonLocked() +
 				",\"stage\":" + StageJsonLocked() +
+				",\"formation\":" + FormationJsonLocked() +
+				",\"studio\":" + StudioJsonLocked() +
 				",\"stageNodes\":" + StageNodesJsonLocked() +
 				",\"facial\":" + FacialJsonLocked() +
 				",\"position\":" + PositionJsonLocked() +
@@ -2736,6 +2747,8 @@ namespace GakuMotion::webpanel
 			lastActors_.clear();
 			lastCamera_.clear();
 			lastStage_.clear();
+			lastFormation_.clear();
+			lastStudio_.clear();
 			lastStageNodes_.clear();
 			lastFacial_.clear();
 			lastPosition_.clear();
@@ -2783,7 +2796,7 @@ namespace GakuMotion::webpanel
 
 			std::string permission, player, library, loaded, playlist, actors, camera, stage, stageNodes,
 				facial, position, importProgress, appearance,
-				gaze, bone, sole, solePitch, experiments;
+				gaze, bone, sole, solePitch, experiments, formation, studio;
 			int physicsBackend = 0;
 			bool injectionAllowed = false;
 			bool scrubbing = false;
@@ -2804,6 +2817,9 @@ namespace GakuMotion::webpanel
 				actors = ActorsJsonLocked();
 				camera = CameraJsonLocked();
 				stage = StageJsonLocked();
+				core_.RefreshFormationView();
+				formation = FormationJsonLocked();
+				studio = StudioJsonLocked();
 				stageNodes = StageNodesJsonLocked();
 				facial = FacialJsonLocked();
 				position = PositionJsonLocked();
@@ -2847,6 +2863,8 @@ namespace GakuMotion::webpanel
 			emitChanged("actors.changed", actors, lastActors_);
 			emitChanged("camera.changed", camera, lastCamera_);
 			emitChanged("stage.changed", stage, lastStage_);
+			emitChanged("formation.changed", formation, lastFormation_);
+			emitChanged("studio.changed", studio, lastStudio_);
 			if (baseline || stageNodes != lastStageNodes_)
 			{
 				lastStageNodes_ = stageNodes;
@@ -2940,7 +2958,7 @@ namespace GakuMotion::webpanel
 		uint64_t lastInjectionSession_{0};
 		std::chrono::steady_clock::time_point lastPlayerEmit_{};
 		std::string lastPermission_, lastPlayer_, lastLibrary_, lastLoaded_, lastPlaylist_,
-			lastActors_, lastCamera_, lastStage_, lastStageNodes_, lastFacial_, lastPosition_, lastImportProgress_, lastAppearance_, lastGaze_, lastBone_, lastSole_, lastSolePitch_, lastExperiments_;
+			lastActors_, lastCamera_, lastStage_, lastStageNodes_, lastFacial_, lastPosition_, lastImportProgress_, lastAppearance_, lastGaze_, lastBone_, lastSole_, lastSolePitch_, lastExperiments_, lastFormation_, lastStudio_;
 		int lastPhysicsBackend_{-1};
 	};
 } // namespace GakuMotion::webpanel

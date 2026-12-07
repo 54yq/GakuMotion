@@ -1144,7 +1144,10 @@
 				? "Settings accepted; native application and rendering follow the normal tick" : nullptr;
 			if (result == control_v1::Error::Failed && command.controlV1Command.kind == control_v1::CommandKind::Stop)
 				message = "Stop dispatched; native camera or scene restoration is unconfirmed";
-			controlV1Requests.Complete(command.controlV1Ticket, result, message);
+			if (command.controlV1Ticket)
+				controlV1Requests.Complete(command.controlV1Ticket, result, message);
+			else if (result != control_v1::Error::Ok)
+				ensembleNotice = "编队操作未应用，请刷新演员状态后重试";
 		}
 
 		void ProcessPendingActorlessControlV1Commands()
@@ -1155,7 +1158,7 @@
 				std::lock_guard<std::mutex> queueLock(guiCommandMutex);
 				for (auto it = guiCommands.begin(); it != guiCommands.end();)
 				{
-					if (it->action == GuiAction::FootGroundingSettings ||
+					if (it->action == GuiAction::FootGroundingSettings || it->action == GuiAction::StudioSettings ||
 						(it->action == GuiAction::ControlV1 && IsActorlessControlV1Command(it->controlV1Command.kind)))
 					{
 						commands.push_back(std::move(*it));
@@ -1171,6 +1174,8 @@
 			{
 				if (command.action == GuiAction::FootGroundingSettings)
 					SetFootGroundingSettings(command.footGroundingSettings);
+				else if (command.action == GuiAction::StudioSettings)
+					SetStudioSettings(command.studioSettings);
 				else CompleteControlV1Command(command);
 			}
 		}

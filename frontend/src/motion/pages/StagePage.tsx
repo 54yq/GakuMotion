@@ -36,15 +36,6 @@ function hexToRgb(hex: string): [number, number, number] {
   return [0, 2, 4].map((offset) => parseInt(value.slice(offset, offset + 2), 16) / 255) as [number, number, number]
 }
 
-function rgbToHex(rgb: [number, number, number]): string {
-  return `#${rgb.map((channel) => Math.round(Math.min(Math.max(channel, 0), 1) * 255).toString(16).padStart(2, '0')).join('')}`
-}
-
-function hexToRgb(hex: string): [number, number, number] {
-  const value = hex.replace('#', '')
-  return [0, 2, 4].map((offset) => parseInt(value.slice(offset, offset + 2), 16) / 255) as [number, number, number]
-}
-
 export function StagePage({ fork, forkCommand }: { fork?: ForkState | null; forkCommand?: ForkCommand } = {}) {
   const lang = useMotionLanguage()
   const stage = useMotionStore((state) => state.stage)

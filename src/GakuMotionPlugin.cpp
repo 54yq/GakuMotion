@@ -5307,13 +5307,13 @@ GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 
 	if (g_webPanelBridge) g_webPanelBridge->Invalidate("plugin-reactivation");
 	wchar_t nativePanel[4]{};
-	if (GetEnvironmentVariableW(L"GAKUMOTION_NATIVE_PANEL", nativePanel, std::size(nativePanel)) != 1 || nativePanel[0] != L'1')
-	{
-		g_webPanelBridge = new GakuMotion::webpanel::Bridge(GakuMotion::Core::Instance(), MakeWebPanelHooks());
-		const auto webPanelStatus = PublishWebPanelApi();
-		if (webPanelStatus != GAKU_OK)
-			MotionLogWarn("[GakuMotion] Web panel service unavailable (%d)", webPanelStatus);
-	}
+	auto webPanelHooks = MakeWebPanelHooks();
+	if (GetEnvironmentVariableW(L"GAKUMOTION_NATIVE_PANEL", nativePanel, std::size(nativePanel)) == 1 && nativePanel[0] == L'1')
+		webPanelHooks.assetsDirs = {};
+	g_webPanelBridge = new GakuMotion::webpanel::Bridge(GakuMotion::Core::Instance(), std::move(webPanelHooks));
+	const auto webPanelStatus = PublishWebPanelApi();
+	if (webPanelStatus != GAKU_OK)
+		MotionLogWarn("[GakuMotion] Web panel service unavailable (%d)", webPanelStatus);
 
 	const auto hotkey = GakuMotion::host::RegisterHotkey(kShowGuiActionId, "Show Motion controls",
 		'M', GAKU_HOTKEY_MOD_CTRL, ShowGuiHotkey);
