@@ -415,7 +415,7 @@ namespace
 			if (slot.frame == frame && slot.actor == actor) return;
             const bool paused = GakuMotion::live_physics_clock::IsTransportPaused(
                 core.liveTakeoverActive, core.player.state == GakuMotion::PlaybackState::Paused);
-            const int requested = paused ? 0 : photography ? 2 : core.config.secondaryPhysicsBackend;
+            const int requested = paused ? 0 : core.config.secondaryPhysicsBackend;
             const bool quartz = requested == 2 && ((!photography && core.config.beforeQuartzExperiment) ||
                 WantsNativeQuartz(core, ctrl, hasUnityFrame ? frame : -1));
             const bool diagnostics = !photography && core.config.sleeveMuscleDiagnostics;
@@ -447,8 +447,8 @@ namespace
                 hasUnityFrame && core.liveTakeoverActive && core.player.state == GakuMotion::PlaybackState::Playing, filterSceneForces);
 			const std::string reason = paused ? "transport_paused" : requested == 0 ? "off" : requested == 1 ? "fallback" :
 				!started ? "native_waiting_for_playback" : g_followerBridge.State(i).reason == "not_requested" ? g_followerBridge.reason : g_followerBridge.State(i).reason;
-			const int actual = photography && !native ? 0 :
-                GakuMotion::SelectSecondaryPhysicsBackend(requested, native, core.liveTakeoverActive, reason);
+			const int actual = GakuMotion::SelectSecondaryPhysicsBackend(requested, native,
+                core.liveTakeoverActive || photography, reason, photography && core.config.photographyNativeOnly);
 			if (requested == 2 && actual != 1 && slot.actual == 1)
 				ReleaseFallbackToNative(slot.fallback, binding->second, ctrl, static_cast<unsigned>(i + 2));
 			slot.actual = actual;

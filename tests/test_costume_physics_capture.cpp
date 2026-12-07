@@ -263,6 +263,8 @@ int main()
 	assert(SelectSecondaryPhysicsBackend(2, true, true, "native") == 2);
 	assert(SelectSecondaryPhysicsBackend(2, false, true, "companion_faulted") == 1);
 	assert(SelectSecondaryPhysicsBackend(2, false, true, "companion_missing") == 1);
+	assert(SelectSecondaryPhysicsBackend(2, false, true, "companion_missing", true) == 0);
+	assert(SelectSecondaryPhysicsBackend(1, false, true, "fallback", true) == 1);
 	assert(SelectSecondaryPhysicsBackend(2, false, false, "native_pending") == 1);
 	assert(SelectSecondaryPhysicsBackend(1, false, true, "fallback") == 1);
 	assert(SelectSecondaryPhysicsBackend(0, false, true, "off") == 0);

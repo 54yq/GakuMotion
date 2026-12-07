@@ -767,7 +767,7 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
             const bool photography = g_sceneOwner.AllowedContext() == GakuMotion::injection::Context::Photography;
             const bool paused = GakuMotion::live_physics_clock::IsTransportPaused(
                 core.liveTakeoverActive, player.state == GakuMotion::PlaybackState::Paused);
-            const int requested = paused ? 0 : photography ? 2 : core.config.secondaryPhysicsBackend;
+            const int requested = paused ? 0 : core.config.secondaryPhysicsBackend;
             const bool quartz = requested == 2 && ((!photography && core.config.beforeQuartzExperiment) ||
                 (!recordingPose && WantsNativeQuartz(core, player.controller, unityFrame)));
             const bool diagnostics = !photography && core.config.sleeveMuscleDiagnostics;
@@ -817,8 +817,8 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
                                                           unityFrame >= 0 && core.liveTakeoverActive &&
                                                           player.state == GakuMotion::PlaybackState::Playing, filterSceneForces);
 			const std::string reason = paused ? "transport_paused" : requested == 2 ? (nativeReadyToStart ? g_burstBridge.reason : "native_waiting_for_playback") : requested == 1 ? "fallback" : "off";
-			const int actual = photography && !native ? 0 :
-                GakuMotion::SelectSecondaryPhysicsBackend(requested, native, core.liveTakeoverActive, reason);
+			const int actual = GakuMotion::SelectSecondaryPhysicsBackend(requested, native,
+                core.liveTakeoverActive || photography, reason, photography && core.config.photographyNativeOnly);
 			if (requested == 2 && actual != 1 && g_physicsActual == 1)
 			{
 				ReleaseFallbackToNative(g_fallbackPhysics, binding->second, player.controller, 1);

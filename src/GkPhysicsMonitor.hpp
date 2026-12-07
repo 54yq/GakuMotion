@@ -5,14 +5,15 @@
 #include "GkRealtimeCounter.hpp"
 namespace GakuMotion
 {
-    inline int SelectSecondaryPhysicsBackend(int requested, bool nativeConfirmed, bool liveTakeover,
-                                             std::string_view nativeReason)
+    inline int SelectSecondaryPhysicsBackend(int requested, bool nativeConfirmed, bool keepNativeWhilePending,
+                                             std::string_view nativeReason, bool nativeOnly = false)
     {
         if (requested != 2) return requested == 0 ? 0 : 1;
         if (nativeConfirmed) return 2;
-        // Live still runs the game's actor physics while an injection packet
-        // is pending. Let that path keep the secondary bones across the retry.
-        if (liveTakeover &&
+        if (nativeOnly) return 0;
+        // The native graph keeps ownership of its secondary bones while an
+        // injection packet is pending in Photography or an owned Live.
+        if (keepNativeWhilePending &&
             (nativeReason == "native_waiting_for_playback" || nativeReason == "native_pending" ||
              nativeReason == "native_pending_stale" || nativeReason == "body_binding_pending" ||
              nativeReason == "discovering"))
