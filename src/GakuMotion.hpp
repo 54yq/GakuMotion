@@ -1774,6 +1774,7 @@ namespace GakuMotion
 				if (state != 0)
 				{
 					importBusy = false;
+					const bool folderImport = folderImportActive;
                     if (folderImportActive) { if (state > 0) ++folderImported; else ++folderFailed; folderImportActive = false; folderActiveSource.clear(); }
 					importProgress.active = false;
 					importProgress.finished = true;
@@ -1790,6 +1791,19 @@ namespace GakuMotion
 								importProgress.statusText += "；封面保存失败：" + error;
 						}
 						RefreshMotionLibrary();
+						if (!importProgress.importedDirectory.empty())
+						{
+							const auto imported = std::find_if(motions.begin(), motions.end(), [&](const auto& motion) {
+								return MotionPathEqualsUtf8(motion.dir, importProgress.importedDirectory);
+							});
+							if (imported != motions.end())
+							{
+								importProgress.importedKey = imported->name;
+								if (activeImportEditDir.empty() && !folderImport &&
+									(player.state == PlaybackState::Stopped || player.state == PlaybackState::Preview))
+									SelectMotionByIndex(static_cast<int>(imported - motions.begin()), false, true);
+							}
+						}
 						SavePlaylist();
 						// Keep every loaded channel on one version until explicit reload.
 						if (!activeImportEditDir.empty() && player.currentMotionDir == activeImportEditDir)

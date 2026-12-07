@@ -2232,7 +2232,8 @@ namespace GakuMotion::webpanel
 				",\"progress\":" + JNum(progress.progress) +
 				",\"stage\":" + JString(progress.stage) +
 				",\"statusText\":" + JString(progress.statusText) +
-				",\"errorDetail\":" + JString(progress.errorDetail) + "}";
+				",\"errorDetail\":" + JString(progress.errorDetail) +
+				",\"importedKey\":" + JString(progress.importedKey) + "}";
 		}
 
 		std::string GazeJsonLocked() const
