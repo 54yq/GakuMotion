@@ -56,8 +56,12 @@ namespace GakuMotion::ArtNet
             bool takeover = false;
         };
 
+        // Takeover channels sit in the Intensity group: QLC+ treats it as HTP and
+        // drops it to 0 when the last scene using it stops, which hands the
+        // fixture back to the timeline. Maintenance is LTP and kept the takeover
+        // latched after the scene stopped.
         constexpr Channel kCommonChannels[] = {
-            {"Control", "Maintenance", {}, {}, -1, 0, true},
+            {"Control", "Intensity", {}, {}, -1, 0, true},
             {"Intensity", "Intensity", "IntensityMasterDimmer"},
             {"Red", "Colour", {}, "Red"},
             {"Green", "Colour", {}, "Green"},
@@ -78,7 +82,7 @@ namespace GakuMotion::ArtNet
         };
         constexpr Channel kControlChannels[] = {
             {"Grand Master", "Intensity", "IntensityMasterDimmer", {}, 255},
-            {"Global Takeover", "Maintenance", {}, {}, -1, 0, true},
+            {"Global Takeover", "Intensity", {}, {}, -1, 0, true},
         };
 
         struct Layout
