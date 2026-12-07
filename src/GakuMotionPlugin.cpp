@@ -3007,6 +3007,15 @@ void MotionRuntimeReady(void*)
 		FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject"), "get_scene", 0));
 	g_getSceneNameNative = reinterpret_cast<decltype(g_getSceneNameNative)>(FindMethodPointer(
 		FindClass("UnityEngine.CoreModule.dll", "UnityEngine.SceneManagement", "Scene"), "GetNameInternal", 1));
+	StageLoader::ResolveReflection(g_gameAssembly);
+	g_captureAnimatorUpdateMethod = StageLoader::metadata.Find(g_animatorKlass, "Update", false, {0x01}, {{0x0c}});
+	void* sceneClass = FindClass("UnityEngine.CoreModule.dll", "UnityEngine.SceneManagement", "Scene");
+	g_activeSceneMethod = StageLoader::metadata.Find(
+		FindClass("UnityEngine.CoreModule.dll", "UnityEngine.SceneManagement", "SceneManager"),
+		"GetActiveScene_Injected", true, {0x01}, {{0x11, sceneClass, true}});
+	uint32_t sceneAlignment = 0;
+	if (!StageLoader::valueSize || StageLoader::valueSize(sceneClass, &sceneAlignment) != sizeof(int))
+		g_activeSceneMethod = nullptr;
 	ctrl.fnCanDriveActor = HelperCanDriveActor;
 	g_faceUnityFrame = reinterpret_cast<int (*)()>(FindMethodPointer(
 		FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Time"), "get_frameCount", 0));
@@ -3164,7 +3173,6 @@ void MotionRuntimeReady(void*)
 	stageApi.fnUpdateStageLighting = NativeLiveRuntime::Update;
 	stageApi.fnRestoreStageLighting = NativeLiveRuntime::Restore;
 
-	StageLoader::ResolveReflection(g_gameAssembly);
 	NativeFace::Resolve();
 	if (ctrl.faceApi.Ready())
 	{
@@ -3196,14 +3204,6 @@ void MotionRuntimeReady(void*)
 		g_liveApi.Ready() ? "resolved" : "unavailable", g_liveViewingGate.ready ? "resolved" : "unavailable");
 	StageLightingRuntime::Resolve(g_gameAssembly);
 	NativeLiveRuntime::Initialize(g_gameAssembly);
-	g_captureAnimatorUpdateMethod = StageLoader::metadata.Find(g_animatorKlass, "Update", false, {0x01}, {{0x0c}});
-	void* sceneClass = FindClass("UnityEngine.CoreModule.dll", "UnityEngine.SceneManagement", "Scene");
-	g_activeSceneMethod = StageLoader::metadata.Find(
-		FindClass("UnityEngine.CoreModule.dll", "UnityEngine.SceneManagement", "SceneManager"),
-		"GetActiveScene_Injected", true, {0x01}, {{0x11, sceneClass, true}});
-	uint32_t sceneAlignment = 0;
-	if (!StageLoader::valueSize || StageLoader::valueSize(sceneClass, &sceneAlignment) != sizeof(int))
-		g_activeSceneMethod = nullptr;
 	const GakuMotion::capture::Callbacks protection{
 		CustomCaptureActive, BeginProtectedCapture, EndProtectedCapture, ManualCaptureFault, ProtectedPageChanged,
 		ObserveCapture, ContinueProtectedCapture,
@@ -3865,7 +3865,7 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 #endif
 	// Match the current logical presenter's owning Scene, never the active
 	// additive background. Other loaded actors cannot borrow this ownership.
-	if (!g_sceneOwner.Valid() || sceneHandle != g_sceneOwner.sceneHandle) return;
+	if (!g_sceneOwner.OwnsActor(sceneHandle)) return;
 	const bool sceneChanged = sceneHandle != g_currentSceneHandle || !g_boundSceneOwner.SameOwner(g_sceneOwner);
 	if (sceneChanged)
 	{

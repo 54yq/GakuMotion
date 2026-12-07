@@ -27,6 +27,7 @@ namespace StageLoader
 	inline bool ownerTypeWanted[2]{}, actorTypeWanted[2]{};
 	inline const void *ownerBackground[2]{}, *loadMethod = nullptr, *unloadMethod = nullptr;
 	inline const void *findAll = nullptr, *findAllUnsorted = nullptr, *goScene = nullptr, *sceneName = nullptr, *sceneLoaded = nullptr;
+	inline void (*formatException)(void*, char*, int) = nullptr;
 	inline const void *instanceId = nullptr, *goTransform = nullptr, *componentGo = nullptr;
 	inline const void *parent = nullptr, *childCount = nullptr, *child = nullptr, *objectName = nullptr;
 	inline const void *setActive = nullptr, *activeSelf = nullptr;
@@ -87,11 +88,19 @@ namespace StageLoader
 		handles.push_back(h);
 		return true;
 	}
-	inline void* Invoke(const void* method, void* target = nullptr, void** args = nullptr)
+	inline void* Invoke(const void* method, void* target = nullptr, void** args = nullptr,
+		const char* diagnostic = nullptr)
 	{
 		if (!method || !g_faceRuntime.invoke) return nullptr;
 		void* exception = nullptr;
 		void* result = g_faceRuntime.invoke(method, target, args, &exception);
+		if (exception && diagnostic && g_hostContext.logError)
+		{
+			char message[1024]{};
+			if (formatException) formatException(exception, message, sizeof(message) - 1);
+			g_hostContext.logError("[GakuMotion][IL2CPP] %s threw: %s", diagnostic,
+				message[0] ? message : "managed exception (details unavailable)");
+		}
 		return exception ? nullptr : result;
 	}
 	// Successful managed void calls also return null.
@@ -454,6 +463,7 @@ namespace StageLoader
 		STAGE_EXPORT(metadata.result, "il2cpp_method_get_return_type");
 		STAGE_EXPORT(metadata.typeCode, "il2cpp_type_get_type");
 		STAGE_EXPORT(metadata.byRef, "il2cpp_type_is_byref");
+		STAGE_EXPORT(formatException, "il2cpp_format_exception");
 		STAGE_EXPORT(metadata.classFromType, "il2cpp_class_from_type");
 		STAGE_EXPORT(newHandle, "il2cpp_gchandle_new");
 		STAGE_EXPORT(freeHandle, "il2cpp_gchandle_free");
