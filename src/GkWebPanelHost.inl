@@ -199,7 +199,7 @@
 		{
 		case 0:
 			title = L"选择演出与导入素材";
-			filter = GakuFileFilter{L"演出与导入素材 (*.vmd;*.gkcamera;*.wav)", L"*.vmd;*.gkcamera;*.wav"};
+			filter = GakuFileFilter{L"演出与导入素材", L"*.vmd;*.gkcamera;*.wav;*.mp3;*.flac;*.ogg;*.m4a;*.aac;*.opus"};
 			break;
 		case 1:
 			title = L"选择身体动作 VMD";
@@ -214,8 +214,8 @@
 			filter = GakuFileFilter{L"镜头 VMD / GKCAM", L"*.vmd;*.gkcamera"};
 			break;
 		case 4:
-			title = L"选择 WAV 音频";
-			filter = GakuFileFilter{L"WAV 音频", L"*.wav"};
+			title = L"选择本地音频";
+			filter = GakuFileFilter{L"本地音频", L"*.wav;*.mp3;*.flac;*.ogg;*.m4a;*.aac;*.opus"};
 			break;
 		case 5:
 			title = L"选择本地视频";
@@ -225,6 +225,10 @@
             title = L"导入摄影舞台包";
             filter = GakuFileFilter{L"Unity 舞台包", L"*.bundle;*.unity3d"};
             break;
+		case 7:
+			title = L"选择封面图片";
+			filter = GakuFileFilter{L"图片", L"*.png;*.jpg;*.jpeg;*.webp;*.bmp"};
+			break;
 		default:
 			notice = "不支持的文件选择类型";
 			return false;
@@ -338,6 +342,67 @@
 		return info;
 	}
 
+	GakuMotion::webpanel::AudioProbeView WebPanelProbeAudio(const std::string& pathUtf8, bool includeCover)
+	{
+		GakuMotion::webpanel::AudioProbeView out;
+		GakuMotion::audio::AudioProbeResult probed;
+		{
+			std::lock_guard<std::mutex> probeLock(g_audioProbeMutex);
+			probed = g_audioPlugin.ProbeFile(pathUtf8, includeCover);
+		}
+		out.valid = probed.valid;
+		out.sampleRate = probed.sampleRate;
+		out.channels = probed.channels;
+		out.hasCover = probed.hasCover;
+		out.durationSeconds = probed.durationSeconds;
+		out.codec = probed.codec;
+		out.title = probed.title;
+		out.artist = probed.artist;
+		out.album = probed.album;
+		if (includeCover && !probed.coverBytes.empty())
+		{
+			out.coverDataUri = GakuMotion::cover::BytesToThumbnailDataUri(
+				probed.coverBytes.data(), probed.coverBytes.size(), probed.coverMime, 512);
+			if (out.coverDataUri.empty()) out.hasCover = false;
+		}
+		return out;
+	}
+
+	std::string WebPanelGetTrackCoverDataUri(const std::string& trackDirUtf8)
+	{
+		if (trackDirUtf8.empty()) return {};
+		const auto dirPath = GakuMotion::MotionPathFromUtf8(trackDirUtf8);
+		const std::string coverFile = GakuMotion::audio::ResolveTrackCoverFileName(dirPath);
+		if (!coverFile.empty())
+		{
+			std::string uri = GakuMotion::cover::LoadCoverAsDataUri(
+				dirPath / GakuMotion::MotionPathFromUtf8(coverFile), 512);
+			if (!uri.empty()) return uri;
+		}
+		const std::string audioFile = GakuMotion::audio::ResolveTrackAudioFileName(dirPath);
+		if (!audioFile.empty())
+		{
+			GakuMotion::audio::AudioProbeResult probed;
+			{
+				std::lock_guard<std::mutex> probeLock(g_audioProbeMutex);
+				probed = g_audioPlugin.ProbeFile(
+					GakuMotion::MotionPathToUtf8(dirPath / GakuMotion::MotionPathFromUtf8(audioFile)), true);
+			}
+			if (!probed.coverBytes.empty())
+			{
+				return GakuMotion::cover::BytesToThumbnailDataUri(
+					probed.coverBytes.data(), probed.coverBytes.size(), probed.coverMime, 512);
+			}
+		}
+		return {};
+	}
+
+	std::string WebPanelReadImagePreviewDataUri(const std::string& pathUtf8)
+	{
+		if (pathUtf8.empty()) return {};
+		return GakuMotion::cover::LoadCoverAsDataUri(GakuMotion::MotionPathFromUtf8(pathUtf8), 1024);
+	}
+
 	GakuMotion::webpanel::HostHooks MakeWebPanelHooks()
 	{
 		GakuMotion::webpanel::HostHooks hooks;
@@ -352,6 +417,22 @@
 		hooks.dropPeek = WebPanelDropPeek;
 		hooks.dropConsume = WebPanelDropConsume;
 		hooks.appearance = WebPanelAppearance;
+		hooks.probeAudio = WebPanelProbeAudio;
+		hooks.getTrackCoverDataUri = WebPanelGetTrackCoverDataUri;
+		hooks.readImagePreviewDataUri = WebPanelReadImagePreviewDataUri;
+		hooks.setAudioEffect = [](const std::string& id) { return g_audioPlugin.SetActivePreset(id); };
+		hooks.audioEffectState = [] {
+			using namespace GakuMotion::webpanel;
+			std::string presets = "[";
+			for (const auto& preset : g_audioPlugin.Presets())
+			{
+				if (presets.size() > 1) presets += ",";
+				presets += "{\"id\":" + JString(preset.id) + ",\"name\":" + JString(preset.name) +
+					",\"category\":" + JString(preset.category) + ",\"description\":" + JString(preset.description) + "}";
+			}
+			return "{\"available\":" + JBool(g_audioPlugin.Available()) +
+				",\"activeId\":" + JString(g_audioPlugin.ActivePresetId()) + ",\"presets\":" + presets + "]}";
+		};
 		hooks.pluginVersion = kPluginVersion;
 		return hooks;
 	}

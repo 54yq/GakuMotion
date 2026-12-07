@@ -147,7 +147,7 @@ export const DEFAULT_PLAYER_STATE: PlayerState = {
 // ---- Phase 2 constants ----
 
 // dialog.pickFile kind codes (wire numbers, filters match GuiOverlayCommon.hpp).
-export const DIALOG_KIND = { all: 0, motion: 1, facial: 2, camera: 3, audio: 4, video: 5, image: 6 } as const
+export const DIALOG_KIND = { all: 0, motion: 1, facial: 2, camera: 3, audio: 4, video: 5, image: 7 } as const
 
 // Import slot sentinel values. They are UI markers, never disk paths; every
 // "is a real file selected" check must exclude them (ImportSlot in GuiLibraryPage).

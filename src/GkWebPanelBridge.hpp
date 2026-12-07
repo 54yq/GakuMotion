@@ -135,6 +135,14 @@ namespace GakuMotion::webpanel
 		float uiScale{1.0f};
 	};
 
+	struct AudioProbeView
+	{
+		bool valid{}, hasCover{};
+		int sampleRate{}, channels{};
+		double durationSeconds{};
+		std::string codec, title, artist, album, coverDataUri;
+	};
+
 	struct HostHooks
 	{
 		// Ordered asset-directory candidates supplied by the plugin (the plugin
@@ -151,6 +159,11 @@ namespace GakuMotion::webpanel
 		std::function<DropPeek()> dropPeek;
 		std::function<DropBatch()> dropConsume;
 		std::function<AppearanceInfo()> appearance;
+		std::function<AudioProbeView(const std::string&, bool)> probeAudio;
+		std::function<std::string(const std::string&)> getTrackCoverDataUri;
+		std::function<std::string(const std::string&)> readImagePreviewDataUri;
+		std::function<bool(const std::string&)> setAudioEffect;
+		std::function<std::string()> audioEffectState;
 		std::string pluginVersion{"0.1.1"};
 	};
 
@@ -186,6 +199,7 @@ namespace GakuMotion::webpanel
 		"playlist.setMode",
 		"library.refresh", "library.select", "library.delete", "library.openFolder",
 		"library.import", "library.probeFiles", "library.findSiblingMedia", "library.startEdit",
+		"library.probeAudio", "library.getCover", "library.setCover", "library.readImagePreview", "audioEffect.set",
 		"actors.selectTarget",
 		"formation.get", "formation.selectSlot", "formation.swapSlots", "formation.setSlotOffset",
 		"formation.resetSlotOffset", "formation.saveSlotOffset", "formation.setSlotSource",
@@ -637,6 +651,19 @@ namespace GakuMotion::webpanel
 			if (method == "library.probeFiles") return LibraryProbeFiles(params);
 			if (method == "library.findSiblingMedia") return LibraryFindSiblingMedia(params);
 			if (method == "library.startEdit") return LibraryStartEdit(params);
+			if (method == "library.probeAudio") return LibraryProbeAudio(params);
+			if (method == "library.getCover") return LibraryGetCover(params);
+			if (method == "library.setCover") return LibrarySetCover(params);
+			if (method == "library.readImagePreview") return LibraryReadImagePreview(params);
+			if (method == "audioEffect.set")
+			{
+				std::string preset;
+				if (!StringParam(params, "presetId", preset) || preset.empty() || preset.size() > 128)
+					return CmdResult::Err("invalid_params", "Invalid audio preset");
+				if (!hooks_.setAudioEffect || !hooks_.setAudioEffect(preset))
+					return CmdResult::Err("not_ready", "Audio preset is unavailable");
+				return CmdResult::Ok(hooks_.audioEffectState ? hooks_.audioEffectState() : "{}");
+			}
 
 			// Actors ------------------------------------------------------------
 			if (method == "actors.selectTarget")
@@ -906,7 +933,7 @@ namespace GakuMotion::webpanel
 		{
 			int64_t kind = -1;
 			bool multiple = false;
-			if (!IntParam(params, "kind", kind) || kind < 0 || kind > 6 || (kind == 6 && !hooks_.beginWebFileDialog))
+			if (!IntParam(params, "kind", kind) || kind < 0 || kind > 7 || (kind >= 6 && !hooks_.beginWebFileDialog))
 				return CmdResult::Err("invalid_params", "kind must be supported by the host");
 			if (!BoolParam(params, "multiple", multiple))
 				return CmdResult::Err("invalid_params", "multiple must be a boolean");
@@ -1054,38 +1081,59 @@ namespace GakuMotion::webpanel
 			}
 		}
 
+		static std::string TrackTimingJson(const TrackTiming& value)
+		{
+			return "{\"speed\":" + JNum(value.speed) + ",\"offsetSeconds\":" + JNum(value.offsetSeconds) + "}";
+		}
+
+		static std::string SlotTimingJson(const TrackTiming& motion, const TrackTiming& facial)
+		{
+			return "{\"motion\":" + TrackTimingJson(motion) + ",\"facial\":" + TrackTimingJson(facial) + "}";
+		}
+
 		static std::string TimingJson(const PerformanceTiming& timing)
 		{
-			const auto track = [](const TrackTiming& value) {
-				return "{\"speed\":" + JNum(value.speed) + ",\"offsetSeconds\":" + JNum(value.offsetSeconds) + "}";
-			};
-			return "{\"motion\":" + track(timing.motion) + ",\"facial\":" + track(timing.facial) +
-				",\"camera\":" + track(timing.camera) + ",\"audio\":" + track(timing.audio) + "}";
+			return "{\"motion\":" + TrackTimingJson(timing.motion) + ",\"facial\":" + TrackTimingJson(timing.facial) +
+				",\"camera\":" + TrackTimingJson(timing.camera) + ",\"audio\":" + TrackTimingJson(timing.audio) + "}";
+		}
+
+		static bool ParseTrackTimingField(const jsonlite::Value& value, const char* name, TrackTiming& target, std::string& error)
+		{
+			const jsonlite::Value* field = value.Find(name);
+			if (!field) return true;
+			if (!field->IsObject()) { error = std::string(name) + " timing must be an object"; return false; }
+			double speed = target.speed, offset = target.offsetSeconds;
+			if (!NumberParam(*field, "speed", speed)) { error = std::string(name) + ".speed must be a finite number"; return false; }
+			const jsonlite::Value* offsetValue = field->Find("offsetSeconds");
+			if (!offsetValue) offsetValue = field->Find("offset_seconds");
+			if (offsetValue)
+			{
+				if (!offsetValue->IsNumber() || !std::isfinite(offsetValue->numberValue))
+				{ error = std::string(name) + ".offsetSeconds must be a finite number"; return false; }
+				offset = offsetValue->numberValue;
+			}
+			if (speed < 0.0) { error = std::string(name) + ".speed must be >= 0"; return false; }
+			target.speed = static_cast<float>(speed);
+			target.offsetSeconds = static_cast<float>(offset);
+			return true;
+		}
+
+		static bool ParseSlotTiming(const jsonlite::Value& value, TrackTiming& motion, TrackTiming& facial, std::string& error)
+		{
+			if (!value.IsObject())
+			{
+				error = "slot timing must be an object";
+				return false;
+			}
+			return ParseTrackTimingField(value, "motion", motion, error) &&
+				ParseTrackTimingField(value, "facial", facial, error);
 		}
 
 		static bool ParseTiming(const jsonlite::Value& value, PerformanceTiming& timing, std::string& error)
 		{
-			const auto track = [&](const char* name, TrackTiming& target) {
-				const jsonlite::Value* field = value.Find(name);
-				if (!field) return true;
-				if (!field->IsObject()) { error = std::string(name) + " timing must be an object"; return false; }
-				double speed = target.speed, offset = target.offsetSeconds;
-				if (!NumberParam(*field, "speed", speed)) { error = std::string(name) + ".speed must be a finite number"; return false; }
-				const jsonlite::Value* offsetValue = field->Find("offsetSeconds");
-				if (!offsetValue) offsetValue = field->Find("offset_seconds");
-				if (offsetValue)
-				{
-					if (!offsetValue->IsNumber() || !std::isfinite(offsetValue->numberValue))
-					{ error = std::string(name) + ".offsetSeconds must be a finite number"; return false; }
-					offset = offsetValue->numberValue;
-				}
-				if (speed < 0.0) { error = std::string(name) + ".speed must be >= 0"; return false; }
-				target.speed = static_cast<float>(speed);
-				target.offsetSeconds = static_cast<float>(offset);
-				return true;
-			};
-			return track("motion", timing.motion) && track("facial", timing.facial) &&
-				track("camera", timing.camera) && track("audio", timing.audio);
+			return ParseSlotTiming(value, timing.motion, timing.facial, error) &&
+				ParseTrackTimingField(value, "camera", timing.camera, error) &&
+				ParseTrackTimingField(value, "audio", timing.audio, error);
 		}
 
 		CmdResult LibraryFindSiblingMedia(const jsonlite::Value& params)
@@ -1165,274 +1213,7 @@ namespace GakuMotion::webpanel
 			return CmdResult::Ok("{\"classification\":" + classificationJson + ",\"probes\":" + probes + "}");
 		}
 
-		CmdResult LibraryStartEdit(const jsonlite::Value& params)
-		{
-			std::string key;
-			int64_t revision = -1;
-			if (!StringParam(params, "key", key) || key.empty() || !IntParam(params, "revision", revision))
-				return CmdResult::Err("invalid_params", "key and revision are required");
-			std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
-			if (static_cast<uint64_t>(revision) != core_.libraryRevision)
-				return CmdResult::Err("stale_revision", "曲库已变化，请刷新后重新选择曲目");
-			if (core_.importBusy || core_.cameraImportBusy || core_.libraryScan.valid())
-				return CmdResult::Err("busy", "正在导入或刷新，请等待完成");
-			const int index = FindPlaylistIndex(core_.motions, key);
-			if (index < 0) return CmdResult::Err("invalid_params", "Motion key not found: " + key);
-			const MotionEntry& entry = core_.motions[index];
-			return CmdResult::Ok("{\"key\":" + JString(key) +
-				",\"title\":" + JString(entry.title) +
-				",\"subtitle\":" + JString("") +
-				",\"hasFacial\":" + JBool(entry.hasFacial) +
-				",\"hasCamera\":" + JBool(entry.hasCamera) +
-				",\"hasAudio\":" + JBool(entry.hasAudio) +
-				",\"timing\":" + TimingJson(entry.timing) + "}");
-		}
-
-		static std::string ImportSlotString(const jsonlite::Value& draft, const char* fileField,
-			const char* modeField, const char* pathField)
-		{
-			const jsonlite::Value* mode = draft.Find(modeField);
-			if (mode && mode->IsString())
-			{
-				const std::string& token = mode->stringValue;
-				if (token == "keep" || token == "keepTrack") return "[保持当前已导入轨道]";
-				if (token == "keepMotion") return "[保持当前动作]";
-				if (token == "clear") return "（留空 / 清除）";
-				if (token == "skip") return "（不导入）";
-				if (token == "auto") return "";
-				const jsonlite::Value* path = draft.Find(pathField);
-				if (path && path->IsString()) return path->stringValue;
-				return "";
-			}
-			const jsonlite::Value* file = draft.Find(fileField);
-			return file && file->IsString() ? file->stringValue : "";
-		}
-
-		static bool IsImportSlotFile(const std::string& value)
-		{
-			return !value.empty() && value != "（留空）" && value != "（留空 / 清除）" &&
-				value != "[保持当前已导入轨道]" && value != "[保持当前动作]" &&
-				value != "（自动：沿用动作 VMD 内表情）" && value != "（自动：同名 WAV 或 song.wav）" &&
-				value != "（不导入）";
-		}
-
-		static CmdResult ValidateImportTrackFile(const std::string& path, const char* label, int kind)
-		{
-			if (path.size() > 32767) return CmdResult::Err("invalid_params", std::string(label) + "路径过长");
-			if (kind == 3)
-			{
-				std::string ext = WideToUtf8(std::filesystem::path(Utf8ToWide(path)).extension().wstring());
-				for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-				if (ext != ".wav") return CmdResult::Err("invalid_params", "当前音频轨道仅支持 .wav 无损格式");
-				return CmdResult::Ok();
-			}
-			const VmdProbeInfo info = ProbeCameraOrVmdFile(path);
-			if (kind == 0 && !info.CanUseAsMotion())
-				return CmdResult::Err("invalid_params", "所选动作文件不包含身体骨骼动作关键帧");
-			if (kind == 1 && !info.CanUseAsFacial())
-				return CmdResult::Err("invalid_params", "所选表情文件不包含表情或眼神关键帧");
-			if (kind == 2 && !info.CanUseAsCamera())
-				return CmdResult::Err("invalid_params", "所选镜头文件不包含镜头关键帧");
-			return CmdResult::Ok();
-		}
-
-		CmdResult LibraryImport(const jsonlite::Value& params)
-		{
-			const jsonlite::Value* requestObj = Param(params, "request");
-			const jsonlite::Value* entries = Param(params, "entries");
-			const bool usingRequestSchema = requestObj != nullptr;
-			const jsonlite::Value* draft = requestObj;
-			if (!usingRequestSchema)
-			{
-				if (!entries || !entries->IsArray() || entries->Size() != 1)
-					return CmdResult::Err("invalid_params", "request object or single entry is required");
-				draft = entries->At(0);
-			}
-			if (!draft || !draft->IsObject())
-				return CmdResult::Err("invalid_params", "import request must be an object");
-
-			std::string title, editKey;
-			StringParam(*draft, "title", title);
-			StringParam(*draft, "editKey", editKey);
-			bool hasTitle = false;
-			for (unsigned char ch : title) if (!std::isspace(ch)) { hasTitle = true; break; }
-			if (!hasTitle) return CmdResult::Err("invalid_params", "请输入有效的演出曲目名称");
-
-			float resolvedFps = 0.0f;
-			if (const jsonlite::Value* fpsVal = draft->Find("fps"))
-			{
-				double fpsNum = 0.0;
-				if (!fpsVal->IsNumber() || !std::isfinite(fpsVal->numberValue) || fpsVal->numberValue < 0.0)
-					return CmdResult::Err("invalid_params", "fps must be a non-negative finite number");
-				fpsNum = fpsVal->numberValue;
-				resolvedFps = static_cast<float>(fpsNum);
-			}
-			else
-			{
-				int64_t fpsIndex = 0;
-				if (!IntParam(*draft, "fpsIndex", fpsIndex) || fpsIndex < 0 || fpsIndex > 2)
-					return CmdResult::Err("invalid_params", "fpsIndex must be 0 (auto), 1 (30) or 2 (60)");
-				resolvedFps = fpsIndex == 1 ? 30.0f : fpsIndex == 2 ? 60.0f : 0.0f;
-			}
-
-			float resolvedSourceFps = 0.0f;
-			if (const jsonlite::Value* sourceFpsVal = draft->Find("sourceFps"))
-			{
-				if (!sourceFpsVal->IsNumber() || !std::isfinite(sourceFpsVal->numberValue) || sourceFpsVal->numberValue < 0.0)
-					return CmdResult::Err("invalid_params", "sourceFps must be a non-negative finite number");
-				resolvedSourceFps = static_cast<float>(sourceFpsVal->numberValue);
-			}
-			else if (draft->Find("sourceFpsIndex"))
-			{
-				int64_t sourceFpsIndex = 0;
-				if (!IntParam(*draft, "sourceFpsIndex", sourceFpsIndex) || sourceFpsIndex < 0 || sourceFpsIndex > 2)
-					return CmdResult::Err("invalid_params", "sourceFpsIndex must be 0 (auto), 1 (30) or 2 (60)");
-				resolvedSourceFps = sourceFpsIndex == 1 ? 30.0f : sourceFpsIndex == 2 ? 60.0f : 0.0f;
-			}
-			if (resolvedSourceFps != 0.0f && resolvedSourceFps != 25.0f && resolvedSourceFps != 30.0f && resolvedSourceFps != 60.0f)
-				return CmdResult::Err("invalid_params", "源动作帧率只支持自动、25、30 或 60 fps");
-
-			PerformanceTiming timing;
-			std::string error;
-			const jsonlite::Value* timingValue = draft->Find("timing");
-			if (timingValue && !ParseTiming(*timingValue, timing, error))
-				return CmdResult::Err("invalid_params", error);
-			if (!ValidPerformanceTiming(timing))
-				return CmdResult::Err("invalid_params", "轨道速度必须 >= 0，偏移必须为有限数值");
-
-			const bool edit = !editKey.empty();
-			bool rebakeOutput = edit && resolvedFps > 0.0f;
-			if (draft->Find("rebakeOutput") && !BoolParam(*draft, "rebakeOutput", rebakeOutput))
-				return CmdResult::Err("invalid_params", "rebakeOutput must be a boolean");
-			const std::string motion = ImportSlotString(*draft, "motionFile", "motionMode", "motionPath");
-			const std::string facial = ImportSlotString(*draft, "facialFile", "facialMode", "facialPath");
-			const std::string camera = ImportSlotString(*draft, "cameraFile", "cameraMode", "cameraPath");
-			const std::string audio = ImportSlotString(*draft, "audioFile", "audioMode", "audioPath");
-
-			MotionImportRequest request;
-			request.title = title;
-			request.fps = resolvedFps;
-			request.sourceFps = resolvedSourceFps;
-			request.rebakeOutput = rebakeOutput;
-			request.timing = timing;
-			request.editKey = editKey;
-
-			if (usingRequestSchema)
-			{
-				bool disableMorph = false, clearCamera = false, clearAudio = false;
-				if (draft->Find("disableMorph") && !BoolParam(*draft, "disableMorph", disableMorph))
-					return CmdResult::Err("invalid_params", "disableMorph must be a boolean");
-				if (draft->Find("clearCamera") && !BoolParam(*draft, "clearCamera", clearCamera))
-					return CmdResult::Err("invalid_params", "clearCamera must be a boolean");
-				if (draft->Find("clearAudio") && !BoolParam(*draft, "clearAudio", clearAudio))
-					return CmdResult::Err("invalid_params", "clearAudio must be a boolean");
-
-				if (edit)
-				{
-					if (IsImportSlotFile(motion))
-					{
-						if (auto check = ValidateImportTrackFile(motion, "动作", 0); !check.ok) return check;
-						request.vmd = motion;
-					}
-					request.disableMorph = disableMorph;
-					if (!disableMorph && IsImportSlotFile(facial))
-					{
-						if (auto check = ValidateImportTrackFile(facial, "表情", 1); !check.ok) return check;
-						request.morphVmd = facial;
-					}
-					request.clearCamera = clearCamera;
-					if (!clearCamera && IsImportSlotFile(camera))
-					{
-						if (auto check = ValidateImportTrackFile(camera, "镜头", 2); !check.ok) return check;
-						request.cameraVmd = camera;
-					}
-					request.clearAudio = clearAudio;
-					if (!clearAudio && IsImportSlotFile(audio))
-					{
-						if (auto check = ValidateImportTrackFile(audio, "音频", 3); !check.ok) return check;
-						request.audio = audio;
-					}
-				}
-				else
-				{
-					if (!IsImportSlotFile(motion))
-						return CmdResult::Err("invalid_params", "请选择有效的身体动作 (.vmd) 文件");
-					if (auto check = ValidateImportTrackFile(motion, "动作", 0); !check.ok) return check;
-					request.vmd = motion;
-					request.disableMorph = disableMorph || facial == "（不导入）" || facial == "（留空 / 清除）";
-					if (!request.disableMorph && IsImportSlotFile(facial))
-					{
-						if (auto check = ValidateImportTrackFile(facial, "表情", 1); !check.ok) return check;
-						request.morphVmd = facial;
-					}
-					if (IsImportSlotFile(camera))
-					{
-						if (auto check = ValidateImportTrackFile(camera, "镜头", 2); !check.ok) return check;
-						request.cameraVmd = camera;
-					}
-					request.clearAudio = clearAudio || audio == "（不导入）" || audio == "（留空 / 清除）";
-					if (!request.clearAudio && IsImportSlotFile(audio))
-					{
-						if (auto check = ValidateImportTrackFile(audio, "音频", 3); !check.ok) return check;
-						request.audio = audio;
-					}
-				}
-			}
-			else
-			{
-				if (edit)
-				{
-					if (IsImportSlotFile(motion)) { if (auto check = ValidateImportTrackFile(motion, "动作", 0); !check.ok) return check; request.vmd = motion; }
-					if (facial == "[保持当前已导入轨道]") {}
-					else if (IsImportSlotFile(facial)) { if (auto check = ValidateImportTrackFile(facial, "表情", 1); !check.ok) return check; request.morphVmd = facial; }
-					else request.disableMorph = true;
-					if (camera == "[保持当前已导入轨道]") {}
-					else if (IsImportSlotFile(camera)) { if (auto check = ValidateImportTrackFile(camera, "镜头", 2); !check.ok) return check; request.cameraVmd = camera; }
-					else request.clearCamera = true;
-					if (audio == "[保持当前已导入轨道]") {}
-					else if (IsImportSlotFile(audio)) { if (auto check = ValidateImportTrackFile(audio, "音频", 3); !check.ok) return check; request.audio = audio; }
-					else request.clearAudio = true;
-				}
-				else
-				{
-					if (!IsImportSlotFile(motion)) return CmdResult::Err("invalid_params", "请选择有效的身体动作 (.vmd) 文件");
-					if (auto check = ValidateImportTrackFile(motion, "动作", 0); !check.ok) return check;
-					request.vmd = motion;
-					if (facial == "（不导入）" || facial == "（留空 / 清除）") request.disableMorph = true;
-					else if (IsImportSlotFile(facial)) { if (auto check = ValidateImportTrackFile(facial, "表情", 1); !check.ok) return check; request.morphVmd = facial; }
-					if (IsImportSlotFile(camera)) { if (auto check = ValidateImportTrackFile(camera, "镜头", 2); !check.ok) return check; request.cameraVmd = camera; }
-					if (audio == "（不导入）" || audio == "（留空 / 清除）") request.clearAudio = true;
-					else if (IsImportSlotFile(audio)) { if (auto check = ValidateImportTrackFile(audio, "音频", 3); !check.ok) return check; request.audio = audio; }
-				}
-			}
-
-			std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
-			if (core_.importBusy || core_.cameraImportBusy || core_.libraryScan.valid())
-				return CmdResult::Err("busy", "正在导入，请等待完成后保存");
-			if (edit)
-			{
-				int64_t revision = -1;
-				const bool hasRevision = IntParam(*draft, "revision", revision) || IntParam(params, "revision", revision);
-				if (!usingRequestSchema && !hasRevision)
-					return CmdResult::Err("invalid_params", "编辑已有曲目必须携带 revision");
-				if (hasRevision && static_cast<uint64_t>(revision) != core_.libraryRevision)
-					return CmdResult::Err("stale_revision", "曲库已变化，请刷新后重试");
-				const int index = FindPlaylistIndex(core_.motions, editKey);
-				if (index < 0) return CmdResult::Err("invalid_params", "原曲目已不在曲库中；请刷新后重试");
-				const MotionEntry& entry = core_.motions[index];
-				const bool editingActiveTrack =
-					(core_.loadedMotionKey == editKey ||
-						(!core_.player.currentMotionDir.empty() && MotionPathEqualsUtf8(core_.player.currentMotionDir, entry.dir))) &&
-					(core_.player.state == PlaybackState::Playing || core_.player.state == PlaybackState::Paused);
-				if (editingActiveTrack)
-					return CmdResult::Err("protected", "当前曲目正在播放，无法替换其资源文件。请停止播放后重试。你的修改尚未丢失。");
-			}
-			GuiCommand command{GuiAction::Import};
-			command.import = std::move(request);
-			core_.QueueGui(std::move(command));
-			return CmdResult::Ok("{\"started\":true}");
-		}
-
+#include "web/GkBridgeGroupedLibrary.inl"
 #include "GkWebPanelFork.inl"
 #include "web/GkBridgeFormationStudio.inl"
 
@@ -2195,12 +1976,15 @@ namespace GakuMotion::webpanel
 				const auto& entry = core_.motions[i];
 				if (i) entries += ",";
 				entries += "{\"id\":" + JString(entry.name) + ",\"title\":" + JString(entry.title) +
-					",\"subtitle\":" + JString("") +
+					",\"subtitle\":" + JString(entry.subtitle) +
 					",\"directory\":" + JString(entry.dir) +
 					",\"durationSeconds\":" + JNum(entry.durationSeconds) +
 					",\"totalFrames\":" + JNum(entry.totalFrames) +
 					",\"folder\":" + JString(entry.libraryFolder) + ",\"external\":" + JBool(entry.externalFolder) + ",\"hasMotion\":true,\"hasFacial\":" + JBool(entry.hasFacial) +
-					",\"hasCamera\":" + JBool(entry.hasCamera) + ",\"hasAudio\":" + JBool(entry.hasAudio) + "}";
+					",\"hasCamera\":" + JBool(entry.hasCamera) + ",\"hasAudio\":" + JBool(entry.hasAudio) +
+					",\"audioFile\":" + JString(entry.audioFile) + ",\"hasCover\":" + JBool(entry.hasCover) +
+					",\"isGroup\":" + JBool(entry.isGroup) + ",\"positionCount\":" + JNum(entry.positionCount) +
+					",\"positions\":" + MotionPositionsJson(entry.positions, entry.timing) + "}";
 			}
 			entries += "]";
 			return "{\"revision\":" + JNum(static_cast<double>(core_.libraryRevision)) +
@@ -2721,7 +2505,8 @@ namespace GakuMotion::webpanel
 				",\"bone\":" + BoneJsonLocked() +
 				",\"sole\":" + SoleJsonLocked() +
 				",\"solePitch\":" + SolePitchJsonLocked() +
-				",\"experiments\":" + ExperimentsJsonLocked() + "}";
+				",\"experiments\":" + ExperimentsJsonLocked() +
+				",\"audioEffect\":" + (hooks_.audioEffectState ? hooks_.audioEffectState() : "null") + "}";
 		}
 
 		// ---- UI tick: async polling + change events -------------------------------

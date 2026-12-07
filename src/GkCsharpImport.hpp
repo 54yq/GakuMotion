@@ -754,6 +754,7 @@ namespace GakuMotion::csharp_import
 				progress->succeeded = true;
 				progress->progress = 1.0f;
 				progress->statusText = "导入完成";
+				progress->importedDirectory = dir;
 			}
 			(void)dir;
 			return 1;

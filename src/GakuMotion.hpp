@@ -428,6 +428,12 @@ namespace GakuMotion
 		bool importBusy{false};
 		ImportProgressState importProgress;
 		ImportProgressState guiImportProgressSnapshot;
+		bool pendingImportCoverClear{false};
+		std::string pendingImportCoverDataUri;
+		bool (*fnSaveTrackCoverPng)(const std::vector<uint8_t>&, std::string_view,
+			const std::filesystem::path&, std::string&, std::string&){};
+		std::string (*fnLoadTrackCoverDataUri)(const std::filesystem::path&){};
+
 		std::string activeImportEditDir;
 		bool (*fnStartImport)(const MotionImportRequest&, std::string&){nullptr};
 		int (*fnPollImport)(std::string&){nullptr};
@@ -610,6 +616,8 @@ namespace GakuMotion
 			bool flag{false};
 			std::string key;
 			MotionImportRequest import;
+			bool importCoverClear{false};
+			std::string importCoverDataUri;
 			Vector3 position;
 			GakuMotion::CameraSettings cameraSettings;
 			CameraImportRequest cameraImport;
@@ -1212,7 +1220,7 @@ namespace GakuMotion
 			}
 			for (const auto& command : commands)
 			{
-				if (command.action == GuiAction::Import) StartImport(command.import);
+				if (command.action == GuiAction::Import) StartImport(command.import, command.importCoverClear, command.importCoverDataUri);
                 else if (command.action == GuiAction::AddLibraryFolder) AddLibraryFolder(command.key);
                 else if (command.action == GuiAction::RemoveLibraryFolder) RemoveLibraryFolder(command.key);
 				else if (command.action == GuiAction::CameraImport) StartCameraImport(command.cameraImport);
@@ -1349,7 +1357,7 @@ namespace GakuMotion
 					break;
 				case GuiAction::SaveMusicVolume: SaveMusicVolume();
 					break;
-				case GuiAction::Import: StartImport(cmd.import);
+				case GuiAction::Import: StartImport(cmd.import, cmd.importCoverClear, cmd.importCoverDataUri);
 					break;
 				case GuiAction::CameraSettings:
 					ApplyCameraSettings(cmd.cameraSettings, true);
@@ -1658,6 +1666,100 @@ namespace GakuMotion
 			NotifyMotionPlaying(player.state == PlaybackState::Playing);
 		}
 
+		bool ApplyTrackCoverToDirectory(const std::filesystem::path& trackDir, bool clear, const std::string& coverDataUri, std::string& outCoverFile, std::string& outError) const
+		{
+			outCoverFile.clear();
+			outError.clear();
+			if (trackDir.empty())
+			{
+				outError = "Track directory is empty";
+				return false;
+			}
+			if (clear)
+			{
+				RemoveTrackCoverFiles(trackDir);
+				return UpdateTrackInfoJsonCover(trackDir, false, "", outError);
+			}
+			std::string mime;
+			std::vector<uint8_t> rawBytes;
+			if (!DecodeCoverDataUri(coverDataUri, mime, rawBytes))
+			{
+				outError = "封面图片数据无效（需要 PNG/JPEG/WEBP/BMP Data URI）";
+				return false;
+			}
+			if (fnSaveTrackCoverPng)
+			{
+				if (!fnSaveTrackCoverPng(rawBytes, mime, trackDir, outCoverFile, outError))
+					return false;
+			}
+			else
+			{
+				const bool isPngMagic = rawBytes.size() >= 8 &&
+					rawBytes[0] == 0x89 && rawBytes[1] == 0x50 && rawBytes[2] == 0x4E && rawBytes[3] == 0x47;
+				if (!isPngMagic && mime != "image/png")
+				{
+					outError = "Cover PNG encoder is unavailable";
+					return false;
+				}
+				if (!WriteRawPngCoverAtomic(rawBytes, trackDir, outCoverFile, outError))
+					return false;
+			}
+			return UpdateTrackInfoJsonCover(trackDir, true, outCoverFile, outError);
+		}
+
+		bool SetTrackCover(const std::string& key, bool clear, const std::string& coverDataUri, std::string& outThumbnailDataUri, std::string& outError)
+		{
+			outThumbnailDataUri.clear();
+			outError.clear();
+			if (key.empty())
+			{
+				outError = "Track key is required";
+				return false;
+			}
+			std::lock_guard<std::recursive_mutex> lock(stateMutex);
+			if (importBusy || cameraImportBusy || libraryScan.valid())
+			{
+				outError = "正在导入或刷新曲库，请稍后再试";
+				return false;
+			}
+			const int index = FindPlaylistIndex(motions, key);
+			if (index < 0)
+			{
+				outError = "Motion key not found: " + key;
+				return false;
+			}
+			if (motions[index].externalFolder)
+				{
+					outError = "外部文件夹为只读";
+					return false;
+				}
+				const std::filesystem::path trackDir = MotionPathFromUtf8(motions[index].dir);
+			std::string savedFile;
+			if (!ApplyTrackCoverToDirectory(trackDir, clear, coverDataUri, savedFile, outError))
+			{
+				return false;
+			}
+			motions[index].hasCover = !clear;
+			motions[index].coverFile = savedFile;
+			if (loadedMotionKey == key)
+			{
+				loadedMotionEntry.hasCover = motions[index].hasCover;
+				loadedMotionEntry.coverFile = motions[index].coverFile;
+			}
+			libraryVersions[key] = ReadMotionFileVersion(motions[index].dir);
+			++libraryRevision;
+			++libraryMutationGeneration;
+			if (!clear && !savedFile.empty())
+			{
+				if (fnLoadTrackCoverDataUri)
+					outThumbnailDataUri = fnLoadTrackCoverDataUri(trackDir / MotionPathFromUtf8(savedFile));
+				if (outThumbnailDataUri.empty())
+					outThumbnailDataUri = coverDataUri;
+			}
+			return true;
+		}
+
+
 		void PollImport()
 		{
 			if (!importBusy) return;
@@ -1678,6 +1780,13 @@ namespace GakuMotion
 					{
 						importProgress.progress = 1.0f;
 						if (importProgress.statusText.empty()) importProgress.statusText = "导入完成";
+						if (!importProgress.importedDirectory.empty() && (pendingImportCoverClear || !pendingImportCoverDataUri.empty()))
+						{
+							std::string savedFile, error;
+							if (!ApplyTrackCoverToDirectory(MotionPathFromUtf8(importProgress.importedDirectory),
+								pendingImportCoverClear, pendingImportCoverDataUri, savedFile, error))
+								importProgress.statusText += "；封面保存失败：" + error;
+						}
 						RefreshMotionLibrary();
 						SavePlaylist();
 						// Keep every loaded channel on one version until explicit reload.
@@ -1690,6 +1799,8 @@ namespace GakuMotion
 						if (importProgress.statusText.empty()) importProgress.statusText = "导入失败";
 					}
 					activeImportEditDir.clear();
+					pendingImportCoverClear = false;
+					pendingImportCoverDataUri.clear();
 					playlistNotice = result;
 				}
 			}
@@ -2404,7 +2515,7 @@ namespace GakuMotion
 			return true;
 		}
 
-		void StartImport(MotionImportRequest request)
+		void StartImport(MotionImportRequest request, bool clearCover = false, std::string coverDataUri = {})
 		{
 			std::lock_guard<std::recursive_mutex> lock(stateMutex);
 			if (importBusy || cameraImportBusy)
@@ -2466,6 +2577,11 @@ namespace GakuMotion
 				importProgress.stage = "INIT";
 			}
 			importBusy = fnStartImport(request, playlistNotice);
+			if (importBusy)
+			{
+				pendingImportCoverClear = clearCover;
+				pendingImportCoverDataUri = std::move(coverDataUri);
+			}
 			if (!importBusy)
 			{
 				importProgress.active = false;

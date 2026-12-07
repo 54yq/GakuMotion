@@ -255,11 +255,15 @@ namespace GakuMotion
 		float lastSyncCorrectionSeconds{0.0f}; // 最近一次跳转的校正量（诊断用）
 		int seekCount{0}; // 累计跳转次数（诊断用）
 
-		std::string AudioPath() const { return currentMotionDir + "/song.wav"; }
+		std::string AudioPath() const
+		{
+			return currentMotionDir.empty() ? std::string{} : currentMotionDir + "/" + audioFileName;
+		}
 
 		// Absolute path of the clip actually loaded (diagnostics / panel display)
 		std::string loadedMotionFile{""};
 		std::string mouthSourceStatus;
+		std::string audioFileName{"song.wav"};
 
 		bool LoadMotion(const std::string& motionDirectory)
 		{
@@ -313,6 +317,9 @@ namespace GakuMotion
                     else if (channel == "b_eye.eye_012") channel = "b_eye.eye_011";
             }
 			currentMotionDir = motionDirectory;
+			audioFileName = audio::ResolveTrackAudioFileName(MotionPathFromUtf8(currentMotionDir),
+				hasMetadata ? metadata.StringPath("audio_file", "") : "");
+			if (audioFileName.empty()) audioFileName = "song.wav";
 			clip = std::move(nextClip);
 			initializationPending = initializeBeforeMotion;
 			loadedMotionFile = motionFile;

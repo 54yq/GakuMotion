@@ -9,6 +9,7 @@
 #include "GkGmlClient.hpp"
 #include "GakuMotion.hpp"
 #include "GkWebPanelBridge.hpp"
+#include "GkWicCover.hpp"
 #include <shellapi.h>
 #include "GkLog.hpp"
 #include "GkCsharpImport.hpp"
@@ -160,6 +161,7 @@ namespace
 	MotionHostContext g_hostContext{};
 	std::mutex g_lifecycleMutex;
 	GakuMotion::audio::AudioPluginClient g_audioPlugin;
+	std::mutex g_audioProbeMutex;
 	bool g_usingPluginAudio = false;
 	bool g_pluginInitialized = false;
 	std::atomic<bool> g_runtimeReady{false};
@@ -2951,6 +2953,13 @@ bool InitializeMotion()
 	{
 		GakuMotion::csharp_import::SetPluginsRoot(WidePathToNarrow(g_hostContext.pluginsRoot));
 	}
+	core.fnSaveTrackCoverPng = [](const std::vector<uint8_t>& rawBytes, std::string_view mimeHint,
+		const std::filesystem::path& targetDir, std::string& outFileName, std::string& outError) {
+		return GakuMotion::cover::SaveTrackCoverPng(rawBytes, mimeHint, targetDir, outFileName, outError, 512);
+	};
+	core.fnLoadTrackCoverDataUri = [](const std::filesystem::path& coverPath) {
+		return GakuMotion::cover::LoadCoverAsDataUri(coverPath, 512);
+	};
 	GakuMotion::mouth_source::reader = GakuMotion::csharp_import::ReadMouthSource;
 	GakuMotion::mouth_source::extraReader = GakuMotion::csharp_import::ReadMouthSourceExtra;
 	GakuMotion::mouth_source::v2Reader = GakuMotion::csharp_import::ReadMouthSourceV2;
