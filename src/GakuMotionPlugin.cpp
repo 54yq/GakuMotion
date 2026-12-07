@@ -125,6 +125,7 @@ namespace
 			{
 				if (msg) GakuMotion::host::Warn("%s", msg);
 			};
+			hooks.readFootGroundingStatus = [] { return GakuMotion::Core::Instance().ReadFootGroundingStatusJson(); };
 			g_autoToolsAdapter = std::make_shared<GakuMotion::autotools::Adapter>(std::move(hooks));
 		}
 		return g_autoToolsAdapter;

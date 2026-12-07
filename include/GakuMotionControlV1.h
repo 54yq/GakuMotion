@@ -151,17 +151,18 @@ namespace GakuMotion::control::v1
         SetStudio,
         ResetStudio,
         // Experiments / Physics
-        SetExperiments
+        SetExperiments,
+        SetFootGrounding
     };
 
     constexpr std::uint64_t Mask(CommandKind kind) noexcept
     {
-        return static_cast<std::uint32_t>(kind) <= static_cast<std::uint32_t>(CommandKind::SetExperiments)
+        return static_cast<std::uint32_t>(kind) <= static_cast<std::uint32_t>(CommandKind::SetFootGrounding)
             ? (std::uint64_t{1} << static_cast<std::uint32_t>(kind))
             : 0;
     }
     inline constexpr std::uint64_t AllCommandsMask =
-        (std::uint64_t{1} << (static_cast<std::uint32_t>(CommandKind::SetExperiments) + 1u)) - 1u;
+        (std::uint64_t{1} << (static_cast<std::uint32_t>(CommandKind::SetFootGrounding) + 1u)) - 1u;
 
     // Bitmask flags for Command::flags.
     inline constexpr std::uint32_t CommandFlag_None = 0u;
@@ -576,6 +577,25 @@ namespace GakuMotion::control::v1
         StudioConfig config{};
     };
 
+    // Also occupies the existing experiment payload space for SetFootGrounding.
+    struct FootGroundingConfig
+    {
+        std::uint32_t enabled;
+        std::uint32_t diagnostics;
+        float contactHeightM;
+        float blendSeconds;
+        float maxHipsDropM;
+        float maxSoleAngleDeg;
+    };
+
+    inline constexpr std::uint64_t FootGroundingField_Enabled = 1ull << 0;
+    inline constexpr std::uint64_t FootGroundingField_Diagnostics = 1ull << 1;
+    inline constexpr std::uint64_t FootGroundingField_ContactHeight = 1ull << 2;
+    inline constexpr std::uint64_t FootGroundingField_BlendSeconds = 1ull << 3;
+    inline constexpr std::uint64_t FootGroundingField_MaxHipsDrop = 1ull << 4;
+    inline constexpr std::uint64_t FootGroundingField_MaxSoleAngle = 1ull << 5;
+    inline constexpr std::uint64_t FootGroundingField_All = (1ull << 6) - 1;
+
     struct ExperimentState
     {
         std::uint32_t apiVersion{Version};
@@ -591,7 +611,9 @@ namespace GakuMotion::control::v1
         std::uint32_t waistSupport{1};
         std::uint32_t muteNativeSoundEffects{1};
         float selectedMouthWeight{1.0f};
+        FootGroundingConfig footGrounding{};
     };
+    inline constexpr std::uint32_t LegacyExperimentStateSize = offsetof(ExperimentState, footGrounding);
 
     // -------------------------------------------------------------------------
     // Command payloads & command/result structs
@@ -688,7 +710,11 @@ namespace GakuMotion::control::v1
         BonePayload bone{};
         GazePayload gaze{};
         StudioConfig studio{};
-        ExperimentsPayload experiments{};
+        union
+        {
+            ExperimentsPayload experiments{};
+            FootGroundingConfig footGrounding;
+        };
     };
 
     struct Result
@@ -778,12 +804,12 @@ namespace GakuMotion::control::v1
     static_assert(sizeof(CameraState) == 404 && sizeof(StageState) == 336);
     static_assert(sizeof(FacialState) == 28 && sizeof(BoneState) == 24);
     static_assert(sizeof(BoneOverrideItem) == 164 && sizeof(GazeState) == 36);
-    static_assert(sizeof(StudioState) == 664 && sizeof(ExperimentState) == 52);
+    static_assert(sizeof(StudioState) == 664 && sizeof(ExperimentState) == 76 && LegacyExperimentStateSize == 52);
 
     static_assert(sizeof(LoadPayload) == 512 && sizeof(TransportPayload) == 24);
     static_assert(sizeof(FormationPayload) == 28 && sizeof(FacialPayload) == 20);
     static_assert(sizeof(StagePayload) == 196 && sizeof(BonePayload) == 156);
-    static_assert(sizeof(GazePayload) == 20 && sizeof(ExperimentsPayload) == 36);
+    static_assert(sizeof(GazePayload) == 20 && sizeof(ExperimentsPayload) == 36 && sizeof(FootGroundingConfig) == 24);
 
     static_assert(sizeof(Command) == 1936 && sizeof(Result) == 184);
     static_assert(sizeof(void*) != 8 || sizeof(Api) == 136);

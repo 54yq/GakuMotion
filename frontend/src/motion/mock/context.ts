@@ -170,6 +170,8 @@ export function createInitialMockState(capabilityProfile: MockCapabilityProfile)
     },
     sole: {
       settings: defaultSoleSettings(),
+      grounding: { enabled: true, diagnostics: false, contactHeightM: 0.035, blendSeconds: 0.1,
+        maxHipsDropM: 0.08, maxSoleAngleDeg: 35 },
       snapshot: { available: true, calibrated: false, clipTime: 0, feet: [] },
       generation: 1,
       notice: '',

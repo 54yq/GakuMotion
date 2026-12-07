@@ -178,6 +178,11 @@ namespace GakuMotion
 		void RestoreWaistSupportSide(WaistSupportChain& saved, const WaistSupportChain& live);
 		void ApplyWaistSupport(IdolBoneBinding& b, bool nativeQuartzOutput);
 
+		void BindFootGrounding(IdolBoneBinding& b) const;
+		foot_grounding::LegPose ReadGroundingLeg(const std::array<void*, 4>& bones, bool toeKeyed) const;
+		void ApplyFootGrounding(IdolBoneBinding& b, const MotionClip& clip, float time,
+		                        float floor, const std::array<unsigned, 2>& written);
+
 		void BindArmAuxiliaryChains(void* actor, IdolBoneBinding& b, const MotionClip& clip) const;
 		bool ComputeMainBoneTarget(IdolBoneBinding& b, const MotionClip& clip, size_t i, int hid, void* trans,
 		                           const Quaternion& rVmd, const Quaternion& rRestRel, const Quaternion& curActorRot,
@@ -230,6 +235,9 @@ namespace GakuMotion
 		void SetBoneOverrides(const BoneOverrideSet* overrides) noexcept { boneOverrides = overrides; }
 		void InvalidateClipBindings();
 
+		foot_grounding::Settings footGroundingSettings;
+		float footGroundingFloorOffset{};
+		int footGroundingSeek{};
 		RootHeightCalibration rootHeightCalibration;
 		bool rootHeightCalibrationEnabled{true};
 		void LoadRootHeightCalibration(const std::string& path, const MotionClip& clip);
@@ -390,4 +398,5 @@ namespace GakuMotion
 #include "idol/GkIdolAnimatorRestore.inl"
 #include "idol/GkIdolBoneTarget.inl"
 #include "idol/GkIdolArmAuxSolver.inl"
+#include "idol/GkIdolFootGrounding.inl"
 #include "idol/GkIdolPose.inl"

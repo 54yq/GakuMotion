@@ -41,6 +41,9 @@ namespace GakuMotion
 		// No historical delta/cache is retained, so pause/seek cannot integrate it.
 		auto* actorPlayer = PlayerForActor(actor);
 		auto& actorController = actorPlayer ? actorPlayer->controller : player.controller;
+		actorController.footGroundingSettings = footGroundingSettings;
+		actorController.footGroundingFloorOffset = stageManager.ReadFloorYOffset();
+		actorController.footGroundingSeek = player.SeekCount();
 		actorController.footPoseWriteStamp.actor = nullptr;
 		actorController.footPoseWriteStamp.mask = 0;
 		actorController.footPoseWriteStamp.transforms = {};

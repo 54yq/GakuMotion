@@ -1,6 +1,6 @@
 # GakuMotion Control API v1 与自动化工具映射
 
-本文档说明 GakuMotion `gakumotion.control/v1` 进程内 C++ 控制契约、Web Panel 语义对齐、单向依赖边界、无死锁线程模型，以及通过 `GkAutoToolsAdapter.hpp` 暴露给 `GakuAutoTools` / MCP 的 16 个自动化工具映射。
+本文档说明 GakuMotion `gakumotion.control/v1` 进程内 C++ 控制契约、Web Panel 语义对齐、单向依赖边界、无死锁线程模型，以及通过 `GkAutoToolsAdapter.hpp` 暴露给 `GakuAutoTools` / MCP 的 17 个自动化工具映射。
 
 > 契约权威源文件：[`include/GakuMotionControlV1.h`](../include/GakuMotionControlV1.h) · 内核执行实现：[`src/GkControlV1Core.inl`](../src/GkControlV1Core.inl) · 适配器实现：[`src/plugin/GkAutoToolsAdapter.hpp`](../src/plugin/GkAutoToolsAdapter.hpp) · 面向 Agent 的工具调用手册：[`MCP_TOOLS.md`](MCP_TOOLS.md)
 
@@ -58,31 +58,38 @@ flowchart LR
   - `submit(&cmd, &ticket)` 在预检通过后分配未释放容量上限为 `MaxOutstanding`（`128`）的票据，将 `GuiCommand{GuiAction::ControlV1}` 推入 `guiCommands` 队列并返回 `Error::Pending`。
   - `poll(ticket, sizeof(res), &res)` 查询状态；当 `res.status != Error::Pending` 时必须调用 `release(ticket)` 归还槽位（处于 `Pending` 状态的票据不可释放，调用 `release` 会返回 `Error::Busy`）。
 - **主线程 Drain 路径**：
-  - **Actorless 命令**（`IsActorlessControlV1Command`：`RefreshLibrary`、`SetStageLoadReplacement`、`SetStudio`、`ResetStudio`、`SetExperiments`、`SetGaze`、`SetBoneMaster`、`SetBoneOverride`、`ResetBoneOverride`、`ResetAllBoneOverrides`、`ReloadBoneOverrides`、`SaveBoneOverrides`）：在 `MotionTick` 中由 `Core::ProcessPendingActorlessControlV1Commands()`（[`src/plugin/GkPluginServiceApis.inl`](../src/plugin/GkPluginServiceApis.inl)）直接于 Unity 主线程消费，无需活跃舞者角色。
+  - **Actorless 命令**（`IsActorlessControlV1Command`：`RefreshLibrary`、`SetStageLoadReplacement`、`SetStudio`、`ResetStudio`、`SetExperiments`、`SetFootGrounding`、`SetGaze`、`SetBoneMaster`、`SetBoneOverride`、`ResetBoneOverride`、`ResetAllBoneOverrides`、`ReloadBoneOverrides`、`SaveBoneOverrides`）：在 `MotionTick` 中由 `Core::ProcessPendingActorlessControlV1Commands()`（[`src/plugin/GkPluginServiceApis.inl`](../src/plugin/GkPluginServiceApis.inl)）直接于 Unity 主线程消费，无需活跃舞者角色。
   - **其余命令**（Load/Transport/Formation/Facial/Camera/Stage）：进入 `Core::ProcessPendingGuiCommands()` → `CompleteControlV1Command()`（[`src/core/GkCoreGuiDispatch.inl`](../src/core/GkCoreGuiDispatch.inl)），在 Unity 主线程 actor/LateUpdate tick 消费。
 - **Session / Revision / Protection 校验**：
   - `CheckControlV1` 强制校对 `session`；对受动作生命周期影响的命令（`ControlV1NeedsMotionGeneration`，含 `Load`、Transport、Formation、Facial 及 `ExperimentField_SelectedMouthWeight`）校对 `motionGeneration`；对编排命令（`ControlV1NeedsFormationRevision`）同时校对 `formationRevision` 与 `actorEpoch`。
   - `CommandKind::Offset` 在 `formation.active == true` 时返回 `Error::Unsupported`（多人编排请改用 `FormationSetSlotOffset`）。
   - 仅 `RefreshLibrary`、`SetStageLoadReplacement`、`SetStudio`、`ResetStudio` 绕过页面/截图保护检查（`bypassesProtection`），其余命令在 `captureSuspended || !InjectionAllowed()` 时返回 `Error::Protected`。
 
-### 2.3 无死锁线程模型（`THREAD_ANY` vs `THREAD_MAIN`）
+### 2.3 脚底接地设置
+
+`SetFootGrounding` 使用 `Command::footGrounding`，与 `Command::experiments` 共用载荷空间。`Api` 与 `Command` 的大小和既有命令编号保持兼容。构造 `Command{}` 后给 `cmd.footGrounding` 整体赋值，使用 `FootGroundingField_*` 更改相应字段。零掩码应用全部字段。提交成功后，主线程合并设置并原子替换配置文件，下一次动作采样使用新值。
+
+`getExperiments(sizeof(ExperimentState), &out)` 在末尾返回 `out.footGrounding`（76 字节响应）。传入旧版 52 字节大小仍返回完整的旧版字段。可通过 `motion.status.footGrounding` 读取各角色最近一次动作采样的接地诊断。Web Panel 通过 `sole.get` 读取 `grounding`，通过 `sole.set { grounding }` 提交一组接地设置。参数默认值和范围见 [MCP_TOOLS.md](MCP_TOOLS.md#motionfoot_grounding)。
+
+### 2.4 无死锁线程模型（`THREAD_ANY` vs `THREAD_MAIN`）
 
 `GkAutoToolsAdapter.hpp` 中的 `SubmitControlV1AndWait` 会调用 `submit` 后睡眠轮询 `poll` 直到 Unity 主线程消费完成或超时（默认 `submitTimeoutMs = 5000`）。因此：
 
 | 注册线程常量 | 适用工具 | 原因 |
 |---|---|---|
-| `GAKU_AUTOTOOLS_THREAD_ANY` | `motion.list`、`motion.load`、`motion.transport`、`motion.formation`、`motion.experiment`、`motion.camera`、`motion.stage`、`motion.facial`、`motion.bone`、`motion.gaze`、`motion.studio` | 所有通过 `SubmitControlV1AndWait` 执行变更的工具，以及可能触发 `RefreshLibrary` 的 `motion.list`，**必须**在工作线程执行。若注册到 `GAKU_AUTOTOOLS_THREAD_MAIN`，HTTP 调用会在 Unity 主线程阻塞等待 `poll`，从而卡死负责 drain `guiCommands` 的同一个 Unity 主线程，造成**确定性死锁**。 |
+| `GAKU_AUTOTOOLS_THREAD_ANY` | `motion.list`、`motion.load`、`motion.transport`、`motion.formation`、`motion.experiment`、`motion.foot_grounding`、`motion.camera`、`motion.stage`、`motion.facial`、`motion.bone`、`motion.gaze`、`motion.studio` | 所有通过 `SubmitControlV1AndWait` 执行变更的工具，以及可能触发 `RefreshLibrary` 的 `motion.list`，**必须**在工作线程执行。若注册到 `GAKU_AUTOTOOLS_THREAD_MAIN`，HTTP 调用会在 Unity 主线程阻塞等待 `poll`，从而卡死负责 drain `guiCommands` 的同一个 Unity 主线程，造成**确定性死锁**。 |
 | `GAKU_AUTOTOOLS_THREAD_MAIN` | `motion.status`、`motion.scene_nodes`、`diag.physics`、`diag.face`、`diag.burst` | 这些工具不经过 `SubmitControlV1AndWait`，而是直接调用必须在 Unity 主线程读取/操作场景对象的服务（如 `readCameraSample`、`scene_nodes::v1` 的 `acquire`/`apply`/`release`——非主线程返回 `WrongThread`——以及 `readFaceDiagnostics`、`dumpBurstTrace`）。 |
 
 ---
 
-## 3. Control v1 ↔ Web Panel UI ↔ Adapter / MCP 完整映射（共 16 个工具）
+## 3. Control v1 ↔ Web Panel UI ↔ Adapter / MCP 完整映射（共 17 个工具）
 
-### 3.1 既有工具与增强工具（10 个）
+### 3.1 既有工具与增强工具（11 个）
 
 | Adapter 工具（线程） | 工具参数与动作 | Control v1 / 辅助契约原语 | Web Panel UI 页面与方法参考 |
 |---|---|---|---|
 | `motion.status` (`THREAD_MAIN`) | `{}`（只读状态汇总：播放、时间线、镜头输出/投影/对焦、当前角色、时钟） | `control::v1::getState`、`getCamera`；`GakuMotionActorService::getSelected`；`GakuMotionClockServiceV1::getSnapshot`；`GakuMotionDiagnosticsServiceV1::readCameraSample` | `state.get` / `player.stateChanged` / `camera.changed` / `actors.changed` / `clock.changed`（`MotionStatusBar.tsx`、`TransportBar.tsx`） |
+| `motion.foot_grounding` (`THREAD_ANY`) | `{}` 读取；可提供 `enabled`、`diagnostics`、`contact_height_m`、`blend_seconds`、`max_hips_drop_m`、`max_sole_angle_deg` | `CommandKind::SetFootGrounding`、`FootGroundingField_*`、`getExperiments` | 开发者页面鞋底标签（`sole.get`、`sole.set`） |
 | `motion.list` (`THREAD_ANY`) | `filter`（关键字过滤）、`refresh`（触发曲库重扫后读取） | `control::v1::getState`、`getTrack`；`refresh=true` 时提交 `CommandKind::RefreshLibrary` | `LibraryPage.tsx`（`library.refresh`、`library.entries`、`library.revision`） |
 | `motion.load` (`THREAD_ANY`) | `motion_key`、`autoplay`、`mode`（`"preview" \| "play"`） | `CommandKind::Load`；`load.motionKey`、`libraryRevision`；`autoplay` 或 `mode="play"` 设置 `CommandFlag_Autoplay`（`mode="preview"` 置 `CommandFlag_None`） | `LibraryPage.tsx`（`library.select { key, autoplay, revision }`，双击播放 / 单击预览） |
 | `motion.transport` (`THREAD_ANY`) | `action`: `play` / `pause` / `stop` / `seek` / `seek_frame` / `step_frame` / `reload` / `cycle` / `speed` / `play_mode` / `volume` / `offset` / `camera` / `scene`；相关参数：`value`、`frame`、`delta`、`mode`、`save`、`offset`、`camera`、`scene` | `CommandKind::Play`、`Pause` / `Resume`、`Stop`、`Seek`（`transport.value`）、`SeekFrame`（`transport.frame`）、`StepFrame`（`transport.delta`）、`Reload`、`Cycle`（`transport.delta`）、`Speed`（`transport.value`）、`SetPlayMode`（`transport.playMode`：`Once=0`/`SingleLoop=1`/`ListLoop=2`/`Shuffle=3`）、`SetVolume`（`transport.value` + 可选 `CommandFlag_Save`）、`Offset`（`Command::offset` + 可选 `CommandFlag_Save`；多人激活时 `Unsupported`）、`SetCamera`、`ApplyStagePreset` | `TransportBar.tsx` / `PrecisionControlPanel.tsx` / `transport.ts`（`player.play` / `resume` / `pause` / `stop` / `seek` / `seekFrame` / `stepFrame` / `reload` / `cycle` / `setSpeed` / `playlist.setMode` / `setVolume` + `saveVolume`）、`MotionPage.tsx`（`position.set` / `position.save`） |

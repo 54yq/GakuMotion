@@ -70,7 +70,7 @@ namespace GakuMotion
 			SaveList, LoadList, Mode, Mute, Speed, Import, ClearTarget, NextTarget, PickTarget,
 			InitialPosition, SaveInitialPosition, SaveFacialWeights, MusicVolume, SaveMusicVolume, PhysicsBackend,
 			CameraSettings, SaveCameraSettings, CameraImport, ReloadCamera,
-			SoleSettings, SaveSoleSettings, LoadSoleSettings, ExperimentalSolePitch, ExperimentalWaistSupport,
+			FootGroundingSettings, SoleSettings, SaveSoleSettings, LoadSoleSettings, ExperimentalSolePitch, ExperimentalWaistSupport,
 			BeforeQuartzExperiment,
 			MuteNativeSoundEffects,
 			StageSettings, StagePreset, ToggleStageCandidate, ScanStageCandidates,
@@ -94,6 +94,7 @@ namespace GakuMotion
 			Vector3 position;
 			GakuMotion::CameraSettings cameraSettings;
 			CameraImportRequest cameraImport;
+			foot_grounding::Settings footGroundingSettings;
 			SoleMeasurementSettings soleSettings;
 			sole_pitch::Settings experimentalSolePitchSettings;
 			GakuMotion::StageSettings stageSettings;

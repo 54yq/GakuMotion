@@ -400,6 +400,8 @@ namespace GakuMotion::webpanel
 		bool lastBoneMasterEnabled_{true};
 		std::string lastBoneNotice_;
 
+		foot_grounding::Settings lastFootGroundingSettings_;
+		std::string lastFootGroundingNotice_;
 		SoleMeasurementSettings lastSoleSettings_;
 		uint64_t lastSoleGen_{0};
 		std::string lastSoleNotice_;

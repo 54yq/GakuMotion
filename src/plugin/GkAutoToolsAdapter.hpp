@@ -111,6 +111,7 @@ namespace GakuMotion::autotools
 		std::function<void(const char*)> logWarn;
 		uint32_t pollIntervalMs{2};
 		uint32_t submitTimeoutMs{5000};
+		std::function<std::string()> readFootGroundingStatus;
 	};
 
 	class Adapter
@@ -751,6 +752,14 @@ namespace GakuMotion::autotools
 			}
 		}
 
+		static GakuStatus InvokeFootGrounding(void* ud, const char* a, uint32_t c, char* r, uint32_t* req)
+		{
+			return InvokeTrampoline(ud, a, c, r, req, [](Adapter& s, const jsonlite::Value& args)
+			{
+				return s.HandleFootGrounding(args);
+			});
+		}
+
 		static GakuStatus InvokeMotionStatus(void* ud, const char* a, uint32_t c, char* r, uint32_t* req)
 		{
 			return InvokeTrampoline(ud, a, c, r, req, [](Adapter& s, const jsonlite::Value& args) { return s.HandleMotionStatus(args); });
@@ -1092,11 +1101,23 @@ namespace GakuMotion::autotools
 					sizeof(GakuAutoToolsToolDescV1),
 					kOwnerPluginId,
 					"motion.status",
-					"Read current GakuMotion playback, timeline, actor, formation, clock, and camera status.",
+					"Read GakuMotion playback, timeline, actor, formation, clock, camera, and foot grounding status.",
 					R"({"type":"object","properties":{}})",
 					GAKU_AUTOTOOLS_THREAD_MAIN,
 					0u,
 					&InvokeMotionStatus,
+					this
+				},
+				{
+					GAKU_AUTOTOOLS_REGISTRY_VERSION,
+					sizeof(GakuAutoToolsToolDescV1),
+					kOwnerPluginId,
+					"motion.foot_grounding",
+					"Read or persist GakuMotion VMD foot grounding settings.",
+					R"({"type":"object","properties":{"enabled":{"type":"boolean"},"diagnostics":{"type":"boolean"},"contact_height_m":{"type":"number","minimum":0.005,"maximum":0.15},"blend_seconds":{"type":"number","minimum":0,"maximum":1},"max_hips_drop_m":{"type":"number","minimum":0,"maximum":0.3},"max_sole_angle_deg":{"type":"number","minimum":0,"maximum":90}},"additionalProperties":false})",
+					GAKU_AUTOTOOLS_THREAD_ANY,
+					0u,
+					&InvokeFootGrounding,
 					this
 				},
 				{
@@ -1403,7 +1424,72 @@ namespace GakuMotion::autotools
 				",\"currentTimeSeconds\":" + JNum(clockSnap.currentTimeSeconds) +
 				",\"timelineDurationSeconds\":" + JNum(clockSnap.timelineDurationSeconds) +
 				",\"playbackSpeed\":" + JNum(clockSnap.playbackSpeed) +
-				",\"trackTitle\":" + JStr(clockSnap.trackTitle) + "}}";
+				",\"trackTitle\":" + JStr(clockSnap.trackTitle) + "}" +
+				",\"footGrounding\":" + (hasControl && hooks_.readFootGroundingStatus
+					? hooks_.readFootGroundingStatus() : "null") + "}";
+		}
+
+		std::string HandleFootGrounding(const jsonlite::Value& args)
+		{
+			using namespace control::v1;
+			Api api{};
+			if (!EnsureControlV1(api) || !api.getExperiments)
+				return MakeErrorJson("Control v1 foot grounding is unavailable", "Unavailable");
+
+			Command cmd{};
+			cmd.kind = CommandKind::SetFootGrounding;
+			cmd.footGrounding = {};
+			auto& f = cmd.footGrounding;
+			const auto boolean = [&](const char* key, uint64_t bit, uint32_t& out)
+			{
+				const auto* v = args.Find(key);
+				if (!v) return true;
+				if (!v->IsBool()) return false;
+				cmd.fieldMask |= bit;
+				out = v->boolValue ? 1u : 0u;
+				return true;
+			};
+			const auto number = [&](const char* key, uint64_t bit, float& out)
+			{
+				const auto* v = args.Find(key);
+				if (!v) return true;
+				if (!v->IsNumber() || !std::isfinite(v->numberValue) ||
+					std::fabs(v->numberValue) > (std::numeric_limits<float>::max)()) return false;
+				cmd.fieldMask |= bit;
+				out = static_cast<float>(v->numberValue);
+				return true;
+			};
+			if (!boolean("enabled", FootGroundingField_Enabled, f.enabled) ||
+				!boolean("diagnostics", FootGroundingField_Diagnostics, f.diagnostics) ||
+				!number("contact_height_m", FootGroundingField_ContactHeight, f.contactHeightM) ||
+				!number("blend_seconds", FootGroundingField_BlendSeconds, f.blendSeconds) ||
+				!number("max_hips_drop_m", FootGroundingField_MaxHipsDrop, f.maxHipsDropM) ||
+				!number("max_sole_angle_deg", FootGroundingField_MaxSoleAngle, f.maxSoleAngleDeg))
+				return MakeErrorJson("Invalid foot grounding setting type", "InvalidArgument");
+
+			if (cmd.fieldMask)
+			{
+				State state{};
+				const auto err = api.getState(sizeof(state), &state);
+				if (err != Error::Ok) return MakeErrorJson(ControlErrorMessage(err), ControlErrorName(err));
+				PopulateControlTokens(cmd, state);
+				Result result{};
+				const auto status = SubmitControlV1AndWait(api, cmd, result);
+				if (status != Error::Ok)
+					return MakeErrorJson(result.message[0] ? result.message : ControlErrorMessage(status),
+						ControlErrorName(status));
+			}
+
+			ExperimentState state{};
+			const auto status = api.getExperiments(sizeof(state), &state);
+			if (status != Error::Ok) return MakeErrorJson(ControlErrorMessage(status), ControlErrorName(status));
+			const auto& settings = state.footGrounding;
+			return "{\"ok\":true,\"updated\":" + JBool(cmd.fieldMask != 0) +
+				",\"enabled\":" + JBool(settings.enabled != 0) + ",\"diagnostics\":" + JBool(settings.diagnostics != 0) +
+				",\"contact_height_m\":" + JNum(settings.contactHeightM) +
+				",\"blend_seconds\":" + JNum(settings.blendSeconds) +
+				",\"max_hips_drop_m\":" + JNum(settings.maxHipsDropM) +
+				",\"max_sole_angle_deg\":" + JNum(settings.maxSoleAngleDeg) + "}";
 		}
 
 		std::string HandleMotionList(const jsonlite::Value& args)

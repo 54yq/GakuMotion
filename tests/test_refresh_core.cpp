@@ -1401,14 +1401,28 @@ static void TestClipGroundAnchor()
 	offsets[3] = offsets[4] = {0, -0.4f, 0};
 	offsets[5] = offsets[6] = {0, -0.4f, 0};
 	offsets[19] = offsets[20] = {0, -0.1f, 0.2f};
-	float lift = 0;
+	ClipGroundLift lift;
 	Check(ComputeClipGroundLift(clip, offsets, present, lift), "complete leg chains produce anchor");
-	Check(std::fabs(lift - 1.2f) < 1e-5f, "lowest toe over whole clip defines floor, not first frame");
-	Check(std::fabs((lift + clip.root_positions[1].y - 1.0f) - 0.7f) < 1e-5f,
+	Check(std::fabs(lift.markers - 1.2f) < 1e-5f && lift.soles == lift.markers,
+	      "lowest toe defines the marker floor and provides the fallback without sole geometry");
+	Check(std::fabs((lift.soles + clip.root_positions[1].y - 1.0f) - 0.7f) < 1e-5f,
 	      "constant correction preserves jump height");
+	std::array<foot_grounding::Geometry, 2> geometry{};
+	for (auto& foot : geometry)
+	{
+		foot.valid = true;
+		foot.footPatches[0].fill({0, -0.14f, 0});
+		foot.toePoint = {0, -0.025f, 0};
+	}
+	Check(ComputeClipGroundLift(clip, offsets, present, lift, geometry) &&
+	      std::fabs(lift.soles - 1.24f) < 1e-5f && std::fabs(lift.markers - 1.2f) < 1e-5f,
+	      "lowest heel below the toe marker defines the sole anchor over the whole clip");
+	geometry[1].valid = false;
+	Check(ComputeClipGroundLift(clip, offsets, present, lift, geometry) && lift.soles == lift.markers,
+	      "incomplete sole geometry retains the marker anchor");
 	offsets[0] = {10, 1.6548f, -5};
-	float rebound = 0;
-	Check(ComputeClipGroundLift(clip, offsets, present, rebound) && std::fabs(rebound - lift) < 1e-5f,
+	ClipGroundLift rebound;
+	Check(ComputeClipGroundLift(clip, offsets, present, rebound) && std::fabs(rebound.soles - lift.soles) < 1e-5f,
 	      "polluted hips bind position cannot change ground anchor");
 	present[20] = false;
 	Check(!ComputeClipGroundLift(clip, offsets, present, rebound), "missing toe fails closed");
@@ -2498,6 +2512,16 @@ static void TestInitialPosition()
 	controller.SetInitialPositionOffset({0, 0, 0});
 	controller.ApplyMotion(clip, 0);
 	const auto groundBefore = fake::worldPos[binding.rootTransform];
+	controller.currentBinding.markerGroundLift = binding.groundLift - 0.04f;
+	controller.currentBinding.calibratedRootHeight = 0.01f;
+	controller.ApplyMotion(clip, 0);
+	Check(near(fake::worldPos[binding.rootTransform] - groundBefore, {0, -0.03f, 0}),
+	      "recorded calibration still uses the joint-marker anchor");
+	controller.currentBinding.calibratedRootHeight = 0.0f;
+	controller.ApplyMotion(clip, 0);
+	Check(near(fake::worldPos[binding.rootTransform] - groundBefore, {0, -0.04f, 0}),
+	      "a recorded zero trim still selects the marker anchor");
+	controller.rootHeightCalibrationEnabled = false;
 	controller.SetInitialPositionOffset(offset);
 	controller.ApplyMotion(clip, 0);
 	Check(near(fake::worldPos[binding.rootTransform] - groundBefore, offset),
@@ -2632,6 +2656,7 @@ static void TestOrderedPlaybackCommands()
 #include "test_rinha_facial_fit.hpp"
 #include "test_scene_actor_selection.hpp"
 #include "test_waist_support.hpp"
+#include "test_foot_grounding.hpp"
 #include "test_waist_support_core.hpp"
 #include "test_waist_support_integration.hpp"
 #include "test_scene_nodes.hpp"
@@ -3251,6 +3276,7 @@ int main(int argc, char** argv)
  TestCameraController(repoRoot);
  TestCameraCoreWorkflow(repoRoot);
  TestWaistSupport();
+ TestFootGrounding();
  TestWaistSupportCore();
  TestWaistSupportIntegration();
  TestSceneNodes();
