@@ -130,12 +130,21 @@ export function createTransportSlice(ctx: StoreContext): SliceBundle<ReturnType<
       scrubCommit: (seconds: number): void => {
         const state = ctx.getState()
         if (!state.scrub.active) return
+        // 54yq: keep showing the committed time until the native player reaches it.
+        const scrub = { active: false, value: seconds, pending: true }
+        const finish = (): void => {
+          if (ctx.getState().scrub === scrub) ctx.set({ scrub: { active: false, value: 0 } })
+        }
         ctx.set({
-          scrub: { active: false, value: seconds },
+          scrub,
           probeScrubEnd: state.probeScrubEnd + 1,
           probeLastScrubValue: seconds,
         })
-        void ctx.client().request('player.scrubEnd', { seconds }).catch((error) => ctx.reportActionError(error))
+        window.setTimeout(finish, 2000)
+        void ctx.client().request('player.scrubEnd', { seconds }).catch((error) => {
+          finish()
+          ctx.reportActionError(error)
+        })
       },
 
       seekTime: async (input: string): Promise<void> => {

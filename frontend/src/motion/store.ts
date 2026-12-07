@@ -438,7 +438,9 @@ export class MotionStore {
   }
 
   private onPlayerStateChanged(player: PlayerState): void {
-    this.set({ player })
+    const { scrub } = this.state
+    const reached = !player.scrubbing && Math.abs(player.time - scrub.value) <= 0.35
+    this.set({ player, scrub: scrub.pending && reached ? { active: false, value: 0 } : scrub })
     this.hooks.maybeAutoSubmitAfterStop()
   }
 
