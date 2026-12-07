@@ -3,6 +3,81 @@
 		StageFormation formation;
 		int primarySourceIndex{0};
 
+		uint64_t groupedMotionGeneration{}, groupedRosterEpoch{}, groupedPrimaryToken{};
+
+		static const MotionPositionEntry* GroupPosition(const MotionEntry& motion, int index)
+		{
+			const auto found = std::find_if(motion.positions.begin(), motion.positions.end(),
+				[&](const auto& value) { return value.slot == index + 1; });
+			return found == motion.positions.end() ? nullptr : &*found;
+		}
+
+		static MotionEntry GroupSource(const MotionEntry& motion, int index)
+		{
+			MotionEntry entry = motion;
+			entry.dir = motion.SlotDirectory(index + 1);
+			if (const auto* position = GroupPosition(motion, index); position && position->hasTiming)
+			{
+				entry.timing.motion = position->motionTiming;
+				entry.timing.facial = position->facialTiming;
+			}
+			return entry;
+		}
+
+		void PrepareGroupedFormation()
+		{
+			const auto& motion = loadedMotionEntry;
+			if (loadedMotionKey.empty() || !motion.isGroup || liveTakeoverActive || ensembleRestoreUnconfirmed ||
+				player.state == PlaybackState::Stopped) return;
+			const auto* primary = sceneActorRegistry.Find(player.controller.targetActor);
+			if (!primary) return;
+			const auto epoch = sceneActorRegistry.Epoch();
+			if (groupedMotionGeneration == loadedMotionGeneration && groupedRosterEpoch == epoch &&
+				groupedPrimaryToken == primary->token) return;
+			groupedMotionGeneration = loadedMotionGeneration;
+			groupedRosterEpoch = epoch;
+			groupedPrimaryToken = primary->token;
+
+			// Preflight every source before releasing an existing ensemble.
+			std::vector<EnsembleRuntime::Follower> prepared;
+			for (const auto& actor : sceneActorRegistry.Entries())
+			{
+				if (actor.token == primary->token) continue;
+				const int index = static_cast<int>(prepared.size()) + 1;
+				if (index >= motion.positionCount || index >= 64) break;
+				const auto source = GroupSource(motion, index);
+				auto& follower = prepared.emplace_back();
+				if (!ensemble.PrepareFollower(follower, actor.token, actor.actor, source,
+					0.0f, player, globalOverrides, masterOverridesEnabled))
+				{
+					ensembleNotice = "无法载入编队位置 " + std::to_string(index + 1);
+					return;
+				}
+				follower.sourceSlotIndex = index;
+				if (const auto* placement = GroupPosition(motion, index))
+				{
+					follower.player->controller.SetInitialPositionOffset({placement->x, placement->y, placement->z});
+					follower.player->controller.SetInitialYawDegrees(placement->yawDegrees);
+				}
+			}
+			if (!ensemble.ClearAll(sceneActorRegistry))
+			{
+				ensembleRestoreUnconfirmed = true;
+				ensembleNotice = "编队恢复未确认";
+				return;
+			}
+			if (const auto* placement = GroupPosition(motion, 0))
+			{
+				player.controller.SetInitialPositionOffset({placement->x, placement->y, placement->z});
+				SetInitialYaw(placement->yawDegrees);
+			}
+			ensemble.EnsureSlots(prepared.size());
+			for (size_t index = 0; index < prepared.size(); ++index)
+				ensemble.InstallFollower(index, std::move(prepared[index]));
+			ensembleNotice.clear();
+			RefreshFormationView();
+		}
+
 		MotionPlayer* PlayerForActor(void* actor)
 		{
 			if (actor && actor == player.controller.targetActor) return &player;
@@ -115,16 +190,20 @@
 		bool ResetSlotOffset(int index)
 		{
 			if (!HasSlot(index)) return false;
-			return SetSlotOffset(index, ComputeDefaultSlotOffset(CurrentMotion(), index, {}, formation.slots),
-				ComputeDefaultSlotYaw(CurrentMotion(), index));
+			const auto* motion = CurrentMotion();
+			if (index == 0 && motion && motion->isGroup)
+				if (const auto* placement = GroupPosition(*motion, 0))
+					return SetSlotOffset(0, {placement->x, placement->y, placement->z}, placement->yawDegrees);
+			return SetSlotOffset(index, ComputeDefaultSlotOffset(motion, index, {}, formation.slots),
+				ComputeDefaultSlotYaw(motion, index));
 		}
 
 		bool SaveSlotOffset(int index)
 		{
-			if (!HasSlot(index)) return false;
+			if (!HasSlot(index) || !formation.slots[index].occupied) return false;
 			const auto* motion = CurrentMotion();
 			const auto& slot = formation.slots[index];
-			if (motion && motion->isGroup && index < motion->positionCount)
+			if (motion && motion->isGroup && !motion->externalFolder && index < motion->positionCount)
 			{
 				std::string error;
 				if (!UpdateTrackInfoJsonPositionPlacement(MotionPathFromUtf8(motion->dir), index + 1,
@@ -166,32 +245,39 @@
 			const auto* motion = CurrentMotion();
 			if (!HasSlot(index) || !motion || !motion->isGroup || source < 0 || source >= motion->positionCount ||
 				player.state == PlaybackState::Playing || player.state == PlaybackState::Paused) return false;
+
+			const auto entry = GroupSource(*motion, source);
+			if (entry.dir.empty()) return false;
 			if (index == 0)
 			{
 				if (source == primarySourceIndex) return true;
-				// The primary loads the track's main audio and camera alongside
-				// its motion. The source directory for that role is position 1.
-				return false;
+				const bool stopped = player.state == PlaybackState::Stopped;
+				if (!player.LoadMotion(motion->dir, entry.dir)) return false;
+				player.timing = entry.timing;
+				player.cameraSourceDuration = camera.track.frames.empty() ? 0.0f :
+					static_cast<float>(camera.track.frames.size()) / camera.track.fps;
+				if (stopped) player.state = PlaybackState::Stopped;
+				primarySourceIndex = source;
+				++loadedMotionGeneration;
+				groupedMotionGeneration = loadedMotionGeneration; // Preserve the other slots.
+				RefreshFormationView();
+				return true;
 			}
 			const auto slot = static_cast<size_t>(index - 1);
 			const auto& followers = ensemble.Followers();
 			if (slot >= followers.size() || !followers[slot].player) return false;
-			MotionEntry entry = *motion;
-			entry.dir = motion->SlotDirectory(source + 1);
-			const auto selected = std::find_if(motion->positions.begin(), motion->positions.end(),
-				[&](const auto& value) { return value.slot == source + 1; });
-			if (selected != motion->positions.end() && selected->hasTiming)
-			{
-				entry.timing.motion = selected->motionTiming;
-				entry.timing.facial = selected->facialTiming;
-			}
 			const auto& follower = followers[slot];
+			const auto placement = formation.slots[index];
 			if (!ensemble.Set(slot, follower.actorToken, formation.actorEpoch, entry, follower.offsetSeconds,
 				sceneActorRegistry, player, globalOverrides, masterOverridesEnabled, nullptr, source))
 			{
 				if (ensemble.RestoreUnconfirmed()) ensembleRestoreUnconfirmed = true;
 				return false;
 			}
+			auto& updated = *ensemble.Followers()[slot].player;
+			updated.controller.SetInitialPositionOffset(placement.offset);
+			updated.controller.SetInitialYawDegrees(placement.yawDegrees);
+			updated.controller.facialWeights = placement.facialWeights;
 			++injectionSession;
 			RefreshFormationView();
 			return true;

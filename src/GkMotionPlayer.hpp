@@ -265,11 +265,11 @@ namespace GakuMotion
 		std::string mouthSourceStatus;
 		std::string audioFileName{"song.wav"};
 
-		bool LoadMotion(const std::string& motionDirectory)
+		bool LoadMotion(const std::string& motionDirectory, const std::string& bodyDirectory = {})
 		{
 			// Format-agnostic discovery: gkclip (role-agnostic) wins, then
 			// gk_world_dump, then the legacy .gkmotion.
-			std::string motionFile = FindMotionFile(motionDirectory);
+			std::string motionFile = FindMotionFile(bodyDirectory.empty() ? motionDirectory : bodyDirectory);
 			if (motionFile.empty())
 			{
 				return false;
@@ -279,35 +279,41 @@ namespace GakuMotion
 			{
 				return false;
 			}
-			AdoptLoadedMotion(motionDirectory, motionFile, std::move(nextClip));
+			AdoptLoadedMotion(motionDirectory, motionFile, std::move(nextClip), bodyDirectory);
 			return true;
 		}
 
 		// Commit a fully preflighted clip without opening its source a second time.
 		// Core uses this when atomically reloading body and camera from one version.
-		void AdoptLoadedMotion(const std::string& motionDirectory, const std::string& motionFile, MotionClip nextClip)
+		void AdoptLoadedMotion(const std::string& motionDirectory, const std::string& motionFile, MotionClip nextClip,
+			const std::string& bodyDirectory = {})
 		{
 			jsonlite::Value metadata;
 			std::string metadataError;
 			const bool hasMetadata = jsonlite::ParseFile(motionDirectory + "/info.json", metadata, metadataError);
-			mouthSourceStatus = mouth_source::Restore(nextClip, motionDirectory, hasMetadata ? &metadata : nullptr);
+			const auto& body = bodyDirectory.empty() ? motionDirectory : bodyDirectory;
+			jsonlite::Value bodyMetadata;
+			const auto* facialMetadata = hasMetadata ? &metadata : nullptr;
+			if (body != motionDirectory && jsonlite::ParseFile(body + "/info.json", bodyMetadata, metadataError))
+				facialMetadata = &bodyMetadata;
+			mouthSourceStatus = mouth_source::Restore(nextClip, body, facialMetadata);
 			if (mouth_source::report) mouth_source::report(motionDirectory.c_str(), mouthSourceStatus.c_str());
 			// Release the old pose before replacing its clip, including callers
 			// that bypass Core::SelectMotionByIndex. Keep the original actor rest
 			// snapshot; recapturing immediately after Rebind samples old animation.
 			if (state != PlaybackState::Stopped) Stop();
 			poseClock_ = {};
-            const std::string_view directory = motionDirectory;
+            const std::string_view directory = body;
             const auto slash = directory.find_last_of("/\\");
             const auto name = slash == std::string_view::npos ? directory : directory.substr(slash + 1);
             constexpr std::string_view meniPlace = "cutt_son1156_Place";
             meniSourceMotion = name.starts_with(meniPlace) && name.size() == meniPlace.size() + 2 &&
                 name.substr(meniPlace.size()) >= "01" && name.substr(meniPlace.size()) <= "10";
             sourceHandAttachments = meniSourceMotion
-                ? source_vmd::LoadHandAttachments(MotionPathFromUtf8(motionDirectory) / "source.vmd")
+                ? source_vmd::LoadHandAttachments(MotionPathFromUtf8(body) / "source.vmd")
                 : decltype(sourceHandAttachments){};
             sourcePropTrialCues = meniSourceMotion
-                ? stage_prop_timeline::LoadSourceTrial(MotionPathFromUtf8(motionDirectory) / "source-prop-trial.txt")
+                ? stage_prop_timeline::LoadSourceTrial(MotionPathFromUtf8(body) / "source-prop-trial.txt")
                 : decltype(sourcePropTrialCues){};
             if (meniSourceMotion)
             {
@@ -324,7 +330,7 @@ namespace GakuMotion
 			initializationPending = initializeBeforeMotion;
 			loadedMotionFile = motionFile;
 			// Reload even when absent/invalid: another song's trim must not leak.
-			controller.LoadRootHeightCalibration(motionDirectory + "/root_height_calibration.json", clip);
+			controller.LoadRootHeightCalibration(body + "/root_height_calibration.json", clip);
 			audioStarted = false;
 			audioWaitingForTiming = false;
 			timing = hasMetadata ? ReadPerformanceTiming(metadata) : PerformanceTiming{};

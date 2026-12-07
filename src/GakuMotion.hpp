@@ -2010,6 +2010,7 @@ namespace GakuMotion
 				return;
 			}
 			if (player.state != PlaybackState::Stopped && !PrepareInjection()) return;
+			if (advanceClock) PrepareGroupedFormation();
 
 			// 2. 骨骼覆盖集合始终指向最新合成结果
 			player.controller.SetBoneOverrides(&effectiveOverrides);
@@ -2067,7 +2068,9 @@ namespace GakuMotion
 			}
 
 			// A stable target prevents multiple actors from fighting over one camera.
-			void* cameraActor = player.controller.targetActor;
+			const auto* cameraTrack = camera.settings.mode == CameraMode::Follow && camera.settings.followSlotIndex >= 0 &&
+				!liveTakeoverActive ? TrackForSlot(camera.settings.followSlotIndex) : nullptr;
+			void* cameraActor = cameraTrack ? cameraTrack->controller.targetActor : player.controller.targetActor;
 			if (cameraActor && camera.fnAlive && !camera.fnAlive(cameraActor)) cameraActor = nullptr;
 			if (!cameraActor)
 			{
@@ -2095,7 +2098,7 @@ namespace GakuMotion
 				const Vector3 liveTrackAnchor = LiveCameraTrackAnchor(actor);
 				Vector3 groupCenter{};
 				unsigned groupCount = 0;
-				if (camera.settings.followGroupCenter && camera.settings.mode == CameraMode::Follow && camera.fnActorPose)
+				if (!cameraTrack && camera.settings.followGroupCenter && camera.settings.mode == CameraMode::Follow && camera.fnActorPose)
 				{
 					for (const auto& entry : sceneActorRegistry.Entries())
 					{
@@ -2385,7 +2388,8 @@ namespace GakuMotion
 		{
 			if (importBusy || cameraImportBusy) { libraryNotice = "正在导入，完成后可重新加载"; return false; }
 			const auto directory = player.currentMotionDir;
-			const auto file = FindMotionFile(directory);
+			const auto body = loadedMotionEntry.isGroup ? GroupSource(loadedMotionEntry, primarySourceIndex) : loadedMotionEntry;
+			const auto file = FindMotionFile(body.dir.empty() ? directory : body.dir);
 			if (file.empty()) { libraryNotice = "重新加载失败：源动作文件已移除"; loadedSourceMissing = true; return false; }
 			const auto version = ReadMotionFileVersion(directory);
 			MotionClip next;
@@ -2399,7 +2403,8 @@ namespace GakuMotion
 			if (!RestoreEnsemble()) { libraryNotice = "多角色恢复未确认，无法重新加载"; return false; }
 			const float time = player.currentTime;
 			const bool preview = player.state == PlaybackState::Stopped || player.state == PlaybackState::Preview;
-			player.AdoptLoadedMotion(directory, file, std::move(next));
+			player.AdoptLoadedMotion(directory, file, std::move(next), body.dir);
+			if (loadedMotionEntry.isGroup) player.timing = body.timing;
 			camera.InstallTrack(directory, std::move(nextCamera));
 			player.cameraSourceDuration = camera.track.frames.empty() ? 0.0f :
 				static_cast<float>(camera.track.frames.size()) / camera.track.fps;
@@ -3580,6 +3585,20 @@ namespace GakuMotion
 			}
 
 			const MotionEntry& entry = motions[index];
+			const auto source = entry.isGroup ? GroupSource(entry, 0) : entry;
+			const auto file = FindMotionFile(source.dir);
+			MotionClip next;
+			if (file.empty() || !next.LoadFromFile(file))
+			{
+				LogWarn("[GakuMotion][Config] failed to load motion: " + source.dir);
+				return false;
+			}
+			if (loadedMotionEntry.isGroup && !entry.isGroup && groupedMotionGeneration == loadedMotionGeneration &&
+				!ensemble.ClearAll(sceneActorRegistry))
+			{
+				ensembleRestoreUnconfirmed = true;
+				return false;
+			}
 			const bool wasPlaying = (player.state == PlaybackState::Playing);
 			const bool wasPaused = (player.state == PlaybackState::Paused);
 
@@ -3593,13 +3612,11 @@ namespace GakuMotion
 				NotifyMotionPlaying(false);
 			}
 
-			if (!player.LoadMotion(entry.dir))
-			{
-				LogWarn("[GakuMotion][Config] failed to load motion: " + entry.dir);
-				return false;
-			}
+			player.AdoptLoadedMotion(entry.dir, file, std::move(next), source.dir);
 
 			currentMotionIndex = index;
+			primarySourceIndex = 0;
+			player.timing = source.timing;
 			loadedMotionKey = entry.name;
 			libraryTempo.Update("");
 			loadedMotionEntry = entry;
