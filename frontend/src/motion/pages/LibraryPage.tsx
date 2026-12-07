@@ -150,7 +150,7 @@ function LibraryRow({
       }}
       onContextMenu={onContextMenu}
       className={cn(
-        'group relative flex h-[50px] select-none items-center gap-3 rounded-lg px-3 text-left transition-all duration-150',
+        'group relative flex h-[50px] select-none items-center gap-3 rounded-lg px-3 text-left transition-[background-color,box-shadow] duration-150',
         selected
           ? 'bg-card shadow-[0_2px_8px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.28)]'
           : 'hover:bg-card hover:shadow-[0_2px_8px_rgba(0,0,0,0.06)] dark:hover:shadow-[0_2px_10px_rgba(0,0,0,0.28)]',
