@@ -992,7 +992,12 @@ namespace
 		return "";
 	}
 
-	std::string HelperGetFaceModelName(void* model)
+	static std::string FaceNameFromMaterials(void* model);
+	std::string HelperGetFaceModelName(void* model, bool reportBinding);
+	std::string HelperGetFaceModelName(void* model) { return HelperGetFaceModelName(model, false); }
+
+
+	std::string HelperGetFaceModelName(void* model, bool reportBinding)
 	{
 		// VLActorFaceModel is an existing Component. Use the same confirmed
 		// Unity Component/Object methods as actor naming, without new hooks.
@@ -1004,7 +1009,31 @@ namespace
 			if (klass == g_componentKlass) { component = true; break; }
 		if (!component) return "";
 		void* go = g_getGameObjectNative(model, nullptr);
-		return go ? Il2CppStringToUtf8(g_getNameNative(go)) : "";
+		if (!go) return "";
+		const std::string objectName = Il2CppStringToUtf8(g_getNameNative(go));
+		std::string identity = GakuMotion::face_identity::FacePrefab(objectName);
+		const char* source = "component";
+		if (identity.empty() && g_getComponentTransformNative && g_getParentNative)
+		{
+			void* transform = g_getComponentTransformNative(model);
+			for (int depth = 0; transform && depth < 16; ++depth)
+			{
+				transform = g_getParentNative(transform);
+				if (!transform) break;
+				identity = GakuMotion::face_identity::FacePrefab(Il2CppStringToUtf8(g_getNameNative(transform)));
+				if (!identity.empty()) break;
+			}
+			source = "prefab_ancestor";
+		}
+		if (identity.empty())
+		{
+			identity = FaceNameFromMaterials(model);
+			source = "face_material_base_map";
+		}
+		if (reportBinding && !identity.empty())
+			GM_INFO("[GakuMotion][FaceIdentity] component=%s actual_face=%s source=%s",
+				objectName.c_str(), identity.c_str(), source);
+		return identity.empty() ? objectName : identity;
 	}
 
 	void ProbeTransformHierarchy(void* rootTransform, const char* label, int depth = 0, int maxDepth = 3)
@@ -1829,6 +1858,72 @@ static void ResetPlacementDynamicBone(void* actor)
 
 #include "plugin/GkNativeFacePipeline.inl"
 #include "GkSceneOwnerRuntime.hpp"
+#include "GkStudioRuntime.hpp"
+#include "GkStudioLightingRuntime.hpp"
+#include "GkStudioVideoRuntime.hpp"
+#include "GkStudioDiagnostics.hpp"
+
+static std::string FaceNameFromMaterials(void* model)
+{
+	if (!ProtectionOnUnityThread() || !g_faceModelClass || !g_faceRuntime.objectClass ||
+		!g_faceRuntime.readField || !StageLoader::assignable || !StageLoader::arrayLength ||
+		!StageLoader::stringNew || !StageLoader::objectName ||
+		!StageLoader::assignable(g_faceModelClass, g_faceRuntime.objectClass(model))) return {};
+	struct MaterialIdentityMetadata
+	{
+		void* field{};
+		void* arrayClass{};
+		const void* getTexture{};
+	};
+	static const auto access = []() -> MaterialIdentityMetadata
+	{
+		auto arrayClass = reinterpret_cast<void* (*)(void*, uint32_t)>(
+			GetProcAddress(g_gameAssembly, "il2cpp_array_class_get"));
+		void* material = FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Material");
+		void* texture = FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Texture");
+		const auto& metadata = StageLoader::metadata;
+		if (!arrayClass || !material || !texture || !metadata.byRef || !metadata.typeCode ||
+			!metadata.classFromType || !g_faceRuntime.findField || !g_faceRuntime.fieldType ||
+			!g_faceRuntime.fieldFlags) return {};
+		void* materials = arrayClass(material, 1);
+		void* field = g_faceRuntime.findField(g_faceModelClass, "sharedMaterials");
+		if (!field || !materials || (g_faceRuntime.fieldFlags(field) & 0x10) ||
+			!metadata.Matches(g_faceRuntime.fieldType(field), {0x1d, materials})) return {};
+		return {field, materials, metadata.Find(material, "GetTexture", false, {0x12, texture}, {{0x0e}})};
+	}();
+	if (!access.field || !access.getTexture) return {};
+
+	void* materials = nullptr;
+	g_faceRuntime.readField(model, access.field, &materials);
+	StudioRuntime::ScopedRoots roots;
+	materials = roots.Keep(materials);
+	if (!materials || g_faceRuntime.objectClass(materials) != access.arrayClass) return {};
+	const uintptr_t count = StageLoader::arrayLength(materials);
+	if (!count || count > 32) return {};
+	void* property = roots.Keep(StageLoader::stringNew("_BaseMap"));
+	if (!property) return {};
+	void** items = reinterpret_cast<void**>(static_cast<char*>(materials) + 32);
+	std::string identity;
+	for (uintptr_t index = 0; index < count; ++index)
+	{
+		if (!items[index]) continue;
+		void* args[]{property};
+		void* texture = StageLoader::Invoke(access.getTexture, items[index], args);
+		if (!texture) continue;
+		const auto name = Il2CppStringToUtf8(StageLoader::Invoke(StageLoader::objectName, texture));
+		if (!GakuMotion::face_identity::Merge(identity, GakuMotion::face_identity::FaceColorTexture(name)))
+			return {};
+	}
+	return identity;
+}
+
+	static bool StageOwnsPhotographyBackground();
+	bool CanApplyMotionStageLighting()
+	{
+		return !GakuMotion::visual_handoff::Requested() &&
+			!GakuMotion::externalStageEnabled.load(std::memory_order_acquire) &&
+			!StageOwnsPhotographyBackground();
+	}
 #include "GkFixedActorLighting.hpp"
 #include "GkExternalStageProfile.hpp"
 #include "GkExternalStage.hpp"
@@ -1888,6 +1983,49 @@ static void ResetPlacementDynamicBone(void* actor)
 #include "GkStageLightingRuntime.hpp"
 #include "GkNativeLiveRuntime.hpp"
 #include "GkPageObservation.hpp"
+
+
+	bool RevokeStudio()
+	{
+		auto& core = GakuMotion::Core::Instance();
+		const bool lights = StudioLighting::Revoke(core.studioLightingNotice);
+		const bool video = StudioVideo::Revoke(core.studioVideoNotice);
+		return lights && video;
+	}
+
+	void TickStudio(GakuMotion::Core& core)
+	{
+		const bool hadObjects = StudioLighting::HasObjects() || StudioVideo::HasObjects();
+		auto context = StudioRuntime::Current();
+		context.allowed = context.allowed && CanApplyMotionStageLighting();
+		auto lightingContext = context;
+		lightingContext.allowed = lightingContext.allowed && !core.photographyFixedActorLighting &&
+			core.stageManager.settings.liveLighting.mode == GakuMotion::stage_light::Mode::Native;
+		StudioLighting::Tick(core.studioSettings.lighting, lightingContext, core.studioLightingNotice);
+		StudioVideo::Tick(core.studioSettings.video, context, core.studioVideoNotice);
+		const bool hasObjects = StudioLighting::HasObjects() || StudioVideo::HasObjects();
+		if (hasObjects && context.allowed) core.customWasActivated = true;
+		static auto lastStatus = std::chrono::steady_clock::time_point{};
+		const auto now = std::chrono::steady_clock::now();
+		if (!hadObjects && !hasObjects && !core.studioSettings.lighting.enabled && !core.studioSettings.video.enabled) return;
+		if (now - lastStatus < std::chrono::seconds(1) && !(hadObjects && !hasObjects)) return;
+		lastStatus = now;
+		const auto quote = [](const std::string& value) { return "\"" + GakuMotion::jsonlite::EscapeString(value) + "\""; };
+		const std::string bytes = "{\"schema\":\"gakumotion-stage-studio-status-v1\",\"process_id\":" +
+			std::to_string(GetCurrentProcessId()) + ",\"frame\":" + std::to_string(g_faceUnityFrame ? g_faceUnityFrame() : -1) +
+			",\"allowed\":" + (context.allowed ? "true" : "false") + ",\"active_scene\":" + quote(context.activeName) +
+			",\"lighting_owned\":" + (StudioLighting::HasObjects() ? "true" : "false") +
+			",\"lighting_notice\":" + quote(core.studioLightingNotice) +
+			",\"video_owned\":" + (StudioVideo::HasObjects() ? "true" : "false") +
+			",\"video_decoded_frame\":" + (StudioVideo::runtime.DecodedFrameObserved() ? "true" : "false") +
+			",\"video_notice\":" + quote(core.studioVideoNotice) +
+			",\"video_diagnostics\":" + quote(StudioVideo::Diagnostics()) +
+			",\"photography_diagnostics\":" + StudioDiagnostics::Snapshot(context) + "}\n";
+		const auto target = GakuMotion::MotionPathFromUtf8(core.logsRoot) / "stage_studio_status.json";
+		auto temporary = target; temporary += ".tmp";
+		std::ofstream out(temporary, std::ios::binary | std::ios::trunc); out << bytes; out.close();
+		if (out) MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+	}
 
 	GakuMotion::injection::OwnerSnapshot g_captureOriginOwner;
 	void LogCaptureRestore(const char* phase, const char* reason, bool allowed)
@@ -1956,6 +2094,7 @@ static void ResetPlacementDynamicBone(void* actor)
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
 		return core.player.state != GakuMotion::PlaybackState::Stopped ||
 			core.camera.owned || core.stageManager.injectionEnabled || LiveActorProps::HasSaved() ||
+			StudioLighting::HasObjects() || StudioVideo::HasObjects() ||
 			LiveEquipmentRuntime::applied.load(std::memory_order_acquire) ||
 			(core.liveTakeoverFault && core.liveOwnerToken && core.liveOwnerToken == core.liveFaultOwner);
 	}
@@ -1974,6 +2113,7 @@ static void ResetPlacementDynamicBone(void* actor)
 	{
 		auto& core = GakuMotion::Core::Instance();
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
+		if (!RevokeStudio()) g_capturePhysicsUnconfirmed = true;
 		core.fixedActorLighting = false;
 		if (!FixedActorLighting::Release()) g_capturePhysicsUnconfirmed = true;
 		if (!LiveActorProps::RestoreAll(core)) g_capturePhysicsUnconfirmed = true;
@@ -1999,7 +2139,7 @@ static void ResetPlacementDynamicBone(void* actor)
 		auto& core = GakuMotion::Core::Instance();
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
 		RefreshProtectedContext(true);
-		if (!FixedActorLighting::Release() || !LiveActorProps::RestoreAll(core)) return false;
+		if (!RevokeStudio() || !FixedActorLighting::Release() || !LiveActorProps::RestoreAll(core)) return false;
 		if (!LiveWindOverride::Restore(g_liveTakeoverOwner, g_liveTakeoverScene)) return false;
 		if(LiveActorClockMvp::active&&!RestoreActorClockMvp("capture_begin"))return false;
 		const bool rosterConfirmed = !core.ensemble.HasActiveFollowers() || RefreshSceneActors(core, true, false);
@@ -2559,7 +2699,7 @@ static void ResetPlacementDynamicBone(void* actor)
 		// A retired asynchronous load can finish even with no actor callbacks.
 		StageLoader::EnsureNoOrphanedStages();
 		const auto& stage = core.stageManager.settings;
-		NativeLiveRuntime::PollRestoration(core.InjectionAllowed() && !core.stageStoppedByTransport &&
+		NativeLiveRuntime::PollRestoration(CanApplyMotionStageLighting() && core.InjectionAllowed() && !core.stageStoppedByTransport &&
 			core.stageManager.injectionEnabled && stage.lightingEffectsEnabled && !stage.customNodeControl &&
 			stage.liveLighting.mode != GakuMotion::stage_light::Mode::Native, stage.liveLighting);
 		core.nativeLiveCatalogNotice = NativeLiveRuntime::catalogNotice;
@@ -3202,6 +3342,10 @@ void MotionRuntimeReady(void*)
 	stageApi.fnCameraGetClearFlags = HelperCameraGetClearFlags;
 	stageApi.fnCameraSetBgColor = HelperCameraSetBgColor;
 	stageApi.fnCameraGetBgColor = HelperCameraGetBgColor;
+	stageApi.fnCameraGetFarClip = HelperCameraGetFarClip;
+	stageApi.fnCameraSetFarClip = HelperCameraSetFarClip;
+	stageApi.fnCameraTryGetOcclusion = HelperCameraTryGetOcclusion;
+	stageApi.fnCameraSetOcclusion = HelperCameraSetOcclusion;
 	stageApi.fnGetParent = StageLoader::Parent;
 	stageApi.fnGetChildCount = StageLoader::ChildCount;
 	stageApi.fnGetChild = StageLoader::Child;
@@ -3224,7 +3368,13 @@ void MotionRuntimeReady(void*)
 	stageApi.fnAbandonScene = StageLoader::Abandon;
 	stageApi.fnSetMountedStageActive = StageLoader::SetMountedStageActive;
 	stageApi.fnIsMountedStageObject = StageLoader::IsMountedStageObject;
-	stageApi.fnUpdateStageLighting = NativeLiveRuntime::Update;
+	stageApi.fnUpdateStageLighting = [](const GakuMotion::stage_light::Settings& configured,
+		double time, std::string& notice)
+	{
+		auto settings = configured;
+		if (!CanApplyMotionStageLighting()) settings.mode = GakuMotion::stage_light::Mode::Native;
+		return NativeLiveRuntime::Update(settings, time, notice);
+	};
 	stageApi.fnRestoreStageLighting = NativeLiveRuntime::Restore;
 
 	NativeFace::Resolve();
@@ -3467,9 +3617,10 @@ static bool ReadSceneActors(std::vector<GakuMotion::SceneActorObservation>& obse
 			const auto actorName = HelperGetActorName(actor);
 			const auto presetName = GakuMotion::GakuActorsPresetName(actorName);
 			void* face = HelperGetFaceModel(actor);
-			std::string character = GakuMotion::DetectIdolCharacterCode(face ? HelperGetFaceModelName(face) : "");
+			const auto faceName = face ? HelperGetFaceModelName(face) : "";
+			std::string character = GakuMotion::DetectIdolCharacterCode(faceName);
 			if (character.empty()) character = GakuMotion::DetectIdolCharacterCode(presetName.empty()?actorName:actorName.substr(0,actorName.find(" | GakuActors[")));
-			observations.push_back({actor, id, std::move(character), presetName});
+			observations.push_back({actor, id, std::move(character), presetName, faceName});
 		}
 		// Preserve existing instance-id order for startup and target selection.
 		if (unsorted) std::sort(observations.begin() + first, observations.end(),
@@ -4464,6 +4615,51 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 			core.stageManager.HasCustomizations() && core.PrepareInjection();
 		core.stageManager.SetInjectionEnabled(applyStage, mainCam);
 		core.stageManager.OnLateUpdate(activeActor, dtToPass, g_currentSceneName, mainCam, player.currentTime);
+		const bool rangeAllowed = !GakuMotion::camera_handoff::Requested() &&
+			!GakuMotion::visual_handoff::Requested() && core.InjectionAllowed() && !core.stageStoppedByTransport && core.PrepareInjection();
+		bool hasMountedStage = false;
+		bool hideBackgroundOrNodes = false;
+		float stagePosX = 0.0f, stageFloorY = 0.0f, stagePosZ = 0.0f;
+		if (rangeAllowed)
+		{
+			core.stageManager.ReadCameraRangeInputs(
+				hasMountedStage, hideBackgroundOrNodes, stagePosX, stageFloorY, stagePosZ);
+		}
+		float anchorDist = 0.0f;
+		if (rangeAllowed && (hasMountedStage || core.camera.owned) && mainCam && CameraBridge::IsAlive(mainCam))
+		{
+			GakuMotion::Vector3 camPos{};
+			if (void* camTr = HelperGetComponentTransform(mainCam); camTr && CameraBridge::IsAlive(camTr))
+			{
+				const auto p = g_getWorldPosNative(camTr);
+				camPos = {p.x, p.y, p.z};
+			}
+			else if (core.camera.owned)
+			{
+				camPos = core.camera.desired.position;
+			}
+			anchorDist = std::sqrt(camPos.x * camPos.x + camPos.y * camPos.y + camPos.z * camPos.z);
+			if (core.camera.owned)
+			{
+				const auto d = camPos - core.camera.origin;
+				const float actorDist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+				anchorDist = (std::max)(anchorDist, actorDist);
+			}
+			if (hasMountedStage)
+			{
+				const float dx = camPos.x - stagePosX;
+				const float dy = camPos.y - stageFloorY;
+				const float dz = camPos.z - stagePosZ;
+				const float stageDist = std::sqrt(dx * dx + dy * dy + dz * dz);
+				anchorDist = (std::max)(anchorDist, stageDist);
+			}
+		}
+		const auto rangeReq = rangeAllowed
+			? GakuMotion::StageManager::EvaluateCameraRangeRequest(
+				hasMountedStage, hideBackgroundOrNodes, core.camera.owned, anchorDist)
+			: GakuMotion::StageManager::CameraRangeRequest{};
+		core.stageManager.SyncCameraRange(
+			mainCam, rangeReq.active, rangeReq.targetDistance, rangeReq.disableOcclusion);
 		core.RefreshSceneNodes();
 		if (core.InjectionAllowed() && !core.stageManager.candidatesDiscovered)
 			core.stageManager.RescanCandidates(activeActor); // Read-only discovery while GM stage controls are inactive.
@@ -4933,7 +5129,7 @@ static bool StageOwnsPhotographyBackground()
 {
     const auto& host = GakuMotion::host::api;
     GakuStageSceneOwnershipV1 service{};
-    return host.queryService(host.hostContext, kGakuStageSceneOwnershipService, 1,
+    return host.queryService && host.queryService(host.hostContext, kGakuStageSceneOwnershipService, 1,
         sizeof(service), &service) == GAKU_OK && service.ownsPhotographyBackground &&
         service.ownsPhotographyBackground();
 }
@@ -5180,6 +5376,7 @@ static void MotionTickImpl(const char*& phase)
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
         if (ProtectionOnUnityThread())
         {
+            TickStudio(core);
             phase = "live-equipment";
             LiveEquipmentRuntime::Tick();
             phase = "camera-handoff";
