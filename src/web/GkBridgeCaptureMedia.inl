@@ -109,4 +109,3 @@
 				",\"cached\":" + JBool(cached) +
 				",\"dataUri\":" + (cached && !dataUri.empty() ? JString(dataUri) : "null") + "}");
 		}
-

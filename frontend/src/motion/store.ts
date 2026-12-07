@@ -220,7 +220,7 @@ export class MotionStore {
           ...(nextCoverCache !== null ? { coverCache: nextCoverCache } : {}),
         })
         this.hooks.maybeFinalizeImportSelection(library)
-  
+
       }),
       bridge.on('library.coverReady', ({ key, hasCover, coverDataUri }) =>
         this.hooks.onCoverReady(key, hasCover, coverDataUri),
