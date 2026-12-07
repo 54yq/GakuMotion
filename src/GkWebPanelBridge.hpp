@@ -1812,10 +1812,15 @@ namespace GakuMotion::webpanel
 			int mode = static_cast<int>(settings.mode);
 			int followBehavior = static_cast<int>(settings.followBehavior);
 			int followTarget = static_cast<int>(settings.followTarget);
+			int focusMode = static_cast<int>(settings.studioFocusMode);
 			if (!boolField("enabled", settings.enabled) ||
 				!intField("mode", mode, 0, 2) ||
 				!intField("followBehavior", followBehavior, 0, 1) ||
 				!intField("followTarget", followTarget, 0, 2) ||
+				!intField("followSlotIndex", settings.followSlotIndex, -1, 63) ||
+				!intField("studioFocusMode", focusMode, 0, 3) ||
+				!floatField("studioFocusDistance", settings.studioFocusDistance) ||
+				!boolField("followPlacementYaw", settings.followPlacementYaw) ||
 				!boolField("followActor", settings.followActor) ||
 				!boolField("followGroupCenter", settings.followGroupCenter) ||
 				!boolField("vmdScaleAroundActor", settings.vmdScaleAroundActor) ||
@@ -1839,6 +1844,7 @@ namespace GakuMotion::webpanel
 			settings.mode = static_cast<CameraMode>(mode);
 			settings.followBehavior = static_cast<FollowBehavior>(followBehavior);
 			settings.followTarget = static_cast<CameraFollowTarget>(followTarget);
+			settings.studioFocusMode = static_cast<StudioFocusMode>(focusMode);
 			return true;
 		}
 
@@ -2046,6 +2052,10 @@ namespace GakuMotion::webpanel
 				",\"mode\":" + JNum(static_cast<int>(settings.mode)) +
 				",\"followBehavior\":" + JNum(static_cast<int>(settings.followBehavior)) +
 				",\"followTarget\":" + JNum(static_cast<int>(settings.followTarget)) +
+				",\"followSlotIndex\":" + JNum(settings.followSlotIndex) +
+				",\"studioFocusMode\":" + JNum(static_cast<int>(settings.studioFocusMode)) +
+				",\"studioFocusDistance\":" + JNum(settings.studioFocusDistance) +
+				",\"followPlacementYaw\":" + JBool(settings.followPlacementYaw) +
 				",\"followActor\":" + JBool(settings.followActor) +
 				",\"limitToScene\":" + JBool(settings.limitToScene) +
 				",\"boundsMin\":" + JVec(settings.boundsMin) +

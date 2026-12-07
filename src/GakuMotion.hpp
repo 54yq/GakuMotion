@@ -2892,6 +2892,9 @@ namespace GakuMotion
 				<< ",\n    \"mode\": " << static_cast<int>(s.mode)
 				<< ",\n    \"follow_behavior\": " << static_cast<int>(s.followBehavior)
 				<< ",\n    \"follow_target\": \"" << CameraFollowTargetName(s.followTarget) << '"'
+				<< ",\n    \"follow_slot_index\": " << s.followSlotIndex
+				<< ",\n    \"studio_focus_mode\": " << static_cast<int>(s.studioFocusMode)
+				<< ",\n    \"studio_focus_distance\": " << jsonlite::FormatNumber(s.studioFocusDistance, 6)
 				<< ",\n    \"follow_actor\": " << (s.followActor ? "true" : "false")
 				<< ",\n    \"follow_placement_yaw\": " << (s.followPlacementYaw ? "true" : "false")
 				<< ",\n    \"limit_to_scene\": " << (s.limitToScene ? "true" : "false") << ",\n    \"bounds_min\": ";

@@ -584,6 +584,25 @@ namespace CameraBridge
 		return std::isfinite(value);
 	}
 
+	inline bool RestorePhotographyFocus()
+	{
+		if (!focalPointModified) return true;
+		void* current = nullptr;
+		if (IsAlive(focalOwner) && actCtrlModelField && g_faceRuntime.readField)
+			g_faceRuntime.readField(focalOwner, actCtrlModelField, &current);
+		if (!originalFocalPointSaved || current != focalModel || !modelSetFocalPointMethod || !g_faceRuntime.invoke)
+			return false;
+		void* args[]{&originalFocalPoint};
+		void* exception = nullptr;
+		g_faceRuntime.invoke(modelSetFocalPointMethod, focalModel, args, &exception);
+		float actual{};
+		if (exception || !ReadFocalPoint(focalModel, actual) || std::fabs(actual - originalFocalPoint) > 1e-4f)
+			return false;
+		focalOwner = focalModel = nullptr;
+		originalFocalPointSaved = focalPointModified = false;
+		return true;
+	}
+
 	inline GakuMotion::CaptureRestoreStatus ReleaseVirtualCamerasForHandoff()
 	{
 		GakuMotion::CaptureRestoreStatus result;
@@ -614,15 +633,7 @@ namespace CameraBridge
 		if (focalPointModified)
 		{
 			result.modified = true;
-			void* currentModel = nullptr;
-			if (IsAlive(focalOwner) && actCtrlModelField && g_faceRuntime.readField)
-				g_faceRuntime.readField(focalOwner, actCtrlModelField, &currentModel);
-			if (originalFocalPointSaved && currentModel == focalModel && modelSetFocalPointMethod && g_faceRuntime.invoke)
-			{
-				void* args[]{&originalFocalPoint};
-				void* exception = nullptr;
-				g_faceRuntime.invoke(modelSetFocalPointMethod, focalModel, args, &exception);
-			}
+			(void)RestorePhotographyFocus();
 		}
 		trackedVcams.clear();
 		trackedBrains.clear();
@@ -657,19 +668,8 @@ namespace CameraBridge
 		if (independentDofDisabled.exchange(false, std::memory_order_acq_rel)) result.modified = true;
 		if (focalPointModified)
 		{
-			result.modified=true;
-			void* currentModel=nullptr;
-			if (IsAlive(focalOwner) && actCtrlModelField && g_faceRuntime.readField)
-				g_faceRuntime.readField(focalOwner,actCtrlModelField,&currentModel);
-			if (!originalFocalPointSaved || currentModel!=focalModel || !modelSetFocalPointMethod || !g_faceRuntime.invoke)
-				result.confirmed=false;
-			else
-			{
-				void* args[]{&originalFocalPoint}; void* exception=nullptr;
-				g_faceRuntime.invoke(modelSetFocalPointMethod,focalModel,args,&exception);
-				float actual=0;
-				if (exception || !ReadFocalPoint(focalModel,actual) || std::fabs(actual-originalFocalPoint)>1e-4f) result.confirmed=false;
-			}
+			result.modified = true;
+			if (!RestorePhotographyFocus()) result.confirmed = false;
 		}
 		if (result.confirmed)
 		{
@@ -726,7 +726,12 @@ namespace CameraBridge
 			if (!focalPointModified)
 			{
 				focalOwner=trackedActCtrl; focalModel=trackedModel;
-				originalFocalPointSaved=ReadFocalPoint(focalModel,originalFocalPoint);
+				originalFocalPointSaved = ReadFocalPoint(focalModel, originalFocalPoint);
+				if (!originalFocalPointSaved)
+				{
+					focalOwner = focalModel = nullptr;
+					return;
+				}
 			}
 			focalPointModified=true;
 			void* args[1] = { &focalDistance };
@@ -875,10 +880,66 @@ namespace CameraBridge
 		return match;
 	}
 
+	inline bool ReadStudioFocus(void* camera, GakuMotion::CameraFocusSample& output)
+	{
+		if (!IsAlive(camera) || g_sceneOwner.AllowedContext() != GakuMotion::injection::Context::Photography)
+			return false;
+		ResolvePhotographyFocusController();
+		output = {};
+		if (!ReadFocalPoint(trackedModel, output.profileDepth)) return false;
+		output.locked = focalPointModified && trackedModel == focalModel;
+		output.targetDepth = output.locked ? output.profileDepth : 0.0f;
+		return true;
+	}
+
+	inline float StudioActorDepth(const GakuMotion::CameraController& controller,
+		const GakuMotion::CameraFrame& frame, bool useEyes)
+	{
+		if (!IsAlive(controller.actor)) return 0.0f;
+		const auto point = [&](int bone, GakuMotion::Vector3& position) {
+			void* transform = HelperGetBoneTransform(controller.actor, bone);
+			if (!IsAlive(transform)) return false;
+			const auto value = g_getWorldPosNative(transform);
+			position = {value.x, value.y, value.z};
+			return GakuMotion::CameraFinite(position);
+		};
+		GakuMotion::Vector3 target, left, right;
+		if (useEyes && point(21, left) && point(22, right))
+			target = {(left.x + right.x) * 0.5f, (left.y + right.y) * 0.5f, (left.z + right.z) * 0.5f};
+		else if (!point(GakuMotion::CameraFollowTargetBoneId(GakuMotion::CameraFollowTarget::Head), target)) return 0.0f;
+		const auto delta = target - frame.position;
+		const auto axis = frame.rotation.Normalized().Rotate({0, 0, 1});
+		return delta.x * axis.x + delta.y * axis.y + delta.z * axis.z;
+	}
+
 	inline void ApplyAuxCameraOverrides(void* camera, const GakuMotion::CameraFrame& frame)
 	{
 		// Drive active Cinemachine Virtual Camera Lens with VMD FOV
 		WriteVirtualCamerasFov(camera, frame.fov);
+		auto& core = GakuMotion::Core::Instance();
+		if (g_sceneOwner.AllowedContext() == GakuMotion::injection::Context::Photography)
+		{
+			const auto& controller = Controller();
+			using Mode = GakuMotion::StudioFocusMode;
+			const auto mode = controller.settings.studioFocusMode;
+			if (mode == Mode::Native)
+			{
+				(void)RestorePhotographyFocus();
+				return;
+			}
+			const float depth = mode == Mode::FixedDistance ? controller.settings.studioFocusDistance :
+				StudioActorDepth(controller, frame, mode == Mode::Eyes);
+			if (std::isfinite(depth) && depth >= 0.05f && depth <= 100.0f)
+			{
+				WritePhotographyDoFFocalPoint(depth);
+				return;
+			}
+			if (mode == Mode::Head)
+			{
+				(void)RestorePhotographyFocus();
+				return;
+			}
+		}
 
 		// Drive Photography DoF Focal Point from VMD camera distance
 		float focalDistance = 0.0f;
@@ -917,8 +978,7 @@ namespace CameraBridge
 			}
 		}
 
-		auto& liveCore = GakuMotion::Core::Instance();
-		if (liveCore.liveTakeoverActive) TraceCameraFocus(camera);
+		if (core.liveTakeoverActive) TraceCameraFocus(camera);
 		else if (focalDistance >= 0.2f && focalDistance <= 50.0f)
 			WritePhotographyDoFFocalPoint(focalDistance);
 	}
@@ -996,6 +1056,64 @@ namespace CameraBridge
 		setSize(cameraSelf, frame.orthographicSize);
 		setFov(cameraSelf, frame.fov);
 	}
+
+	using ReadSensorSize = void (*)(void*, float*);
+	inline GetBool getPhysicalProjection = nullptr;
+	inline GetFloat getFocalLength = nullptr, getGateFittedFov = nullptr;
+	inline ReadSensorSize getSensorSize = nullptr;
+	inline const void* getProjectionMatrix = nullptr;
+
+	inline void ResolveProjectionAccess(void* klass, ResolveIcall resolve)
+	{
+		if (!nativeSelf) return;
+		const auto api = GroundShadowProbeBootstrap::Resolve(g_gameAssembly);
+		const auto& metadata = api.method;
+		void* vector2 = FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Vector2");
+		void* matrix = FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Matrix4x4");
+		if (metadata.Find(klass, "get_usePhysicalProperties_Injected", true, {0x02}, {{0x18}}))
+			getPhysicalProjection = reinterpret_cast<GetBool>(ResolveCameraIcall(resolve,
+				"UnityEngine.Camera::get_usePhysicalProperties_Injected(System.IntPtr)"));
+		if (metadata.Find(klass, "get_focalLength_Injected", true, {0x0c}, {{0x18}}))
+			getFocalLength = reinterpret_cast<GetFloat>(ResolveCameraIcall(resolve,
+				"UnityEngine.Camera::get_focalLength_Injected(System.IntPtr)"));
+		if (metadata.Find(klass, "GetGateFittedFieldOfView_Injected", true, {0x0c}, {{0x18}}))
+			getGateFittedFov = reinterpret_cast<GetFloat>(ResolveCameraIcall(resolve,
+				"UnityEngine.Camera::GetGateFittedFieldOfView_Injected(System.IntPtr)"));
+		uint32_t alignment = 0;
+		if (vector2 && api.valueSize && api.valueSize(vector2, &alignment) == sizeof(float) * 2 &&
+			metadata.Find(klass, "get_sensorSize_Injected", true, {0x01}, {{0x18}, {0x11, vector2, true}}))
+			getSensorSize = reinterpret_cast<ReadSensorSize>(ResolveCameraIcall(resolve,
+				"UnityEngine.Camera::get_sensorSize_Injected(System.IntPtr,UnityEngine.Vector2&)"));
+		if (matrix && api.valueSize && api.valueSize(matrix, &alignment) == sizeof(float) * 16)
+			getProjectionMatrix = metadata.Find(klass, "get_projectionMatrix", false, {0x11, matrix}, {});
+	}
+
+	inline bool ReadProjection(void* camera, GakuMotion::CameraProjectionSample& out)
+	{
+		if (!getPhysicalProjection || !getFocalLength || !getSensorSize || !getGateFittedFov || !IsAlive(camera)) return false;
+		void* self = Self(camera);
+		if (!self) return false;
+		out.physical = getPhysicalProjection(self);
+		out.focalLengthMm = getFocalLength(self);
+		out.gateFittedFov = getGateFittedFov(self);
+		float sensor[2]{};
+		getSensorSize(self, sensor);
+		out.sensorWidthMm = sensor[0];
+		out.sensorHeightMm = sensor[1];
+		if (getProjectionMatrix && g_faceRuntime.invoke && g_safeBones.unbox && !getOrthographic(self))
+		{
+			void* ex = nullptr;
+			void* boxed = g_faceRuntime.invoke(getProjectionMatrix, camera, nullptr, &ex);
+			if (const auto* matrix = boxed && !ex ? static_cast<const float*>(g_safeBones.unbox(boxed)) : nullptr)
+			{
+				out.projectionFov = std::isfinite(matrix[5]) && matrix[5] > 0.0f ?
+					2.0f * std::atan(1.0f / matrix[5]) * 180.0f / 3.14159265f : 0.0f; // Unity Matrix4x4 m11
+			}
+		}
+		return std::isfinite(out.focalLengthMm) && out.focalLengthMm > 0 && std::isfinite(out.gateFittedFov) &&
+			std::isfinite(out.sensorWidthMm) && out.sensorWidthMm > 0 && std::isfinite(out.sensorHeightMm) && out.sensorHeightMm > 0;
+	}
+
 
 	inline bool Read(void* camera, void* transform, GakuMotion::CameraFrame& frame)
 	{
@@ -1565,6 +1683,7 @@ namespace CameraBridge
 		                                                 "UnityEngine.Camera::get_orthographicSize_Injected(System.IntPtr)"));
 		getOrthographic = reinterpret_cast<GetBool>(resolveCall("UnityEngine.Camera::get_orthographic()",
 		                                                        "UnityEngine.Camera::get_orthographic_Injected(System.IntPtr)"));
+		ResolveProjectionAccess(klass, resolve);
 		bool complete = true;
 		complete &= RequireDependency("UnityEngine.Camera class", klass);
 		complete &= RequireDependency("UnityEngine.Object class", object);
@@ -1871,6 +1990,8 @@ namespace CameraBridge
 		c.fnAlive = IsAlive;
 		c.fnWrite = Write;
 		c.fnRead = Read;
+		c.fnReadProjection = ReadProjection;
+		c.fnReadFocus = ReadStudioFocus;
 		c.fnReleaseVcam = ReleaseVirtualCameras;
 		c.fnReleaseVcamForCapture = ReleaseVirtualCamerasForCapture;
 		c.fnReleaseVcamForHandoff = ReleaseVirtualCamerasForHandoff;
