@@ -283,6 +283,8 @@ namespace GakuMotion
 		}
 
 		// 面部表情默认基线与动态让位
+		const auto* nativeFace = root.FindPath("facial.native_pipeline");
+		facialNativePipeline = nativeFace && nativeFace->IsBool() && nativeFace->boolValue;
 		if (const jsonlite::Value* facial = root.Find("facial"))
 		{
 			if (const jsonlite::Value* fitted = facial->Find("miku_mouth_fit"))

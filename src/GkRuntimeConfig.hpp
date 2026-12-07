@@ -104,6 +104,7 @@ namespace GakuMotion
 		std::string overrideMotionFile; // 可选自定义曲目覆盖文件
 
 		// ---- 面部表情默认基线与动态让位 ----
+		bool facialNativePipeline{false}; // Opt-in until the native face ordering is verified in game.
 		int facialEnableBaseline{-1}; // 三态：-1 未设置(默认开启), 0 关, 1 开
 		int facialMikuMouthFit{-1}; // Missing preserves session; fresh controller/config default is on.
 		int facialMikuEyeFit{-1}; // Published eye/brow profile; missing preserves session, fresh default is on.
