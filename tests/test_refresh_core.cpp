@@ -32,6 +32,7 @@
 #include "GkLiveAspectProjection.hpp"
 #include "GakuMotionActorRelease.h"
 #ifdef _WIN32
+#include "GkCsharpImport.hpp"
 #endif
 
 #include <cmath>
