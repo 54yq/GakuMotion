@@ -11,6 +11,7 @@
 #include "GkWebPanelBridge.hpp"
 #include "GkWicCover.hpp"
 #include "GakuScreenshot.h"
+#include "GakuLanguage.h"
 #include <condition_variable>
 #include <shellapi.h>
 #include "GkLog.hpp"
@@ -163,6 +164,7 @@ namespace
 	MotionHostContext g_hostContext{};
 	std::mutex g_lifecycleMutex;
 	GakuMotion::audio::AudioPluginClient g_audioPlugin;
+	GakuMotion::TrackCoverCache g_trackCoverCache;
 	std::mutex g_audioProbeMutex;
 	bool g_usingPluginAudio = false;
 	bool g_pluginInitialized = false;
@@ -3113,6 +3115,7 @@ void MotionShutdown(void*)
 		g_hostContext.logInfo("[GakuMotion] Plugin shut down.");
 	}
 	ResetRecording();
+	g_trackCoverCache.Stop();
 	g_audioPlugin.BindHost(nullptr);
 	g_pluginInitialized = false;
 }

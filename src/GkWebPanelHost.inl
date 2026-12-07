@@ -403,9 +403,36 @@
 		return GakuMotion::cover::LoadCoverAsDataUri(GakuMotion::MotionPathFromUtf8(pathUtf8), 1024);
 	}
 
+	std::string WebPanelLanguage()
+	{
+		GakuLanguageServiceV1 service{};
+		if (GakuMotion::host::Query(GAKU_SERVICE_LANGUAGE, service) != GAKU_OK || !service.getLanguage) return {};
+		GakuUiLanguageV1 result{GAKU_LANGUAGE_VERSION, sizeof(GakuUiLanguageV1), 0, 0};
+		if (service.getLanguage(sizeof(result), &result) != GAKU_OK || result.abiVersion != GAKU_LANGUAGE_VERSION)
+			return {};
+		switch (result.language)
+		{
+		case GAKU_LANGUAGE_ENGLISH: return "en";
+		case GAKU_LANGUAGE_SIMPLIFIED_CHINESE: return "zh-CN";
+		case GAKU_LANGUAGE_TRADITIONAL_CHINESE: return "zh-TW";
+		case GAKU_LANGUAGE_JAPANESE: return "ja";
+		default: return {};
+		}
+	}
+
 	GakuMotion::webpanel::HostHooks MakeWebPanelHooks()
 	{
 		GakuMotion::webpanel::HostHooks hooks;
+		g_trackCoverCache.Configure(WebPanelGetTrackCoverDataUri);
+		hooks.language = WebPanelLanguage;
+		hooks.queryTrackCoverAsync = [](const std::string& key, const std::string& dir, std::string& uri, bool& pending) {
+			return g_trackCoverCache.QueryOrEnqueue(key, dir, uri, pending);
+		};
+		hooks.drainReadyCovers = [](size_t limit) { return g_trackCoverCache.DrainCompleted(limit); };
+		hooks.invalidateTrackCover = [](const std::string& key) {
+			if (key.empty()) g_trackCoverCache.InvalidateAll();
+			else g_trackCoverCache.Invalidate(key);
+		};
 		hooks.assetsDirs = WebPanelAssetsDirs;
 		hooks.openLibraryFolder = WebPanelOpenLibraryFolder;
 		hooks.beginWebFileDialog = WebPanelBeginFileDialog;

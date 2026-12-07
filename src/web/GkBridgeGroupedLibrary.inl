@@ -89,7 +89,7 @@
 			if (key.empty() && directory.empty())
 				return CmdResult::Err("invalid_params", "key or directory is required");
 
-			std::string resolvedDir;
+			std::string resolvedKey, resolvedDir;
 			bool hasCoverHint = false;
 			{
 				std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
@@ -98,6 +98,7 @@
 					if ((!key.empty() && entry.name == key) ||
 						(!directory.empty() && entry.dir == directory))
 					{
+						resolvedKey = entry.name;
 						resolvedDir = entry.dir;
 						hasCoverHint = entry.hasCover || entry.hasAudio;
 						break;
@@ -108,11 +109,14 @@
 				return CmdResult::Err("not_found", "Track not found in library");
 
 			std::string dataUri;
-			if (hasCoverHint && hooks_.getTrackCoverDataUri)
+			bool pending = false;
+			if (hasCoverHint && hooks_.queryTrackCoverAsync)
+				hooks_.queryTrackCoverAsync(resolvedKey, resolvedDir, dataUri, pending);
+			else if (hasCoverHint && hooks_.getTrackCoverDataUri)
 				dataUri = hooks_.getTrackCoverDataUri(resolvedDir);
 			return CmdResult::Ok("{\"hasCover\":" + JBool(!dataUri.empty()) +
 				",\"coverDataUri\":" + JString(dataUri) +
-				",\"pending\":false}");
+				",\"pending\":" + JBool(pending) + "}");
 		}
 
 		CmdResult LibrarySetCover(const jsonlite::Value& params)
@@ -143,6 +147,7 @@
 					return CmdResult::Err("not_found", error);
 				return CmdResult::Err("failed", error.empty() ? "Failed to save track cover" : error);
 			}
+			if (hooks_.invalidateTrackCover) hooks_.invalidateTrackCover(key);
 			uint64_t rev = 0;
 			{
 				std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);

@@ -25,6 +25,7 @@
 #include "../include/GakuWebPanel.h"
 #include "GakuMotion.hpp"
 #include "GkPortraitCache.hpp"
+#include "GkCoverCache.hpp"
 #include "GkWicCover.hpp"
 #include "GkLiveActorPropPolicy.hpp"
 #include "GkJsonLite.hpp"
@@ -181,6 +182,8 @@ namespace GakuMotion::webpanel
 	};
 
 
+	using AsyncTrackCoverResult = CompletedTrackCover;
+
 	struct HostHooks
 	{
 		// Ordered asset-directory candidates supplied by the plugin (the plugin
@@ -197,6 +200,10 @@ namespace GakuMotion::webpanel
 		std::function<DropPeek()> dropPeek;
 		std::function<DropBatch()> dropConsume;
 		std::function<AppearanceInfo()> appearance;
+		std::function<std::string()> language;
+		std::function<bool(const std::string&, const std::string&, std::string&, bool&)> queryTrackCoverAsync;
+		std::function<std::vector<AsyncTrackCoverResult>(size_t)> drainReadyCovers;
+		std::function<void(const std::string&)> invalidateTrackCover;
 		std::function<AudioProbeView(const std::string&, bool)> probeAudio;
 		std::function<std::string(const std::string&)> getTrackCoverDataUri;
 		std::function<std::string(const std::string&)> readImagePreviewDataUri;
@@ -268,7 +275,7 @@ namespace GakuMotion::webpanel
 		"playlist.changed", "actors.changed", "camera.changed", "stage.changed",
 		"stage.nodesChanged", "clock.changed", "audioEffect.changed", "formation.changed", "studio.changed", "experiments.changed",
 		"facial.changed", "position.changed", "settings.changed",
-		"import.progress", "appearance.changed", "bridge.closed",
+		"import.progress", "appearance.changed", "language.changed", "library.coverReady", "bridge.closed",
 		"gaze.changed", "bone.changed", "sole.changed", "solePitch.changed",
 	};
 
@@ -631,6 +638,7 @@ namespace GakuMotion::webpanel
 			{
 				std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
 				if (core_.libraryScan.valid()) return CmdResult::Ok("{\"started\":false}");
+				if (hooks_.invalidateTrackCover) hooks_.invalidateTrackCover("");
 				core_.QueueGui({GuiAction::Refresh});
 				return CmdResult::Ok("{\"started\":true}");
 			}
@@ -1952,6 +1960,15 @@ namespace GakuMotion::webpanel
 
 		// ---- snapshot serializers (caller holds stateMutex) ------------------------
 
+		std::string HostLanguage() const
+		{
+			const auto language = hooks_.language ? hooks_.language() : "";
+			if (language == "zh-Hans") return "zh-CN";
+			if (language == "zh-Hant") return "zh-TW";
+			if (language == "en" || language == "ja" || language == "zh-CN" || language == "zh-TW") return language;
+			return "zh-CN";
+		}
+
 		std::string BuildHello() const
 		{
 			std::string methods = "[";
@@ -1970,6 +1987,7 @@ namespace GakuMotion::webpanel
 			events += "]";
 			return "{\"protocol\":1,\"sessionId\":" + JNum(static_cast<double>(sessionId_)) +
 				",\"pluginVersion\":" + JString(hooks_.pluginVersion) +
+				",\"language\":" + JString(HostLanguage()) +
 				",\"supportedMethods\":" + methods + ",\"supportedEvents\":" + events + "}";
 		}
 
@@ -2526,7 +2544,7 @@ namespace GakuMotion::webpanel
 			if (hooks_.appearance) info = hooks_.appearance();
 			return "{\"theme\":" + JNum(info.theme) +
 				",\"uiScale\":" + JNum(info.uiScale) +
-				",\"dpiScale\":1,\"scaleLimited\":false}";
+				",\"dpiScale\":1,\"scaleLimited\":false,\"language\":" + JString(HostLanguage()) + "}";
 		}
 
 		std::string BuildSnapshotLocked()
@@ -2555,7 +2573,8 @@ namespace GakuMotion::webpanel
 				",\"sole\":" + SoleJsonLocked() +
 				",\"solePitch\":" + SolePitchJsonLocked() +
 				",\"experiments\":" + ExperimentsJsonLocked() +
-				",\"clock\":" + ClockJsonLocked() + ",\"audioEffect\":" + CachedAudioEffectJson() + "}";
+				",\"clock\":" + ClockJsonLocked() + ",\"audioEffect\":" + CachedAudioEffectJson() +
+				",\"language\":" + JString(HostLanguage()) + "}";
 		}
 
 		// ---- UI tick: async polling + change events -------------------------------
@@ -2586,6 +2605,8 @@ namespace GakuMotion::webpanel
 			lastClock_.clear();
 			lastClockMeta_.clear();
 			lastAudioEffect_.clear();
+			lastLanguage_.clear();
+			lastCoverImportKey_.clear();
 			lastAudioEffectRead_ = {};
 			lastClockEmit_ = {};
 			lastStageNodes_.clear();
@@ -2637,6 +2658,7 @@ namespace GakuMotion::webpanel
 				facial, position, importProgress, appearance,
 				gaze, bone, sole, solePitch, experiments, formation, studio, clock, clockMeta;
 			int physicsBackend = 0;
+			std::string coverImportKey;
 			bool injectionAllowed = false;
 			bool scrubbing = false;
 			float scrubTime = 0.0f;
@@ -2664,6 +2686,7 @@ namespace GakuMotion::webpanel
 				facial = FacialJsonLocked();
 				position = PositionJsonLocked();
 				importProgress = ImportProgressJsonLocked();
+				coverImportKey = core_.importProgress.importedKey;
 				physicsBackend = core_.guiPhysicsBackend.load();
 				gaze = GazeJsonLocked();
 				bone = BoneJsonLocked();
@@ -2715,6 +2738,17 @@ namespace GakuMotion::webpanel
 			if (importProgress != "null")
 				emitChanged("import.progress", importProgress, lastImportProgress_);
 			emitChanged("appearance.changed", appearance, lastAppearance_);
+			emitChanged("language.changed", "{\"language\":" + JString(HostLanguage()) + "}", lastLanguage_);
+			if (coverImportKey != lastCoverImportKey_)
+			{
+				lastCoverImportKey_ = std::move(coverImportKey);
+				if (!lastCoverImportKey_.empty() && hooks_.invalidateTrackCover)
+					hooks_.invalidateTrackCover(lastCoverImportKey_);
+			}
+			if (hooks_.drainReadyCovers)
+				for (const auto& cover : hooks_.drainReadyCovers(4))
+					Emit("library.coverReady", "{\"key\":" + JString(cover.key) +
+						",\"hasCover\":" + JBool(cover.hasCover) + ",\"coverDataUri\":" + JString(cover.coverDataUri) + "}");
 			emitChanged("gaze.changed", gaze, lastGaze_);
 			emitChanged("bone.changed", bone, lastBone_);
 			emitChanged("sole.changed", sole, lastSole_);
@@ -2810,7 +2844,7 @@ namespace GakuMotion::webpanel
 		bool lastPermissionAllowed_{false};
 		uint64_t lastInjectionSession_{0};
 		std::chrono::steady_clock::time_point lastPlayerEmit_{};
-		std::string lastClock_, lastClockMeta_, lastAudioEffect_;
+		std::string lastClock_, lastClockMeta_, lastAudioEffect_, lastLanguage_, lastCoverImportKey_;
 		std::optional<std::string> cachedAudioEffectJson_;
 		std::chrono::steady_clock::time_point lastClockEmit_{}, lastAudioEffectRead_{};
 
