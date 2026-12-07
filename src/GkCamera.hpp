@@ -79,6 +79,19 @@ namespace GakuMotion
 
 	static_assert(sizeof(CameraFrame) == 40);
 
+	struct CameraProjectionSample
+	{
+		bool physical{false};
+		float focalLengthMm{0}, sensorWidthMm{0}, sensorHeightMm{0};
+		float gateFittedFov{0}, projectionFov{0};
+	};
+
+	struct CameraFocusSample
+	{
+		float targetDepth{0}, profileDepth{0}, aperture{0};
+		bool locked{false}, overrideState{false};
+	};
+
 	class CameraTrack
 	{
 	public:
@@ -348,6 +361,8 @@ namespace GakuMotion
 		bool (*fnFollowTarget)(void*, CameraFollowTarget, Vector3&){nullptr};
 		// World position of the camera currently rendering (game or plugin owned).
 		bool (*fnCameraPosition)(Vector3&){nullptr};
+	bool (*fnReadProjection)(void*, CameraProjectionSample&){nullptr};
+	bool (*fnReadFocus)(void*, CameraFocusSample&){nullptr};
 		void (*fnReleaseVcam)(bool){nullptr};
 		// Includes virtual-camera/brain/focus mutations beyond CameraFrame.
 		CaptureRestoreStatus (*fnReleaseVcamForCapture)(){nullptr};

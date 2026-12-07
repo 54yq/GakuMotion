@@ -13,6 +13,7 @@ namespace GakuMotion
 		int instanceId{0};
 		std::string character;
 		std::string displayName; // Optional name from the independent actor preset.
+		std::string faceName;
 	};
 	inline std::string GakuActorsPresetName(const std::string& name)
 	{

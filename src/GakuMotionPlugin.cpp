@@ -35,6 +35,9 @@
 #include <cstddef>
 #include "GkFaceRuntime.hpp"
 #include "GkLiveEquipment.hpp"
+#include "GakuMotionDiagnostics.h"
+#include "GakuPluginMetadata.h"
+#include "plugin/GkAutoToolsAdapter.hpp"
 #include "GkBurstBridgeClient.hpp"
 #include "GkBurstBridgeMultiClient.hpp"
 #include "GkLiveProbeSummary.hpp"
@@ -300,6 +303,7 @@ namespace
 	struct FollowerPhysics
 	{
 		GakuMotion::FallbackPhysics fallback;
+		GakuPhysicsDiagnosticSnapshot diagnostic{};
 		void* actor{};
 		uint64_t bindingGeneration{};
 		int backend{-1}, frame{-1}, seeks{-1}, actual{};
@@ -327,7 +331,8 @@ namespace
 		if (!g_followerBridge.Clear(index))
 		{ g_capturePhysicsUnconfirmed = true; return false; }
 		slot = FollowerPhysics{};
-		GakuMotion::Core::Instance().followerPhysicsStatus[index].clear();
+		auto& statuses = GakuMotion::Core::Instance().followerPhysicsStatus;
+		if (index < statuses.size()) statuses[index].clear();
 		return true;
 	}
 	bool RestoreFollowerPhysics()
@@ -422,6 +427,9 @@ namespace
 					return;
 				}
 				slot.actor = actor; slot.bindingGeneration = follower.bindingGeneration; slot.backend = requested;
+				slot.diagnostic.version = GAKU_PHYSICS_DIAGNOSTICS_VERSION;
+				slot.diagnostic.size = sizeof(slot.diagnostic);
+				slot.diagnostic.actor = reinterpret_cast<uintptr_t>(actor);
 				slot.quartz = quartz; slot.diagnostics = diagnostics;
 			}
 			slot.frame = frame; slot.seeks = core.player.SeekCount(); slot.time = player.currentTime;
@@ -1831,6 +1839,52 @@ static void ResetPlacementDynamicBone(void* actor)
 #include "GkStageLoadOverride.hpp"
 #include "plugin/GkPluginNativeQuartz.inl"
 #include "plugin/GkPluginLiveEquipment.inl"
+
+	std::atomic<bool> g_autoToolsShuttingDown{false};
+	std::mutex g_autoToolsAdapterMutex;
+	std::shared_ptr<GakuMotion::autotools::Adapter> g_autoToolsAdapter;
+
+	std::shared_ptr<GakuMotion::autotools::Adapter> EnsureAutoToolsAdapter()
+	{
+		std::lock_guard<std::mutex> lock(g_autoToolsAdapterMutex);
+		if (g_autoToolsShuttingDown.load(std::memory_order_acquire)) return {};
+		if (!g_autoToolsAdapter)
+		{
+			GakuMotion::autotools::AdapterHooks hooks;
+			hooks.queryService = [](const char* name, uint32_t version, uint32_t size, void* out) -> GakuStatus
+			{
+				if (!GakuMotion::host::api.queryService || !GakuMotion::host::api.hostContext)
+					return GAKU_E_UNAVAILABLE;
+				return GakuMotion::host::api.queryService(GakuMotion::host::api.hostContext, name, version, size, out);
+			};
+			hooks.isShuttingDown = []() -> bool
+			{
+				return g_autoToolsShuttingDown.load(std::memory_order_acquire);
+			};
+			hooks.logInfo = [](const char* msg)
+			{
+				if (msg) GakuMotion::host::Info("%s", msg);
+			};
+			hooks.logWarn = [](const char* msg)
+			{
+				if (msg) GakuMotion::host::Warn("%s", msg);
+			};
+			hooks.readFootGroundingStatus = [] { return GakuMotion::Core::Instance().ReadFootGroundingStatusJson(); };
+			g_autoToolsAdapter = std::make_shared<GakuMotion::autotools::Adapter>(std::move(hooks));
+		}
+		return g_autoToolsAdapter;
+	}
+
+	void ShutdownAutoToolsAdapter()
+	{
+		g_autoToolsShuttingDown.store(true, std::memory_order_release);
+		std::shared_ptr<GakuMotion::autotools::Adapter> adapter;
+		{
+			std::lock_guard<std::mutex> lock(g_autoToolsAdapterMutex);
+			adapter = std::move(g_autoToolsAdapter);
+		}
+		if (adapter) adapter->Shutdown();
+	}
 #include "GkStageLightingRuntime.hpp"
 #include "GkNativeLiveRuntime.hpp"
 #include "GkPageObservation.hpp"
@@ -4771,6 +4825,7 @@ void MotionShutdown(void*)
 	auto& core = GakuMotion::Core::Instance();
 	std::lock_guard<std::recursive_mutex> stateLock(core.stateMutex);
 	if (g_costumeCapture.Opened()) FinishCostumeCapture(core, "shutdown", false);
+	ShutdownAutoToolsAdapter();
 	core.SetControlActive(false);
 	core.WaitForLibraryRefresh();
 	core.libraryTempo.Wait();
@@ -4988,6 +5043,7 @@ static GakuStatus PublishActorReleaseApi()
 }
 
 #include "plugin/GkPluginControlServices.inl"
+#include "plugin/GkPluginDiagnostics.inl"
 
 GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 {
@@ -5023,11 +5079,16 @@ GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 
 	g_audioPlugin.BindHost(&GakuMotion::host::api);
 	if (!InitializeMotion()) return GAKU_E_INTERNAL;
+	g_autoToolsShuttingDown.store(false, std::memory_order_release);
 	GakuMotion::Core::Instance().SetControlActive(true);
 	const auto controlStatus = PublishControlApi();
 	if (controlStatus != GAKU_OK) MotionLogWarn("[GakuMotion] Control API v0 unavailable (%d)", controlStatus);
 	const auto controlV1Status = PublishControlV1Api();
 	if (controlV1Status != GAKU_OK) MotionLogWarn("[GakuMotion] Control API v1 unavailable (%d)", controlV1Status);
+	const auto diagnosticsStatus = PublishDiagnosticsApi();
+	if (diagnosticsStatus != GAKU_OK) MotionLogWarn("[GakuMotion] Diagnostics API v1 unavailable (%d)", diagnosticsStatus);
+	const auto actorStatus = PublishActorApi();
+	if (actorStatus != GAKU_OK) MotionLogWarn("[GakuMotion] Selected actor API unavailable (%d)", actorStatus);
 	const auto sceneNodeStatus = PublishSceneNodesApi();
 	if (sceneNodeStatus != GAKU_OK) MotionLogWarn("[GakuMotion] Scene nodes API unavailable (%d)", sceneNodeStatus);
 	const auto clockStatus = PublishRecordingClock();
@@ -5109,6 +5170,7 @@ static void MotionTickImpl(const char*& phase)
 		// Also restore at the next tick if the pipeline inlined its end event.
 		phase = "release-projection";
 		if (CameraBridge::OnUnityThread()) LiveAspectPreview::ReleaseProjection();
+		if (auto adapter = EnsureAutoToolsAdapter()) adapter->OnTick();
 		phase = "resolve-types";
 		ResolveDeferredManagedTypes();
 		StageLoader::ResolveDeferredTypeObjects();
@@ -5821,5 +5883,55 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_Query(
 		MotionActivate, MotionRuntimeReady, MotionTick, MotionActorTick,
 		RenderGmlMotion, MotionShutdown};
 	*output = descriptor;
+	return GAKU_OK;
+}
+
+extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
+	uint32_t requestedAbi, uint32_t outputSize, GakuPluginMetadataV1* output)
+{
+	if (requestedAbi != GAKU_METADATA_ABI_VERSION) return GAKU_E_VERSION;
+	if (!output) return GAKU_E_INVALID_ARGUMENT;
+	if (outputSize < sizeof(GakuPluginMetadataV1)) return GAKU_E_SIZE;
+
+	static const GakuPluginLocalizedTextV1 kLocalizedSummaries[] = {
+		{"en", "Custom VMD/motion playback, facial retargeting, camera, and stage studio plugin for GakuLoader."},
+		{"zh-Hans", "适用于 GakuLoader 的自定义 VMD/动作回放、表情重定向、镜头与舞台摄影棚插件。"},
+		{"zh-Hant", "適用於 GakuLoader 的自訂 VMD/動作回放、表情重定向、鏡頭與舞台攝影棚外掛。"},
+		{"ja", "GakuLoader 向けのカスタム VMD・モーション再生、表情リターゲット、カメラおよびステージスタジオプラグイン。"},
+	};
+	static const GakuPluginDependencyV1 kDependencies[] = {
+		{"gakuaudio", "GakuAudio", ">=0.1.0", GAKU_DEPENDENCY_OPTIONAL, 0u},
+	};
+	static const char* const kAuxiliaryDlls[] = {
+		"GakuBurstBridge.dll",
+		"GakuMotion.VmdImporter.Native.dll",
+	};
+
+	const GakuPluginMetadataV1 metadata{
+		GAKU_METADATA_ABI_VERSION,
+		sizeof(GakuPluginMetadataV1),
+		"crested-ezios",
+		0u,
+		0u,
+		nullptr,
+		"",
+		"beta",
+		"Custom VMD/motion playback, facial retargeting, camera, and stage studio plugin for GakuLoader.",
+		static_cast<uint32_t>(std::size(kLocalizedSummaries)),
+		0u,
+		kLocalizedSummaries,
+		"https://github.com/crested-ezios/GakuMotion",
+		"https://github.com/crested-ezios/GakuMotion/releases",
+		"https://github.com/crested-ezios/GakuMotion/issues",
+		"MIT",
+		"1.1.0",
+		static_cast<uint32_t>(std::size(kDependencies)),
+		0u,
+		kDependencies,
+		static_cast<uint32_t>(std::size(kAuxiliaryDlls)),
+		0u,
+		kAuxiliaryDlls,
+	};
+	*output = metadata;
 	return GAKU_OK;
 }
