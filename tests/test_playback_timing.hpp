@@ -389,7 +389,7 @@ static void TestPlaybackTiming()
 		controller.ApplyMotionToBinding(binding, clip, 0, 0);
 		const Quaternion hipsWorldBefore = World(&hips), chestWorldBefore = World(&chest);
 		Check(QuatNear(hips.local, hipsLocal), "no facing correction leaves the gkclip local untouched");
-		controller.SetInitialYaw(-90.0f);
+		controller.SetInitialYawDegrees(-90.0f);
 		controller.ApplyMotionToBinding(binding, clip, 0, 0);
 		const Quaternion turn = Quaternion::FromEulerDegreesXYZ(0, -90, 0);
 		Check(QuatNear(World(&hips), turn * hipsWorldBefore), "hips world rotation is pre-multiplied by world yaw");

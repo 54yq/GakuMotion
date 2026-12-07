@@ -91,6 +91,14 @@ namespace GakuMotion
 		ctx.initialPositionNotice = initialPositionNotice;
 		ctx.facialWeightsNotice = facialWeightsNotice;
 		ctx.fnSaveFacialWeights = [](void* self) { static_cast<Core*>(self)->QueueGui({GuiAction::SaveFacialWeights}); };
+		ctx.footGroundingSettings = footGroundingSettings;
+		ctx.footGroundingNotice = footGroundingNotice;
+		ctx.fnSetFootGrounding = [](void* self, const foot_grounding::Settings& settings)
+		{
+			GuiCommand command{GuiAction::FootGroundingSettings};
+			command.footGroundingSettings = settings;
+			static_cast<Core*>(self)->QueueGui(std::move(command));
+		};
 		ctx.soleSettings = soleSettings;
 		ctx.soleSnapshot = soleSnapshot;
 		ctx.soleNotice = soleNotice;

@@ -34,6 +34,7 @@
 #include "GkBgmSuppression.hpp"
 #include <cstddef>
 #include "GkFaceRuntime.hpp"
+#include "GkLiveEquipment.hpp"
 #include "GkBurstBridgeClient.hpp"
 #include "GkBurstBridgeMultiClient.hpp"
 #include "GkLiveProbeSummary.hpp"
@@ -354,6 +355,36 @@ namespace
 		return clean;
 	}
 
+	bool WantsNativeQuartz(const GakuMotion::Core& core, const GakuMotion::IdolController& controller, int frame)
+	{
+		return frame >= 0 && core.config.nativeQuartzHelpers &&
+			controller.auxDriveMode == GakuMotion::kAuxNormal && !core.player.scrubbing;
+	}
+
+	bool CurrentNativeQuartzOutput(const GakuMotion::IdolBoneBinding& binding, int frame)
+	{
+		const auto& core = GakuMotion::Core::Instance();
+		if (binding.animatorWasDisabled || binding.animatorControllerDetached) return false;
+		if (binding.actor == core.player.controller.targetActor)
+		{
+			return WantsNativeQuartz(core, core.player.controller, frame) &&
+				g_physicsActor == binding.actor && g_physicsMotionGeneration == core.loadedMotionGeneration &&
+				g_physicsSeeks == core.player.SeekCount() &&
+				g_burstBridge.HasNativeQuartzOutput(binding, frame);
+		}
+		const auto& followers = core.ensemble.Followers();
+		for (size_t i = 0; i < followers.size() && i < g_followerPhysics.size(); ++i)
+		{
+			const auto& follower = followers[i];
+			const auto& slot = g_followerPhysics[i];
+			if (follower.active && follower.player && slot.actor == binding.actor &&
+				slot.bindingGeneration == follower.bindingGeneration && slot.seeks == core.player.SeekCount() &&
+				WantsNativeQuartz(core, follower.player->controller, frame))
+				return g_followerBridge.HasNativeQuartzOutput(i, binding, frame);
+		}
+		return false;
+	}
+
 	void DispatchFollowerPhysics(GakuMotion::Core& core, void* actor, int frame, bool hasUnityFrame, bool filterSceneForces, bool photography)
 	{
 		const auto& followers = core.ensemble.Followers();
@@ -374,7 +405,8 @@ namespace
             const bool paused = GakuMotion::live_physics_clock::IsTransportPaused(
                 core.liveTakeoverActive, core.player.state == GakuMotion::PlaybackState::Paused);
             const int requested = paused ? 0 : photography ? 2 : core.config.secondaryPhysicsBackend;
-            const bool quartz = !photography && core.config.beforeQuartzExperiment;
+            const bool quartz = requested == 2 && ((!photography && core.config.beforeQuartzExperiment) ||
+                WantsNativeQuartz(core, ctrl, hasUnityFrame ? frame : -1));
             const bool diagnostics = !photography && core.config.sleeveMuscleDiagnostics;
 			if (slot.actor != actor || slot.bindingGeneration != follower.bindingGeneration || slot.backend != requested ||
 			    slot.quartz != quartz || slot.diagnostics != diagnostics ||
@@ -1787,6 +1819,7 @@ static void ResetPlacementDynamicBone(void* actor)
 			GakuMotion::host::mainThread.isMainThread(GakuMotion::host::mainThread.context);
 	}
 
+#include "plugin/GkNativeFacePipeline.inl"
 #include "GkSceneOwnerRuntime.hpp"
 #include "GkFixedActorLighting.hpp"
 #include "GkExternalStageProfile.hpp"
@@ -1796,6 +1829,8 @@ static void ResetPlacementDynamicBone(void* actor)
 #include "GkExternalStageShadows.hpp"
 #include "GkPhotographyBgm.hpp"
 #include "GkStageLoadOverride.hpp"
+#include "plugin/GkPluginNativeQuartz.inl"
+#include "plugin/GkPluginLiveEquipment.inl"
 #include "GkStageLightingRuntime.hpp"
 #include "GkNativeLiveRuntime.hpp"
 #include "GkPageObservation.hpp"
@@ -1867,6 +1902,7 @@ static void ResetPlacementDynamicBone(void* actor)
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
 		return core.player.state != GakuMotion::PlaybackState::Stopped ||
 			core.camera.owned || core.stageManager.injectionEnabled || LiveActorProps::HasSaved() ||
+			LiveEquipmentRuntime::applied.load(std::memory_order_acquire) ||
 			(core.liveTakeoverFault && core.liveOwnerToken && core.liveOwnerToken == core.liveFaultOwner);
 	}
 
@@ -2728,6 +2764,7 @@ bool InitializeMotion()
 	};
 	g_audioPlugin.SetConfigRoot(GakuMotion::MotionPathFromUtf8(selected.configs));
 	core.Initialize(localRoot, &selected);
+	LiveEquipmentRuntime::Configure(core.configRoot);
 	HelperAudioSetVolume(player.musicVolume);
 	if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][Paths] layout=%s configs=%s motions=%s",
 		selected.managed ? "gakuloader-v1" : "legacy-unmigrated", core.configRoot.c_str(), core.motionsRoot.c_str());
@@ -3128,6 +3165,21 @@ void MotionRuntimeReady(void*)
 	stageApi.fnRestoreStageLighting = NativeLiveRuntime::Restore;
 
 	StageLoader::ResolveReflection(g_gameAssembly);
+	NativeFace::Resolve();
+	if (ctrl.faceApi.Ready())
+	{
+		ctrl.faceApi.getNativeModel = NativeFace::GetModel;
+		ctrl.faceApi.isCurrentNativeModel = NativeFace::IsCurrentModel;
+		ctrl.faceApi.refreshHighlight = NativeFace::RefreshHighlight;
+		ctrl.faceApi.nativeCorrectionSlots = NativeFace::CorrectionSlots;
+		ctrl.faceApi.finishNativeWeights = NativeFace::FinishWeights;
+		ctrl.faceApi.correctNativeEyePitch = NativeFace::CorrectEyePitch;
+	}
+	ctrl.fnHasNativeQuartzOutput = [](const GakuMotion::IdolBoneBinding& binding) {
+		return g_faceUnityFrame && CurrentNativeQuartzOutput(binding, g_faceUnityFrame());
+	};
+	ctrl.fnHasQuartzDriver = HasActiveQuartzDriver;
+	ctrl.fnSolveNativeWaist = SolveNativeWaist;
 	// Metadata inspection only. Live remains denied by the existing policy;
 	// resolving these signatures does not discover or modify a game object.
 	g_liveApi = GakuMotion::live_takeover::Api::Resolve(FindClass, StageLoader::metadata);
@@ -4383,7 +4435,8 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
             const bool paused = GakuMotion::live_physics_clock::IsTransportPaused(
                 core.liveTakeoverActive, player.state == GakuMotion::PlaybackState::Paused);
             const int requested = paused ? 0 : photography ? 2 : core.config.secondaryPhysicsBackend;
-            const bool quartz = !photography && core.config.beforeQuartzExperiment;
+            const bool quartz = requested == 2 && ((!photography && core.config.beforeQuartzExperiment) ||
+                (!recordingPose && WantsNativeQuartz(core, player.controller, unityFrame)));
             const bool diagnostics = !photography && core.config.sleeveMuscleDiagnostics;
 			if (requested != g_physicsBackend || quartz != g_physicsBeforeQuartz ||
 				diagnostics != g_physicsSleeveDiagnostics ||
@@ -4731,6 +4784,7 @@ void MotionShutdown(void*)
 		if(LiveActorClockMvp::active)RestoreActorClockMvp("shutdown");
 		RevokeProtectedInjection();
 	}
+	LiveEquipmentRuntime::Shutdown();
 	GakuMotion::capture::Shutdown();
 	NativeLiveRuntime::Shutdown();
 	StageLoadOverride::Shutdown();
@@ -4757,6 +4811,7 @@ void MotionShutdown(void*)
 	GakuMotion::csharp_import::Shutdown();
 	ClearSecondaryPhysics();
 	if (!g_followerBridge.Shutdown()) g_burstBridge.Shutdown();
+	NativeFace::Shutdown();
 	EyeGazeProbe::Shutdown();
 	BodyShadowProbe::Shutdown();
 	g_bodyShadowProbeAttempted = false;
@@ -4965,6 +5020,9 @@ GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 	g_audioPlugin.BindHost(&GakuMotion::host::api);
 	if (!InitializeMotion()) return GAKU_E_INTERNAL;
 	const auto clockStatus = PublishRecordingClock();
+	const auto equipmentStatus = LiveEquipmentRuntime::Publish();
+	if (equipmentStatus != GAKU_OK)
+		MotionLogWarn("[GakuMotion] Live equipment service unavailable (%d)", equipmentStatus);
 	if (PublishStageMotionInput() != GAKU_OK)
 		MotionLogWarn("[GakuMotion] Stage actor and playback input unavailable");
 	const auto stageStatus = PublishCaptureStageState();
@@ -5047,6 +5105,8 @@ static void MotionTickImpl(const char*& phase)
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
         if (ProtectionOnUnityThread())
         {
+            phase = "live-equipment";
+            LiveEquipmentRuntime::Tick();
             phase = "camera-handoff";
             core.camera.RetryPendingHandoffRelease();
             phase = "external-stage";

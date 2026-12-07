@@ -24,6 +24,12 @@ void MotionRuntimeReady(void*)
 	ctrl.fnCanDriveActor = HelperCanDriveActor;
 	void* timeClass = FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Time");
 	g_faceUnityFrame = reinterpret_cast<int (*)()>(FindMethodPointer(timeClass, "get_frameCount", 0));
+	ctrl.fnHasNativeQuartzOutput = [](const GakuMotion::IdolBoneBinding& binding)
+	{
+		return g_faceUnityFrame && CurrentNativeQuartzOutput(binding, g_faceUnityFrame());
+	};
+	ctrl.fnHasQuartzDriver = HasActiveQuartzDriver;
+	ctrl.fnSolveNativeWaist = SolveNativeWaist;
 	g_unityUnscaledDeltaTime = reinterpret_cast<float (*)()>(FindMethodPointer(timeClass, "get_unscaledDeltaTime", 0));
 	g_unityRenderedFrameCount = reinterpret_cast<int (*)()>(FindMethodPointer(timeClass, "get_renderedFrameCount", 0));
 	CameraBridge::onFrameRenderCompleted = []()
@@ -175,6 +181,16 @@ void MotionRuntimeReady(void*)
 	stageApi.fnIsMountedStageObject = StageLoader::IsMountedStageObject;
 
 	StageLoader::ResolveReflection(g_gameAssembly);
+	NativeFace::Resolve();
+	if (ctrl.faceApi.Ready())
+	{
+		ctrl.faceApi.getNativeModel = NativeFace::GetModel;
+		ctrl.faceApi.isCurrentNativeModel = NativeFace::IsCurrentModel;
+		ctrl.faceApi.refreshHighlight = NativeFace::RefreshHighlight;
+		ctrl.faceApi.nativeCorrectionSlots = NativeFace::CorrectionSlots;
+		ctrl.faceApi.finishNativeWeights = NativeFace::FinishWeights;
+		ctrl.faceApi.correctNativeEyePitch = NativeFace::CorrectEyePitch;
+	}
 	g_captureAnimatorUpdateMethod = StageLoader::metadata.Find(g_animatorKlass, "Update", false, {0x01}, {{0x0c}});
 	void* sceneClass = FindClass("UnityEngine.CoreModule.dll", "UnityEngine.SceneManagement", "Scene");
 	g_activeSceneMethod = StageLoader::metadata.Find(

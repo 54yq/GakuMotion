@@ -5,6 +5,9 @@
 #include "GkBlendshapePlayer.hpp"
 #include "GkEyePose.hpp"
 #include "GkGroundAnchor.hpp"
+#include "GkFootGrounding.hpp"
+#include <chrono>
+#include <optional>
 #include "GkRootHeightCalibration.hpp"
 #include "GkBoneOverride.hpp"   // 全身骨骼旋转「自定义编辑」覆盖层
 #include "GkAuxChannelModel.hpp"  // 辅助骨驱动模型：全部系数由实机录制标定（Plan A）
@@ -234,6 +237,18 @@ namespace GakuMotion
 	};
 
 	// Structure caching bone transforms and bind poses for a specific actor
+	struct FootGroundingBinding
+	{
+		static constexpr int Hids[2][4] = {{1, 3, 5, 19}, {2, 4, 6, 20}};
+		std::array<std::array<void*, 4>, 2> bones{}, parents{};
+		std::array<foot_grounding::Geometry, 2> geometry{};
+		foot_grounding::Settings appliedSettings;
+		foot_grounding::State state;
+		foot_grounding::Frame sample;
+		int seek{-1};
+		std::chrono::steady_clock::time_point lastLog{};
+	};
+
 	struct IdolBoneBinding
 	{
 		void* actor{nullptr};
@@ -248,7 +263,9 @@ namespace GakuMotion
 		// otherwise. bindGroundLift preserves the original fallback across songs.
 		float groundLift{0.0f};
 		float bindGroundLift{0.0f};
-		float calibratedRootHeight{0.0f};
+		float markerGroundLift{0.0f};
+		std::optional<float> calibratedRootHeight;
+		FootGroundingBinding footGrounding;
 		bool clipGroundAnchored{false};
 		bool clipBindingDirty{false};
 		float lastGeometryProbeTime{-99.0f};
@@ -287,6 +304,7 @@ namespace GakuMotion
 		ArmAuxiliaryChain rightArmAux;
 		std::array<WaistSupportChain, 2> waistSupport;
 		bool waistSupportDiagnosticLogged{false};
+		bool nativeQuartzOutput{false};
 
 		// UpperChest (Spine2, hid=54) 防破坑保护
 		void* upperChestTransform{nullptr};
@@ -304,7 +322,9 @@ namespace GakuMotion
 			restActorRot = {0.0f, 0.0f, 0.0f, 1.0f};
 			groundLift = 0.0f;
 			bindGroundLift = 0.0f;
-			calibratedRootHeight = 0.0f;
+			markerGroundLift = 0.0f;
+			calibratedRootHeight.reset();
+			footGrounding = {};
 			clipGroundAnchored = false;
 			clipBindingDirty = false;
 			lastGeometryProbeTime = -99.0f;
@@ -332,6 +352,7 @@ namespace GakuMotion
 			rightArmAux.Reset();
 			waistSupport = {};
 			waistSupportDiagnosticLogged = false;
+			nativeQuartzOutput = false;
 			upperChestTransform = nullptr;
 			upperChestRestRel = Quaternion::Identity();
 			upperChestInClip = false;
@@ -420,6 +441,14 @@ namespace GakuMotion
 		// Runtime supplies the photography-scene boundary. Offline users may omit
 		// it; the native plugin fails closed when its scene API is unavailable.
 		bool (*fnCanDriveActor)(void*){nullptr};
+		bool (*fnHasNativeQuartzOutput)(const IdolBoneBinding&){nullptr};
+		bool (*fnHasQuartzDriver)(void*){nullptr};
+		bool (*fnSolveNativeWaist)(const WaistSupportChain&, const Vector3&, const Quaternion&,
+		                           const Vector3&, Quaternion&, Vector3&){nullptr};
+
+		foot_grounding::Settings footGroundingSettings;
+		float footGroundingFloorOffset{};
+		int footGroundingSeek{-1};
 
 		bool CanDriveActor(void* actor) const
 		{
@@ -463,6 +492,12 @@ namespace GakuMotion
 
 	private:
 		bool experimentalWaistSupportEnabled{true};
+
+		foot_grounding::LegPose ReadGroundingLeg(const std::array<void*, 4>& bones,
+		                                       bool toeKeyed) const;
+		void BindFootGrounding(IdolBoneBinding& b) const;
+		void ApplyFootGrounding(IdolBoneBinding& b, const MotionClip& clip, float time,
+		                        float floor, const std::array<unsigned, 2>& written);
 
 		bool WaistSupportApisAvailable() const noexcept
 		{
@@ -569,10 +604,10 @@ namespace GakuMotion
 			saved = live;
 		}
 
-		void ApplyWaistSupport(IdolBoneBinding& b)
+		void ApplyWaistSupport(IdolBoneBinding& b, bool nativeQuartzOutput)
 		{
 			if (!experimentalWaistSupportEnabled) return;
-			unsigned applied = 0;
+			unsigned applied = 0, nativeApplied = 0;
 			for (int side = 0; side < 2; ++side)
 			{
 				auto& saved = b.waistSupport[side];
@@ -580,6 +615,11 @@ namespace GakuMotion
 				if (!ResolveWaistSupportTarget(b, side, live))
 				{
 					saved = WaistSupportChain{}; // Never touch the former rig.
+					continue;
+				}
+				if (nativeQuartzOutput && fnHasQuartzDriver && fnHasQuartzDriver(live.helper))
+				{
+					// Preserve the original capture snapshot for Stop or capture release.
 					continue;
 				}
 				if (!ResolveWaistSupportReferences(b, side, live))
@@ -612,8 +652,12 @@ namespace GakuMotion
 				fnGetWorldPosition(live.thighOffset, pT);
 				fnGetWorldRotation(live.waistOffset, qW);
 				waist_support::Result result;
-				if (!waist_support::Solve({pW[0], pW[1], pW[2]}, {qW[0], qW[1], qW[2], qW[3]},
-				                          {pT[0], pT[1], pT[2]}, result))
+				const Vector3 waistPosition{pW[0], pW[1], pW[2]}, thighPosition{pT[0], pT[1], pT[2]};
+				const Quaternion waistRotation{qW[0], qW[1], qW[2], qW[3]};
+				Vector3 nativeWorldPosition;
+				const bool nativeSolve = fnSetWorldPosition && fnSolveNativeWaist && fnSolveNativeWaist(live, waistPosition,
+					waistRotation, thighPosition, result.localRotation, nativeWorldPosition);
+				if (!nativeSolve && !waist_support::Solve(waistPosition, waistRotation, thighPosition, result))
 				{
 					RestoreWaistSupportSide(saved, live);
 					continue;
@@ -632,15 +676,25 @@ namespace GakuMotion
 				}
 				const auto& p = result.localPosition;
 				const auto& q = result.localRotation;
-				fnSetLocalPosition(live.helper, p.x, p.y, p.z);
-				fnSetLocalRotation(live.helper, q.x, q.y, q.z, q.w);
+				if (nativeSolve)
+				{
+					// DMM 2026-11-08 dump, ActorAnimationQuartzDriverWaistJobBone.Execute.
+					fnSetLocalRotation(live.helper, q.x, q.y, q.z, q.w);
+					fnSetWorldPosition(live.helper, nativeWorldPosition.x, nativeWorldPosition.y, nativeWorldPosition.z);
+					nativeApplied |= 1u << side;
+				}
+				else
+				{
+					fnSetLocalPosition(live.helper, p.x, p.y, p.z);
+					fnSetLocalRotation(live.helper, q.x, q.y, q.z, q.w);
+				}
 				applied |= 1u << side;
 			}
 			if (!b.waistSupportDiagnosticLogged)
 			{
 				GM_DEBUG(
-					"[GakuMotion][WaistSupport][Experimental] actor=%p appliedMask=%u (Waist_H only; scoped acceptance passed, broader scope unverified)",
-					b.actor, applied);
+					"[GakuMotion][WaistSupport] actor=%p appliedMask=%u nativeCalcMask=%u",
+					b.actor, applied, nativeApplied);
 				b.waistSupportDiagnosticLogged = true;
 			}
 		}
@@ -775,7 +829,7 @@ namespace GakuMotion
 			return nullptr;
 		}
 
-		void ApplyAuxModelToBinding(const IdolBoneBinding& b) const
+		void ApplyAuxModelToBinding(const IdolBoneBinding& b, bool nativeQuartzOutput = false) const
 		{
 			if (!fnSetLocalRotation || !fnGetLocalRotation) return;
 
@@ -789,7 +843,7 @@ namespace GakuMotion
 			{
 				const aux_model::AuxChannelModel& m = channels[i];
 				void* auxTrans = ResolveModelAuxTransform(b, m.auxBone);
-				if (!auxTrans) continue;
+				if (!auxTrans || (nativeQuartzOutput && fnHasQuartzDriver && fnHasQuartzDriver(auxTrans))) continue;
 
 				const int hid = m.sourceHid;
 				if (hid < 0 || hid >= 19) continue;
@@ -898,7 +952,8 @@ namespace GakuMotion
 		void UpdateClipGroundAnchor(IdolBoneBinding& b, const MotionClip& clip)
 		{
 			b.groundLift = b.bindGroundLift;
-			b.calibratedRootHeight = 0.0f;
+			b.markerGroundLift = b.bindGroundLift;
+			b.calibratedRootHeight.reset();
 			b.clipGroundAnchored = false;
 			if (clip.version >= 2 &&
 				b.actorTransform && fnGetLocalPosition)
@@ -914,16 +969,18 @@ namespace GakuMotion
 					offsets[hid] = Vector3(p[0], p[1], p[2]);
 					present[hid] = true;
 				}
-				float lift = 0.0f;
-				b.clipGroundAnchored = ComputeClipGroundLift(clip, offsets, present, lift);
+				ClipGroundLift lift;
+				b.clipGroundAnchored = ComputeClipGroundLift(clip, offsets, present, lift, b.footGrounding.geometry);
 				if (b.clipGroundAnchored)
 				{
-					b.groundLift = lift;
+					b.groundLift = lift.soles;
+					b.markerGroundLift = lift.markers;
 					b.calibratedRootHeight = rootHeightCalibration.Match(offsets, present);
 				}
 				GM_DEBUG(
-					"[GakuMotion][GroundAnchor] actor=%p version=%u valid=%d lift=%.4f (foot/toe markers; actor pivot floor)",
-					b.actor, clip.version, int(b.clipGroundAnchored), b.groundLift);
+					"[GakuMotion][GroundAnchor] actor=%p version=%u valid=%d lift=%.4f marker_lift=%.4f calibrated=%d",
+					b.actor, clip.version, int(b.clipGroundAnchored), b.groundLift, b.markerGroundLift,
+					int(b.calibratedRootHeight.has_value()));
 			}
 		}
 
@@ -1341,6 +1398,7 @@ namespace GakuMotion
 			b.boundBoneCount = boundCount;
 
 			b.bindGroundLift = b.groundLift;
+			BindFootGrounding(b);
 			UpdateClipGroundAnchor(b, clip);
 
 			// ---- PROBE A2: dump the captured restLocal, and compare against the
@@ -2242,10 +2300,11 @@ namespace GakuMotion
 			// it never enters the captured rest pose or clip's movement stream.
 			if (b.rootTransform)
 			{
+				const float groundLift = rootHeightCalibrationEnabled && b.calibratedRootHeight
+					? b.markerGroundLift + *b.calibratedRootHeight : b.groundLift;
 				Vector3 localTarget(
 					b.restRootPos.x + vmdRootPos.x,
-					(b.clipGroundAnchored ? 0.0f : b.restRootPos.y) + vmdRootPos.y + b.groundLift +
-					(rootHeightCalibrationEnabled ? b.calibratedRootHeight : 0.0f),
+					(b.clipGroundAnchored ? 0.0f : b.restRootPos.y) + vmdRootPos.y + groundLift,
 					b.restRootPos.z + vmdRootPos.z
 				);
 				if (rebaseLiveMotionStart && !clip.root_positions.empty())
@@ -2289,6 +2348,7 @@ namespace GakuMotion
 			const bool overridesActive =
 				(boneOverrides != nullptr) && boneOverrides->enabled && !boneOverrides->Empty();
 			int appliedOverrides = 0;
+			std::array<unsigned, 2> groundingWrites{};
 
 			// 缓存本帧已写入骨骼的世界旋转，供下游子关节与半角支撑骨实时引用
 			std::array<Quaternion, 64> writtenWorldRots;
@@ -2882,6 +2942,12 @@ namespace GakuMotion
 					fnSetLocalRotation(trans, rTarget.x, rTarget.y, rTarget.z, rTarget.w);
 					mainRotationWritten = true;
 				}
+				if (mainRotationWritten && ((hid >= 1 && hid <= 6) || hid == 19 || hid == 20))
+				{
+					const int side = (hid - 1) % 2;
+					const int joint = hid <= 6 ? (hid - 1) / 2 : 3;
+					if (trans == b.footGrounding.bones[side][joint]) groundingWrites[side] |= 1u << joint;
+				}
 				if (mainRotationWritten && (hid == 5 || hid == 6))
 				{
 					const unsigned side = static_cast<unsigned>(hid - 5);
@@ -3198,13 +3264,19 @@ namespace GakuMotion
 				}
 			}
 
-			if (auxDriveMode == kAuxNormal)
+			ApplyFootGrounding(b, clip, currentTimeSeconds,
+				(curActorPos + initialPositionOffset).y + footGroundingFloorOffset, groundingWrites);
+			const bool nativeQuartzOutput = auxDriveMode == kAuxNormal && fnHasNativeQuartzOutput &&
+				fnHasNativeQuartzOutput(b);
+			if (nativeQuartzOutput != b.nativeQuartzOutput)
 			{
-				ApplyAuxModelToBinding(b);
+				b.nativeQuartzOutput = nativeQuartzOutput;
+				GM_DEBUG("[GakuMotion][Quartz] actor=%p paired stream output=%d", b.actor, nativeQuartzOutput);
 			}
-			// This opt-in geometric support sees the completed main pose and arm
-			// auxiliary postpass. It writes only exact Waist_H local transforms.
-			ApplyWaistSupport(b);
+			if (auxDriveMode == kAuxNormal) ApplyAuxModelToBinding(b, nativeQuartzOutput);
+			ApplyWaistSupport(b, nativeQuartzOutput);
+			if (eyePoseWriteStamp.mask == 3u && faceApi.correctNativeEyePitch)
+				faceApi.correctNativeEyePitch(b.actor);
 			CaptureWristDiagnostic(b, currentTimeSeconds, appliedOverrides);
 
 			// ---- PROBE A9: WHO is this actor, and what are its real bone lengths? ----
@@ -3679,3 +3751,5 @@ namespace GakuMotion
 		}
 	};
 } // namespace GakuMotion
+
+#include "idol/GkIdolFootGrounding.inl"

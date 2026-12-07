@@ -151,7 +151,12 @@ namespace GakuMotion::webpanel
 			feet += SoleFootJson(snapshot.feet[i]);
 		}
 		feet += "]";
+		const auto& g = core_.footGroundingSettings;
 		return "{\"settings\":" + SoleSettingsJson(core_.soleSettings) +
+			",\"grounding\":{\"enabled\":" + JBool(g.enabled) + ",\"diagnostics\":" + JBool(g.diagnostics) +
+			",\"contactHeightM\":" + JNum(g.contactHeightM) + ",\"blendSeconds\":" + JNum(g.blendSeconds) +
+			",\"maxHipsDropM\":" + JNum(g.maxHipsDropM) + ",\"maxSoleAngleDeg\":" + JNum(g.maxSoleAngleDeg) + "}" +
+			",\"groundingNotice\":" + JString(core_.footGroundingNotice) +
 			",\"generation\":" + JNum(static_cast<double>(core_.soleCalibrationGeneration)) +
 			",\"notice\":" + JString(core_.soleNotice) +
 			",\"snapshot\":{\"available\":" + JBool(snapshot.available) +

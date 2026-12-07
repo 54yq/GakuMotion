@@ -263,6 +263,12 @@ namespace GakuMotion
 			return settings.loadReplacementKey;
 		}
 
+		float ReadFloorYOffset() const
+		{
+			std::lock_guard<std::mutex> lock(stageMutex);
+			return settings.stageFloorYOffset;
+		}
+
 		bool HasCustomizations() const
 		{
 			std::lock_guard<std::mutex> lock(stageMutex);

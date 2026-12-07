@@ -426,6 +426,27 @@ static void TestControlV1()
             std::fabs(expSt.selectedMouthWeight - 1.4f) < 1e-4f,
             "ReadControlV1Experiments reflects all live experiment states");
 
+        auto grounding = MakeCommand(core, api::CommandKind::SetFootGrounding);
+        grounding.fieldMask = api::FootGroundingField_Enabled | api::FootGroundingField_ContactHeight;
+        grounding.footGrounding = {0, 0, .045f, 0.f, 0.f, 0.f};
+        Check(RunActorless(core, grounding) == api::Error::Ok && !core.footGroundingSettings.enabled &&
+            core.footGroundingSettings.contactHeightM == .045f, "v1 persists masked grounding settings");
+        grounding.fieldMask = api::FootGroundingField_Diagnostics;
+        grounding.footGrounding.diagnostics = 1;
+        Check(RunActorless(core, grounding) == api::Error::Ok, "v1 atomically replaces a saved grounding file");
+        core.footGroundingSettings = {};
+        core.LoadFootGroundingSettings();
+        Check(!core.footGroundingSettings.enabled && core.footGroundingSettings.diagnostics &&
+            core.footGroundingSettings.contactHeightM == .045f && core.footGroundingSettings.maxHipsDropM == .08f,
+            "saved grounding settings round-trip with other fields preserved");
+        Check(core.ReadControlV1Experiments(sizeof(expSt), &expSt) == api::Error::Ok &&
+            expSt.footGrounding.enabled == 0 && expSt.footGrounding.diagnostics == 1,
+            "extended v1 experiment snapshot returns grounding settings");
+        expSt.footGrounding = {};
+        Check(core.ReadControlV1Experiments(api::LegacyExperimentStateSize, &expSt) == api::Error::Ok &&
+            expSt.structSize == api::LegacyExperimentStateSize && expSt.footGrounding.diagnostics == 0,
+            "older v1-sized experiment queries write only the original bytes");
+
         // 6. Actor-required SetStage side effects & SetFacialWeights & SetCamera
         core.currentActor = reinterpret_cast<void*>(1);
         auto stageCmd = MakeCommand(core, api::CommandKind::SetStage);

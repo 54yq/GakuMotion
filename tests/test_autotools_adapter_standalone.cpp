@@ -750,6 +750,14 @@ namespace
 						e->studioState.config = StudioConfig{};
 						++e->studioState.revision;
 						break;
+					case CommandKind::SetFootGrounding:
+					{
+						if (cmd->fieldMask & FootGroundingField_Enabled)
+							e->experimentState.footGrounding.enabled = cmd->footGrounding.enabled;
+						if (cmd->fieldMask & FootGroundingField_Diagnostics)
+							e->experimentState.footGrounding.diagnostics = cmd->footGrounding.diagnostics;
+						break;
+					}
 					case CommandKind::SetExperiments:
 					{
 						const uint64_t m = cmd->fieldMask ? cmd->fieldMask : ExperimentField_All;
@@ -976,7 +984,7 @@ int main()
 	Check(!adapter.IsConnected() && env.tools.empty(), "disconnected when registry unavailable");
 	env.registryAvailable = true;
 	adapter.OnTick();
-	Check(adapter.IsConnected() && env.tools.size() == 16, "lazy connect registers 16 tools");
+	Check(adapter.IsConnected() && env.tools.size() == 17, "lazy connect registers 17 tools");
 
 	// 2. Verify thread assignment invariant (never submit+poll on THREAD_MAIN)
 	auto checkThread = [&](const char* name, uint32_t expectedThread) {
@@ -994,6 +1002,7 @@ int main()
 	checkThread("motion.transport", GAKU_AUTOTOOLS_THREAD_ANY);
 	checkThread("motion.formation", GAKU_AUTOTOOLS_THREAD_ANY);
 	checkThread("motion.experiment", GAKU_AUTOTOOLS_THREAD_ANY);
+	checkThread("motion.foot_grounding", GAKU_AUTOTOOLS_THREAD_ANY);
 	checkThread("motion.camera", GAKU_AUTOTOOLS_THREAD_ANY);
 	checkThread("motion.stage", GAKU_AUTOTOOLS_THREAD_ANY);
 	checkThread("motion.facial", GAKU_AUTOTOOLS_THREAD_ANY);
@@ -1215,6 +1224,13 @@ int main()
 	Check(std::fabs(expRes.FloatPath("mouth_weight", 0.0f) - 0.5f) < 1e-5f &&
 	      !expRes.BoolPath("waist_support", true),
 	      "motion.experiment updates via SetExperiments");
+
+	const auto grounding = env.CallTool("motion.foot_grounding", R"({"enabled":true,"diagnostics":true})");
+	Check(grounding.BoolPath("updated", false) && grounding.BoolPath("enabled", false) &&
+	      grounding.BoolPath("diagnostics", false), "motion.foot_grounding persists via the v1 queue");
+	const auto groundingRead = env.CallTool("motion.foot_grounding", "{}");
+	Check(!groundingRead.BoolPath("updated", true) && groundingRead.BoolPath("enabled", false),
+	      "motion.foot_grounding query submits no mutation");
 
 	const auto snList = env.CallTool("motion.scene_nodes", R"({"action":"list"})");
 	Check(snList.IntPath("count", 0) == 1, "motion.scene_nodes list returns 1 node");

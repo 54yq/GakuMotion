@@ -32,6 +32,11 @@ namespace GakuMotion
 				else ResetStudioSettings();
 				continue;
 			}
+			if (cmd.action == GuiAction::FootGroundingSettings)
+			{
+				SetFootGroundingSettings(cmd.footGroundingSettings);
+				continue;
+			}
 			// Never replay controls queued before a scene/capture boundary.
 			if (!InjectionAllowed()) continue;
 			const bool canStartInjection = cmd.action == GuiAction::Play || cmd.action == GuiAction::Resume ||

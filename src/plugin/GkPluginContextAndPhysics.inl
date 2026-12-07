@@ -91,7 +91,7 @@
 	GakuPhysicsDiagnosticSnapshot g_physicsDiagnostic{};
 	int g_physicsBackend = -1, g_physicsActual = 0, g_physicsFrame = -1, g_physicsMotion = -1;
 	int g_physicsSeeks = -1;
-	bool g_physicsBeforeQuartz = false, g_physicsSleeveDiagnostics = false;
+	bool g_physicsSleeveDiagnostics = false;
 	float g_physicsTime = -1.0f;
 	void* g_physicsActor = nullptr;
 	std::string g_physicsReason;
@@ -107,7 +107,7 @@
 		int backend{-1}, actual{}, frame{-1}, seeks{-1};
 		uint64_t session{};
 		float time{-1};
-		bool beforeQuartz{}, sleeveDiagnostics{}, legacyOwner{};
+		bool sleeveDiagnostics{}, legacyOwner{};
 		int pausedSampleBackend{-1};
 		std::string motionFile, reason;
 		std::chrono::steady_clock::time_point lastTick{};
@@ -212,7 +212,7 @@
 		g_physicsActor = nullptr;
 		g_physicsMotion = -1;
 		g_physicsSeeks = -1;
-		g_physicsBeforeQuartz = g_physicsSleeveDiagnostics = false;
+		g_physicsSleeveDiagnostics = false;
 		g_physicsTime = -1.0f;
 		g_physicsReason.clear();
 		g_physicsLastTick = {};
@@ -251,7 +251,7 @@
 		g_physicsActor = nullptr;
 		g_physicsMotion = -1;
 		g_physicsSeeks = -1;
-		g_physicsBeforeQuartz = g_physicsSleeveDiagnostics = false;
+		g_physicsSleeveDiagnostics = false;
 		g_physicsTime = -1.0f;
 		g_physicsLastTick = {};
 	}
@@ -315,7 +315,7 @@
 			g_physicsActor = nullptr;
 			g_physicsMotion = -1;
 			g_physicsSeeks = -1;
-			g_physicsBeforeQuartz = g_physicsSleeveDiagnostics = false;
+			g_physicsSleeveDiagnostics = false;
 			g_physicsTime = -1.0f;
 			g_physicsReason.clear();
 			g_physicsLastTick = {};
@@ -348,8 +348,38 @@
 			ctrl.DefensiveMute(actor, binding.cachedAnimator, binding.cachedPlayableDirector);
 		}
 	}
+	bool WantsNativeQuartzHelpers(const GakuMotion::Core& core, const GakuMotion::IdolController& controller,
+	                             int unityFrame)
+	{
+		return unityFrame >= 0 && core.config.nativeQuartzHelpers && core.config.secondaryPhysicsBackend == 2 &&
+			controller.auxDriveMode == GakuMotion::kAuxNormal && !core.player.scrubbing &&
+			core.player.clockConfig.runMode != GakuMotion::performance::PlaybackRunMode::ForRecording;
+	}
+	bool CurrentNativeQuartzOutput(const GakuMotion::IdolBoneBinding& binding, int unityFrame)
+	{
+		auto& core = GakuMotion::Core::Instance();
+		const auto* track = core.PlayerForActor(binding.actor);
+		if (!track || !WantsNativeQuartzHelpers(core, track->controller, unityFrame) ||
+		    binding.animatorWasDisabled || binding.animatorControllerDetached) return false;
+		const auto seek = core.player.SeekCount();
+		const auto time = core.player.currentTime;
+		if (!core.formation.active)
+		{
+			return g_physicsActor == binding.actor && g_physicsMotion == core.currentMotionIndex &&
+				g_physicsSeeks == seek && time + .001f >= g_physicsTime && time - g_physicsTime <= .25f &&
+				g_burstBridge.HasNativeQuartzOutput(binding, unityFrame);
+		}
+		const int index = core.SlotIndexForActor(binding.actor);
+		if (index < 0 || static_cast<size_t>(index) >= g_ensemblePhysics.size()) return false;
+		const auto& slot = g_ensemblePhysics[index];
+		if (slot.actor != binding.actor || slot.actorToken != core.formation.slots[index].actorToken ||
+		    slot.session != core.injectionSession || slot.motionFile != track->loadedMotionFile ||
+		    slot.seeks != seek || time + .001f < slot.time || time - slot.time > .25f) return false;
+		return slot.legacyOwner ? g_burstBridge.HasNativeQuartzOutput(binding, unityFrame) :
+			g_multiBurstBridge.HasNativeQuartzOutput(index, binding, unityFrame);
+	}
 	void DispatchEnsemblePhysics(GakuMotion::Core& core, void* actor, int frame,
-		float realDeltaTime, std::chrono::steady_clock::time_point bodyBegin, bool filterSceneForces = false)
+		float realDeltaTime, std::chrono::steady_clock::time_point bodyBegin, bool filterSceneForces, int unityFrame = -1)
 	{
 		auto* track = core.PlayerForActor(actor);
 		if (!track) return;
@@ -384,6 +414,7 @@
 		}
 		if (slot.frame == frame && slot.actor == actor) return;
 		const int requested = core.config.secondaryPhysicsBackend;
+		const bool beforeQuartz = WantsNativeQuartzHelpers(core, ctrl, unityFrame);
 		const bool useV3 = requested == 2 && g_multiBurstBridge.Ensure();
 		const bool legacyOwner = requested == 2 && !useV3 && index == 0;
 		{
@@ -427,7 +458,7 @@
 			{ core.formation.slots[index].physicsBackend = "capture_destroy_unconfirmed"; return; }
 			slot.actor = actor; slot.actorToken = actorToken;
 			slot.session = core.injectionSession; slot.backend = requested;
-			slot.beforeQuartz = requested == 2; slot.sleeveDiagnostics = core.config.sleeveMuscleDiagnostics;
+			slot.sleeveDiagnostics = core.config.sleeveMuscleDiagnostics;
 			slot.motionFile = track->loadedMotionFile; slot.legacyOwner = legacyOwner;
 			if (legacyOwner) g_burstBridge.RetryUnavailable();
 		}
@@ -440,11 +471,10 @@
 		const float dt = slot.lastTick.time_since_epoch().count() == 0 ? 0.f : core.EffectiveSimulationDelta(realDeltaTime);
 		slot.lastTick = dispatchBegin;
 		bool native = false;
-		// PreQuartz sync is internalized unconditionally inside GakuBurstBridge for native injection.
 		if (useV3) native = g_multiBurstBridge.Publish(index, binding->second, ctrl, slot.time, frame,
-			false, slot.sleeveDiagnostics, filterSceneForces);
+			beforeQuartz, slot.sleeveDiagnostics, filterSceneForces);
 		else if (legacyOwner) native = g_burstBridge.Publish(binding->second, ctrl, slot.time, frame,
-			false, slot.sleeveDiagnostics, filterSceneForces);
+			beforeQuartz, slot.sleeveDiagnostics, filterSceneForces);
 		const std::string multiUnavailableReason = g_multiBurstBridge.reason.empty()
 			? std::string("fallback_legacy_bridge_master_only")
 			: ("fallback_legacy_bridge_master_only (" + g_multiBurstBridge.reason + ")");

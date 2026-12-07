@@ -132,6 +132,7 @@ bool InitializeMotion()
 	};
 	core.SetGameRoot(ResolvePluginGameRootUtf8());
 	core.Initialize(localRoot, &selected);
+	LiveEquipmentRuntime::Configure(core.configRoot);
 	g_portraitCache.Configure(core.configRoot, core.gameRoot);
 	g_trackCoverCache.Configure(WebPanelGetTrackCoverDataUri);
 	HelperAudioSetVolume(player.musicVolume);

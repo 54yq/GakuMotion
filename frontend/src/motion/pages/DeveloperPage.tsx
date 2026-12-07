@@ -9,7 +9,7 @@ import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { gazeModeLabel, stageReplacementLabel, t, type I18nKey } from '../i18n'
-import { GAZE_MODES, STAGE_REPLACEMENT_OPTIONS, type RgbColor } from '../protocol'
+import { GAZE_MODES, STAGE_REPLACEMENT_OPTIONS, type FootGroundingSettings, type RgbColor } from '../protocol'
 import { motionStore, useMotionLanguage, useMotionStore } from '../store'
 import { DragFloat } from '../components/DragFloat'
 import { Vector3Field } from '../components/NumberField'
@@ -204,6 +204,63 @@ function TelemetryTab() {
   )
 }
 
+const groundingNumbers = [
+  ['contactHeightM', 'dev.groundingContactHeight', 0.005, 0.15, 0.001, 3, 'm'],
+  ['blendSeconds', 'dev.groundingBlend', 0, 1, 0.01, 2, 's'],
+  ['maxHipsDropM', 'dev.groundingHipsDrop', 0, 0.30, 0.001, 3, 'm'],
+  ['maxSoleAngleDeg', 'dev.groundingSoleAngle', 0, 90, 1, 0, '°'],
+] as const
+
+function FootGroundingControls({ settings, notice, disabled }: {
+  settings: FootGroundingSettings
+  notice?: string
+  disabled: boolean
+}) {
+  const lang = useMotionLanguage()
+  const [changes, setChanges] = React.useState<Partial<FootGroundingSettings>>({})
+  const [saving, setSaving] = React.useState(false)
+  const draft = { ...settings, ...changes }
+  const patch = (next: Partial<FootGroundingSettings>) =>
+    setChanges((previous) => ({ ...previous, ...next }))
+
+  return (
+    <div className="space-y-3 border-b pb-3">
+      <div className="flex flex-wrap gap-3">
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={draft.enabled} disabled={disabled || saving}
+            onCheckedChange={(checked) => patch({ enabled: checked === true })} />
+          {t(lang, 'dev.groundingEnabled')}
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={draft.diagnostics} disabled={disabled || saving}
+            onCheckedChange={(checked) => patch({ diagnostics: checked === true })} />
+          {t(lang, 'dev.groundingDiagnostics')}
+        </label>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {groundingNumbers.map(([key, label, min, max, step, decimals, unit]) => (
+          <div key={key} className="space-y-1">
+            <Label className="text-xs">{t(lang, label)}</Label>
+            <DragFloat ariaLabel={t(lang, label)} value={draft[key]} min={min} max={max}
+              step={step} decimals={decimals} unit={unit} disabled={disabled || saving}
+              onChange={(value) => patch({ [key]: value })}
+              onCommit={(value) => patch({ [key]: value })} />
+          </div>
+        ))}
+      </div>
+      <Button size="sm" disabled={disabled || saving || Object.keys(changes).length === 0}
+        onClick={async () => {
+          setSaving(true)
+          if (await motionStore.saveFootGrounding(draft)) setChanges({})
+          setSaving(false)
+        }}>
+        {t(lang, 'app.save')}
+      </Button>
+      {notice && <p className="text-xs text-muted-foreground" role="status">{notice}</p>}
+    </div>
+  )
+}
+
 function SoleTab() {
   const lang = useMotionLanguage()
   const sole = useMotionStore((state) => state.sole)
@@ -218,6 +275,8 @@ function SoleTab() {
   return (
     <PropertySection title={t(lang, 'dev.soleTitle')} divided={false} bodyClassName="p-3.5">
       <div className="space-y-3" data-testid="sole-tab">
+        {sole.grounding && <FootGroundingControls settings={sole.grounding}
+          notice={sole.groundingNotice} disabled={!supports('sole.set')} />}
         <div className="flex flex-wrap gap-3">
           {([
             ['enabled', 'dev.soleEnabled'],

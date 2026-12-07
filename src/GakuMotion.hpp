@@ -397,6 +397,11 @@ namespace GakuMotion
 		bool forearmAxisLocked{false};
 		std::string forearmAxisNotice;
 		std::string musicVolumeNotice;
+		foot_grounding::Settings footGroundingSettings;
+		std::string footGroundingNotice;
+		std::string ReadFootGroundingStatusJson();
+		void LoadFootGroundingSettings();
+		bool SetFootGroundingSettings(const foot_grounding::Settings& settings);
 		SoleMeasurementSettings soleSettings;
 		SoleMeasurementSnapshot soleSnapshot;
 		sole_pitch::Settings experimentalSolePitchSettings;
@@ -571,7 +576,7 @@ namespace GakuMotion
 			SaveList, LoadList, Mode, Mute, Speed, Import, ClearTarget, NextTarget, PickTarget,
 			InitialPosition, InitialYaw, SaveInitialPosition, SaveFacialWeights, MusicVolume, SaveMusicVolume, PhysicsBackend,
 			CameraSettings, SaveCameraSettings, CameraImport, ReloadCamera,
-			SoleSettings, SaveSoleSettings, LoadSoleSettings, ExperimentalSolePitch, ExperimentalWaistSupport,
+			FootGroundingSettings, SoleSettings, SaveSoleSettings, LoadSoleSettings, ExperimentalSolePitch, ExperimentalWaistSupport,
 			BeforeQuartzExperiment, CostumePhysicsCapture, AuxDriveMode, WristDiagnostic, WristTwistShare, ForearmAxisAdjustment, ForearmAxisLock,
 			StageSettings, StagePreset, ToggleStageCandidate, ScanStageCandidates,
 			MountCustomStage, UnloadCustomStage, RestoreCameraSkybox,
@@ -597,6 +602,7 @@ namespace GakuMotion
 			Vector3 position;
 			GakuMotion::CameraSettings cameraSettings;
 			CameraImportRequest cameraImport;
+			foot_grounding::Settings footGroundingSettings;
 			SoleMeasurementSettings soleSettings;
 			sole_pitch::Settings experimentalSolePitchSettings;
 			GakuMotion::StageSettings stageSettings;
@@ -1096,6 +1102,9 @@ namespace GakuMotion
 				case GuiAction::ReloadCamera:
 					if (!cameraImportBusy) ReloadCamera();
 					break;
+				case GuiAction::FootGroundingSettings:
+					SetFootGroundingSettings(cmd.footGroundingSettings);
+					break;
 				case GuiAction::SoleSettings: SetSoleSettings(cmd.soleSettings);
 					break;
 				case GuiAction::SaveSoleSettings: SaveSoleSettings();
@@ -1508,6 +1517,7 @@ namespace GakuMotion
 			ApplyDeclarativeConfig();
 			LoadCameraSettings();
 			LoadSoleSettings();
+			LoadFootGroundingSettings();
 			LoadOverrides(true);
 
 			// Loading the persisted selection is not a request to take over the
@@ -1630,6 +1640,15 @@ namespace GakuMotion
 			// 3. 姿态灌入（仅新物理帧首个 Actor 推进全局时钟，同帧其余 Actor 仅应用姿态）
 			// Marker proves that this callback wrote each Foot's original motion.
 			// No historical delta/cache is retained, so pause/seek cannot integrate it.
+			const float floorOffset = stageManager.ReadFloorYOffset();
+			auto prepareGrounding = [&](MotionPlayer& track) {
+				track.controller.footGroundingSettings = footGroundingSettings;
+				track.controller.footGroundingFloorOffset = floorOffset;
+				track.controller.footGroundingSeek = player.SeekCount();
+			};
+			prepareGrounding(player);
+			for (const auto& follower : ensemble.Followers())
+				if (follower.player && follower.active) prepareGrounding(*follower.player);
 			player.controller.footPoseWriteStamp.actor = nullptr;
 			player.controller.footPoseWriteStamp.mask = 0;
 			player.controller.footPoseWriteStamp.transforms = {};
@@ -2694,6 +2713,16 @@ namespace GakuMotion
 			experimentalSolePitchSnapshot.actor = actor;
 			experimentalSolePitchSnapshot.clipTime = player.currentTime;
 			experimentalSolePitchSnapshot.poseSerial = stamp.serial;
+			const auto binding = controller.bindings.find(actor);
+			if (footGroundingSettings.enabled && binding != controller.bindings.end())
+			{
+				const auto& sample = binding->second.footGrounding.sample;
+				if (sample.sampled && (sample.feet[0].valid || sample.feet[1].valid))
+				{
+					for (auto& trace : experimentalSolePitchSnapshot.feet) trace.status = "VMD 接地 IK 已接管";
+					return;
+				}
+			}
 			for (int side = 0; side < 2; ++side)
 			{
 				auto& trace = experimentalSolePitchSnapshot.feet[side];
@@ -3627,9 +3656,11 @@ namespace GakuMotion
 				if (!std::isfinite(forward.x) || !std::isfinite(forward.z) || forward.x*forward.x + forward.z*forward.z < 1e-8f) return false;
 				out.heading = std::atan2(forward.x, forward.z) * (180.0f / 3.14159265358979323846f);
 				const Vector3 r = p.clip.root_positions.front();
+				const float lift = c.rootHeightCalibrationEnabled && b.calibratedRootHeight
+					? b.markerGroundLift + *b.calibratedRootHeight : b.groundLift;
 				const Vector3 local{b.restRootPos.x + (c.rebaseLiveMotionStart ? 0.0f : r.x),
-					(b.clipGroundAnchored ? 0.0f : b.restRootPos.y) + r.y + b.groundLift +
-					(c.rootHeightCalibrationEnabled ? b.calibratedRootHeight : 0.0f), b.restRootPos.z + (c.rebaseLiveMotionStart ? 0.0f : r.z)};
+					(b.clipGroundAnchored ? 0.0f : b.restRootPos.y) + r.y + lift,
+					b.restRootPos.z + (c.rebaseLiveMotionStart ? 0.0f : r.z)};
 				out.world = Vector3{pos[0],pos[1],pos[2]} + out.rotation.Rotate(local) + c.initialPositionOffset;
 				return std::isfinite(out.world.x) && std::isfinite(out.world.y) && std::isfinite(out.world.z);
 		}
@@ -4657,6 +4688,14 @@ namespace GakuMotion
 			ctx.facialWeightsNotice = facialWeightsNotice;
 			ctx.fnSaveFacialWeights = [](void* self) { static_cast<Core*>(self)->QueueGui({GuiAction::SaveFacialWeights}); };
 			ctx.facingNotice = facingNotice;
+			ctx.footGroundingSettings = footGroundingSettings;
+			ctx.footGroundingNotice = footGroundingNotice;
+			ctx.fnSetFootGrounding = [](void* self, const foot_grounding::Settings& settings)
+			{
+				GuiCommand cmd{GuiAction::FootGroundingSettings};
+				cmd.footGroundingSettings = settings;
+				static_cast<Core*>(self)->QueueGui(std::move(cmd));
+			};
 			ctx.soleSettings = soleSettings;
 			ctx.soleSnapshot = soleSnapshot;
 			ctx.soleNotice = soleNotice;
@@ -4956,3 +4995,5 @@ namespace GakuMotion
 } // namespace GakuMotion
 
 using GakuMotion::VmdProbeInfo;
+
+#include "core/GkCoreFootGrounding.inl"

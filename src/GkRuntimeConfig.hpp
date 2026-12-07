@@ -451,6 +451,7 @@ namespace GakuMotion
 		// Native is preferred by default. It requires the optional
 		// companion DLL and otherwise uses fallback; no private ABI lives here.
 		int secondaryPhysicsBackend{2}; // 0=off, 1=fallback, 2=native
+		bool nativeQuartzHelpers{false};
 		bool beforeQuartzExperiment{false}; // Explicit opt-in; omission returns to OFF.
 		bool sleeveMuscleDiagnostics{false}; // Bounded read-only native-reader samples.
 		int overridesEnabled{-1}; // 三态
@@ -460,6 +461,7 @@ namespace GakuMotion
 		std::string overrideMotionFile; // 可选自定义曲目覆盖文件
 
 		// ---- 面部表情默认基线与动态让位 ----
+		bool facialNativePipeline{false};
 		int facialEnableBaseline{-1}; // 三态：-1 未设置(默认开启), 0 关, 1 开
 		int facialMikuMouthFit{-1}; // Missing preserves session; fresh controller/config default is on.
 		int facialMikuEyeFit{-1}; // Published eye/brow profile; missing preserves session, fresh default is on.
@@ -554,7 +556,7 @@ namespace GakuMotion
 				"  // gkclip 眼骨：按角色实测眼区响应比缩放（#150 §8）；false = raw 1:1 对照\n"
 				"  \"eye_pose_relative_gain\": true,\n"
 				"  // Experimental: keep the native animation graph for hair/cloth; needs device acceptance.\n"
-				"  \"secondary_physics\": { \"backend\": \"native\", \"preserve_animator\": false, \"before_quartz_experiment\": false, \"sleeve_muscle_diagnostics\": false },\n"
+				"  \"secondary_physics\": { \"backend\": \"native\", \"preserve_animator\": false, \"before_quartz_experiment\": false, \"native_quartz_helpers\": false, \"sleeve_muscle_diagnostics\": false },\n"
 				"  \"experimental_waist_support\": { \"enabled\": true },\n"
 				"\n"
 				"  // 面部默认表情基线与动态让位（Ducking）：\n"
@@ -564,6 +566,7 @@ namespace GakuMotion
 				"  \"facial\": {\n"
 				"    \"enable_baseline\": true,\n"
 				"    \"baseline_multiplier\": 1.0,\n"
+				"    \"native_pipeline\": false,\n"
 				"    \"miku_mouth_fit\": true,\n"
 				"    \"miku_eye_fit\": true,\n"
 				"    \"miku_fit_allow_unverified\": false\n"
@@ -689,6 +692,8 @@ namespace GakuMotion
 			const int prevPreserveAnimator = preserveAnimatorForSecondaryPhysics;
 			const int prevPhysicsBackend = secondaryPhysicsBackend;
 			const bool prevBeforeQuartz = beforeQuartzExperiment;
+			const bool prevNativeQuartzHelpers = nativeQuartzHelpers;
+			const bool prevFacialNativePipeline = facialNativePipeline;
 			const bool prevSleeveDiagnostics = sleeveMuscleDiagnostics;
 			const int prevRest = useRestRotations;
 			const int prevOverrides = overridesEnabled;
@@ -899,6 +904,8 @@ namespace GakuMotion
 			}
 			beforeQuartzExperiment = false;
 			sleeveMuscleDiagnostics = false;
+			nativeQuartzHelpers = root.BoolPath("secondary_physics.native_quartz_helpers", false);
+			facialNativePipeline = root.BoolPath("facial.native_pipeline", false);
 			if (const auto* v = root.FindPath("secondary_physics.before_quartz_experiment"); v && v->IsBool())
 				beforeQuartzExperiment = v->boolValue;
 			if (const auto* v = root.FindPath("secondary_physics.sleeve_muscle_diagnostics"); v && v->IsBool())
@@ -1068,6 +1075,8 @@ namespace GakuMotion
 			             preserveAnimatorForSecondaryPhysics);
 			AppendChange(log, "secondary_physics.backend", prevPhysicsBackend, secondaryPhysicsBackend);
 			AppendChange(log, "secondary_physics.before_quartz_experiment", prevBeforeQuartz, beforeQuartzExperiment);
+			AppendChange(log, "secondary_physics.native_quartz_helpers", prevNativeQuartzHelpers, nativeQuartzHelpers);
+			AppendChange(log, "facial.native_pipeline", prevFacialNativePipeline, facialNativePipeline);
 			AppendChange(log, "secondary_physics.sleeve_muscle_diagnostics", prevSleeveDiagnostics, sleeveMuscleDiagnostics);
 			AppendChange(log, "use_rest_rotations", prevRest, useRestRotations);
 			AppendChange(log, "aux.mode", prevAuxMode, auxMode);

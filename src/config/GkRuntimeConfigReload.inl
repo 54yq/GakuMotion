@@ -28,6 +28,7 @@ namespace GakuMotion
 		const bool prevPhotographyNativeOnly = photographyNativeOnly;
 		const int prevPhysicsBackend = secondaryPhysicsBackend;
 		const bool prevBeforeQuartz = beforeQuartzExperiment;
+		const bool prevNativeQuartzHelpers = nativeQuartzHelpers;
 		const bool prevSleeveDiagnostics = sleeveMuscleDiagnostics;
 		const int prevRest = useRestRotations;
 		const int prevOverrides = overridesEnabled;
@@ -272,6 +273,8 @@ namespace GakuMotion
 		photographyNativeOnly = photographyNative && photographyNative->IsBool() && photographyNative->boolValue;
 		// Pre-Quartz sync is internalized as always-on whenever native backend is active.
 		beforeQuartzExperiment = (secondaryPhysicsBackend == 2);
+		const auto* nativeQuartz = root.FindPath("secondary_physics.native_quartz_helpers");
+		nativeQuartzHelpers = nativeQuartz && nativeQuartz->IsBool() && nativeQuartz->boolValue;
 		sleeveMuscleDiagnostics = false;
 		if (const auto* v = root.FindPath("secondary_physics.sleeve_muscle_diagnostics"); v && v->IsBool())
 			sleeveMuscleDiagnostics = v->boolValue;
@@ -283,6 +286,8 @@ namespace GakuMotion
 		}
 
 		// 面部表情默认基线与动态让位
+		const auto* nativeFace = root.FindPath("facial.native_pipeline");
+		facialNativePipeline = nativeFace && nativeFace->IsBool() && nativeFace->boolValue;
 		if (const jsonlite::Value* facial = root.Find("facial"))
 		{
 			if (const jsonlite::Value* fitted = facial->Find("miku_mouth_fit"))
@@ -441,6 +446,7 @@ namespace GakuMotion
 		AppendChange(log, "secondary_physics.photography_native_only", prevPhotographyNativeOnly, photographyNativeOnly);
 		AppendChange(log, "secondary_physics.backend", prevPhysicsBackend, secondaryPhysicsBackend);
 		AppendChange(log, "secondary_physics.before_quartz_experiment", prevBeforeQuartz, beforeQuartzExperiment);
+		AppendChange(log, "secondary_physics.native_quartz_helpers", prevNativeQuartzHelpers, nativeQuartzHelpers);
 		AppendChange(log, "secondary_physics.sleeve_muscle_diagnostics", prevSleeveDiagnostics, sleeveMuscleDiagnostics);
 		AppendChange(log, "use_rest_rotations", prevRest, useRestRotations);
 		AppendChange(log, "aux.mode", prevAuxMode, auxMode);

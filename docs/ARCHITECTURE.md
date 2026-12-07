@@ -51,6 +51,10 @@ Core 在宿主 LateUpdate 中消费声明式配置和排队的用户操作。ImG
 
 音频由 Windows MCI 或 `GakuAudio` 播放，播放器读取音频状态和毫秒位置协调动作。镜头通过独立控制器接管并恢复；新配置优先请求实验性原生物理，伴生组件缺失或不可用时回退到内建物理；保存过的后端配置沿用其选择。跨插件相机共存的实现和已知范围见 [使用指南](USAGE.md)。
 
+`control.json` 的 `secondary_physics.native_quartz_helpers` 默认为 `false`。设为 `true` 并选择 `native` 物理后端时，运行时使用 GakuBurstBridge 的 `BeforeQuartz` 配对模式。确认配对、角色、绑骨、世代及上一帧的完整输入后，带活动 Quartz 驱动组件的臂部及腰部辅助骨由游戏接管。首次采样、定位跳转、拖动、录制模式或原生输入不可用时，帧内回退仍然生效。启用该选项后，帧内腰部回退也会优先调用游戏的 `ActorAnimationQuartzDriverWaistBone.Calc`，使用角色原有的参照骨和权重。类型或绑定验证失败时沿用几何回退。
+
+DMM 2026-11-08 dump 的 `CampusActorAnimationBuilder.Build` 和 `CampusActorAnimationJob.ProcessAnimation` 显示角色图先执行 IK、注视限制、关节限制和约束，再执行 Quartz 和 Swing。插件在宿主 LateUpdate 发布骨骼输入，供下一次角色图求值。`BeforeQuartz` 能接管 Quartz 和 Swing 的输入。更早的 IK 和限制仍由游戏对原有输入求值。游戏内须核对快速动作时辅助骨与主骨之间一帧的采样差，以及依赖人形肌肉的驱动结果。
+
 ## 页面与手动拍照保护
 
 [`GkInjectionPolicy.hpp`](../src/GkInjectionPolicy.hpp)、[`GkPageObservation.hpp`](../src/GkPageObservation.hpp) 与 [`GkSceneOwnerRuntime.hpp`](../src/GkSceneOwnerRuntime.hpp) 将页面状态、活动场景和角色所有者纳入准入判断。进入不支持的页面或场景所有者变化时，需要停止注入并释放对应资源。

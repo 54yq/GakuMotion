@@ -1790,6 +1790,34 @@ namespace GakuMotion::webpanel
 
 		CmdResult SoleSet(const jsonlite::Value& params)
 		{
+			if (const auto* grounding = Param(params, "grounding"))
+			{
+				std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
+				Core::GuiCommand command{Core::GuiAction::FootGroundingSettings};
+				auto& settings = command.footGroundingSettings;
+				const auto number = [&](const char* key, float& field)
+				{
+					const auto* v = grounding->Find(key);
+					if (!v || !v->IsNumber() || !std::isfinite(v->numberValue) ||
+						std::fabs(v->numberValue) > (std::numeric_limits<float>::max)()) return false;
+					field = static_cast<float>(v->numberValue);
+					return true;
+				};
+				const auto* enabled = grounding->Find("enabled");
+				const auto* diagnostics = grounding->Find("diagnostics");
+				if (!grounding->IsObject() || Param(params, "settings") ||
+					!enabled || !enabled->IsBool() || !diagnostics || !diagnostics->IsBool() ||
+					!number("contactHeightM", settings.contactHeightM) ||
+					!number("blendSeconds", settings.blendSeconds) ||
+					!number("maxHipsDropM", settings.maxHipsDropM) ||
+					!number("maxSoleAngleDeg", settings.maxSoleAngleDeg) ||
+					!settings.IsValid())
+					return CmdResult::Err("invalid_params", "Invalid foot grounding settings");
+				settings.enabled = enabled->boolValue;
+				settings.diagnostics = diagnostics->boolValue;
+				core_.QueueGui(std::move(command));
+				return CmdResult::Ok();
+			}
 			const jsonlite::Value* settingsValue = Param(params, "settings");
 			if (!settingsValue) return CmdResult::Err("invalid_params", "settings object is required");
 			SoleMeasurementSettings settings;
@@ -2487,7 +2515,12 @@ namespace GakuMotion::webpanel
 				feet += SoleFootJson(snapshot.feet[i]);
 			}
 			feet += "]";
+			const auto& g = core_.footGroundingSettings;
 			return "{\"settings\":" + SoleSettingsJson(core_.soleSettings) +
+				",\"grounding\":{\"enabled\":" + JBool(g.enabled) + ",\"diagnostics\":" + JBool(g.diagnostics) +
+				",\"contactHeightM\":" + JNum(g.contactHeightM) + ",\"blendSeconds\":" + JNum(g.blendSeconds) +
+				",\"maxHipsDropM\":" + JNum(g.maxHipsDropM) + ",\"maxSoleAngleDeg\":" + JNum(g.maxSoleAngleDeg) + "}" +
+				",\"groundingNotice\":" + JString(core_.footGroundingNotice) +
 				",\"generation\":" + JNum(static_cast<double>(core_.soleCalibrationGeneration)) +
 				",\"notice\":" + JString(core_.soleNotice) +
 				",\"snapshot\":{\"available\":" + JBool(snapshot.available) +

@@ -24,3 +24,4 @@
 ## 源码维护
 
 发布线的源码范围与逐文件身份随该仓库的审核与清单文件维护；开发线的协作和历史记录保留在对应仓库。Agent 工作规则从 [AGENTS.md](../AGENTS.md) 开始。
+| 配置原生 Live 设备与 Art-Net | [Live 设备](NATIVE_LIVE_EQUIPMENT.md) |

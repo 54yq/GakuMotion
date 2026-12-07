@@ -1,6 +1,8 @@
 #pragma once
 #include "GakuBurstBridge.h"
 #include "GkNativeSwingRenderPose.hpp"
+#include "GkIdolController.hpp"
+#include "GkNativeQuartz.hpp"
 #include <windows.h>
 #include <string>
 
@@ -22,6 +24,7 @@ namespace GakuMotion
 		std::chrono::steady_clock::time_point lastMatch_{};
 		GbbConfig config_{};
 		GbbFrame previousRenderInput_{};
+		NativeQuartzSubmission quartz_{};
 
 		static HMODULE LoadGuarded(const wchar_t* path)
 		{
@@ -112,6 +115,16 @@ namespace GakuMotion
 		int lastPublishResult{GBB_PENDING};
 		bool HasCaptureInput() const noexcept { return captureInputOutstanding_; }
 
+		bool HasNativeQuartzOutput(const IdolBoneBinding& binding, int frame) const
+		{
+			if (!api_.get_status || faulted_ || !quartz_.IsPreviousFrame(binding.actor,
+				binding.cachedAnimator, binding.rootTransform, frame)) return false;
+			GbbStatus observed{};
+			observed.size = sizeof(observed);
+			observed.version = GBB_API_VERSION;
+			return StatusGuarded(api_, &observed) == GBB_OK && quartz_.Acknowledged(observed);
+		}
+
 		// Uses only the already negotiated ABI. The companion's Clear cancels
 		// current_ and diagnostic_ under its mutex and advances generation.
 		static bool ClearApiForCapture(const GbbApi& api, GbbStatus& after)
@@ -147,6 +160,7 @@ namespace GakuMotion
 			status = observed;
 			perf = {};
 			captureInputOutstanding_ = false;
+			quartz_ = {};
 			lastSequence_ = 0; lastMatch_ = {};
 			reason = "capture_cleared";
 			return true;
@@ -156,6 +170,7 @@ namespace GakuMotion
 		{
 			if (!faulted_ && api_.clear) ClearGuarded(api_, 0);
 			faulted_ = true;
+			quartz_ = {};
 			reason = detail;
 			status.state = GBB_STATE_FAULTED;
 			status.injection_fault = 1;
@@ -246,13 +261,14 @@ namespace GakuMotion
 				reason = "body_binding_pending";
 				status = {};
 				perf = {};
+				quartz_.frame = -1;
 				return false;
 			}
 			GbbFrame packet{};
 			packet.size = sizeof(packet);
 			packet.version = GBB_API_VERSION;
 			packet.flags = GBB_FRAME_INJECT;
-			if (beforeQuartz) packet.flags |= GBB_FRAME_BEFORE_QUARTZ;
+			if (beforeQuartz && !quartz_.unavailable) packet.flags |= GBB_FRAME_BEFORE_QUARTZ;
 			if (sleeveDiagnostics) packet.flags |= GBB_FRAME_SLEEVE_DIAGNOSTICS;
             if (noSceneForces && supportsSceneForceFilter_)
                 packet.flags |= GBB_FRAME_NO_SCENE_FORCES;
@@ -273,7 +289,13 @@ namespace GakuMotion
 			previousRenderInput_ = alignRenderPose ? packet : GbbFrame{};
 			renderPoseAligned = false;
 			captureInputOutstanding_ = true;
-			const int result = PublishGuarded(api_, &packet);
+			int result = PublishGuarded(api_, &packet);
+			if (result == GBB_E_UNAVAILABLE && (packet.flags & GBB_FRAME_BEFORE_QUARTZ))
+			{
+				quartz_.unavailable = true;
+				packet.flags &= ~GBB_FRAME_BEFORE_QUARTZ;
+				result = PublishGuarded(api_, &packet);
+			}
 			lastPublishResult = result;
 			status = {};
 			status.size = sizeof(status);
@@ -288,6 +310,7 @@ namespace GakuMotion
 				return Fail("companion_observer_fault");
 			if (result != GBB_OK && result != GBB_PENDING) return Fail("companion_publish_rejected");
 			if (status.injection_fault || status.state == GBB_STATE_FAULTED) return Fail("companion_faulted");
+			quartz_.Record(packet, status, b.rootTransform);
 			if (status.state == GBB_STATE_INJECTING && status.injected && status.writes && status.actor == b.actor)
 			{
 				const auto now = std::chrono::steady_clock::now();
@@ -405,6 +428,7 @@ namespace GakuMotion
 			faulted_ = false;
 			lastSequence_ = 0;
 			lastMatch_ = {};
+			quartz_ = {};
 		}
 
 		void RetryUnavailable() { if (!stopped_ && !api_.publish) attempted_ = false; }

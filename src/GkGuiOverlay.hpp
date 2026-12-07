@@ -24,6 +24,7 @@
 #include "GkBoneOverride.hpp"
 #include "GkPlaylist.hpp"
 #include "GkSoleMeasurement.hpp"
+#include "GkFootGrounding.hpp"
 #include "GkExperimentalSolePitch.hpp"
 #include "GkStageManager.hpp"
 #include "GkCamera.hpp"
@@ -162,6 +163,9 @@ namespace GakuMotion
 		bool tempoAnalyzing{};
 		std::string facingNotice;
 		void (*fnFaceCamera)(void*){nullptr};
+		foot_grounding::Settings footGroundingSettings;
+		std::string footGroundingNotice;
+		void (*fnSetFootGrounding)(void*, const foot_grounding::Settings&){nullptr};
 		SoleMeasurementSettings soleSettings;
 		SoleMeasurementSnapshot soleSnapshot;
 		sole_pitch::Settings experimentalSolePitchSettings;
@@ -457,6 +461,7 @@ namespace GakuMotion
 		bool importCameraDetectCuts{true};
 		CameraSettings cameraDraft, cameraExpected, cameraLastSnapshot;
 		bool cameraDraftReady{false}, cameraSettingsPending{false};
+		foot_grounding::Settings footGroundingDraft, footGroundingReadback;
 		SoleMeasurementSettings soleDraft;
 		bool soleDraftReady{false};
 		uint64_t soleDraftGeneration{0};
