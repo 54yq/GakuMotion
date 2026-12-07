@@ -646,6 +646,7 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 	EyeGazeProbe::Before(activeActor);
 	core.traceExternalStageCamera = ExternalStage::status.load() == 1 &&
 		g_sceneOwner.AllowedContext() == GakuMotion::injection::Context::Photography;
+	core.ApplyClockPreference();
 	const bool recordingPose = PrepareRecordingPose(core, isNewPhysicalFrame, dtToPass);
 	if (player.controller.targetActor)
 		GakuMotion::OnLateUpdate(activeActor, anim, nullptr, dtToPass, isNewPhysicalFrame && !recordingPose,

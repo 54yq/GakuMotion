@@ -420,18 +420,16 @@
 		hooks.probeAudio = WebPanelProbeAudio;
 		hooks.getTrackCoverDataUri = WebPanelGetTrackCoverDataUri;
 		hooks.readImagePreviewDataUri = WebPanelReadImagePreviewDataUri;
-		hooks.setAudioEffect = [](const std::string& id) { return g_audioPlugin.SetActivePreset(id); };
-		hooks.audioEffectState = [] {
-			using namespace GakuMotion::webpanel;
-			std::string presets = "[";
+		hooks.setAudioEffectPreset = [](const std::string& id, std::string& error) -> GakuStatus {
+			return g_audioPlugin.SetActivePreset(id, &error) ? GAKU_OK : GAKU_E_INVALID_ARGUMENT;
+		};
+		hooks.getAudioEffectsState = [] {
+			GakuMotion::webpanel::AudioEffectState out;
+			out.available = g_audioPlugin.Available();
+			out.activeId = g_audioPlugin.ActivePresetId();
 			for (const auto& preset : g_audioPlugin.Presets())
-			{
-				if (presets.size() > 1) presets += ",";
-				presets += "{\"id\":" + JString(preset.id) + ",\"name\":" + JString(preset.name) +
-					",\"category\":" + JString(preset.category) + ",\"description\":" + JString(preset.description) + "}";
-			}
-			return "{\"available\":" + JBool(g_audioPlugin.Available()) +
-				",\"activeId\":" + JString(g_audioPlugin.ActivePresetId()) + ",\"presets\":" + presets + "]}";
+				out.presets.push_back({preset.id, preset.name, preset.category, preset.description});
+			return out;
 		};
 		hooks.pluginVersion = kPluginVersion;
 		return hooks;

@@ -4,33 +4,18 @@ namespace
 	using GakuMotion::Core;
 	using GakuMotion::PlaybackState;
 
-	struct RecordingSession
-	{
-		uint64_t lease{};
-		uint64_t generation{};
-		uint32_t numerator{}, denominator{};
-		std::string owner;
-		bool active{}, waiting{}, touched{}, prepared{};
-		uint64_t frame{};
-		double start{}, duration{};
-		float originalTime{};
-		PlaybackState originalState{};
-	};
-
-	RecordingSession recording;
-	uint64_t nextRecordingLease{};
-	uint64_t evaluatedRecordingSerial{};
 	unsigned captureDepth{};
 
 	void ResetRecording()
 	{
-		recording = {};
+		Core::Instance().recording = {};
 		captureDepth = 0;
 	}
 
 	bool PrepareRecordingPose(Core& core, bool newFrame, float& delta)
 	{
 		auto& player = core.player;
+		auto& recording = core.recording;
 		if (recording.generation != core.loadedMotionGeneration ||
 			(recording.touched && player.state != PlaybackState::Paused && player.state != PlaybackState::Preview))
 		{
@@ -68,13 +53,14 @@ namespace
 
 	void FinishRecordingPose(Core& core)
 	{
+		auto& recording = core.recording;
 		if (!recording.active || !recording.prepared || recording.waiting || captureDepth != 0 || !core.InjectionAllowed()) return;
 		const auto binding = core.player.controller.bindings.find(core.player.controller.targetActor);
 		if (binding == core.player.controller.bindings.end() || !binding->second.bindPoseCaptured ||
 			binding->second.boundBoneCount == 0) return;
 		recording.prepared = false;
 		recording.waiting = true;
-		++evaluatedRecordingSerial;
+		++core.evaluatedRecordingSerial;
 	}
 
 	template<class Function>
@@ -93,69 +79,24 @@ namespace
 			[](void* ctx, GakuMotionClockSnapshotV1* out) -> GakuStatus {
 				if (!out) return GAKU_E_INVALID_ARGUMENT;
 				if (out->structSize < sizeof(*out)) return GAKU_E_SIZE;
-				return WithRecordingCore(ctx, [&](Core& core) {
-					const auto& player = core.player;
-					const bool active = recording.active && recording.generation == core.loadedMotionGeneration;
-					*out = {};
-					out->abiVersion = GAKU_MOTION_CLOCK_VERSION;
-					out->structSize = sizeof(*out);
-					out->runMode = active ? GAKUMOTION_RUN_RECORDING : GAKUMOTION_RUN_REALTIME;
-					out->configuredSource = active ? GAKUMOTION_CLOCK_FIXED_STEP : GAKUMOTION_CLOCK_AUDIO;
-					out->effectiveSource = active ? GAKUMOTION_CLOCK_FIXED_STEP :
-						player.audioStarted ? GAKUMOTION_CLOCK_AUDIO : GAKUMOTION_CLOCK_ENGINE_DELTA;
-					out->playbackState = static_cast<uint32_t>(player.state);
-					out->fpsNumerator = recording.numerator;
-					out->fpsDenominator = recording.denominator;
-					out->currentTimeSeconds = player.currentTime;
-					out->timelineDurationSeconds = player.TimelineDuration();
-					out->fixedFrameIndex = static_cast<int64_t>(recording.frame);
-					out->waitingForRenderComplete = active && recording.waiting;
-					out->evaluatedFrameSerial = evaluatedRecordingSerial;
-					out->leaseId = recording.lease;
-					out->audioOffsetSeconds = player.timing.audio.offsetSeconds;
-					out->audioSpeed = player.timing.audio.speed;
-					out->playbackSpeed = active ? 1.0f : player.playbackSpeedMultiplier;
-					out->musicVolume = player.muted ? 0.0f : player.musicVolume;
-					out->hasAudio = player.audioSourceDuration > 0 && !player.muted;
-					snprintf(out->leaseOwner, sizeof(out->leaseOwner), "%s", recording.owner.c_str());
-					if (out->hasAudio)
-						snprintf(out->audioFilePath, sizeof(out->audioFilePath), "%s", player.AudioPath().c_str());
-					if (core.currentMotionIndex >= 0 && static_cast<size_t>(core.currentMotionIndex) < core.motions.size())
-						snprintf(out->trackTitle, sizeof(out->trackTitle), "%s", core.motions[core.currentMotionIndex].title.c_str());
-					const auto effect = out->hasAudio && g_audioPlugin.Available() ?
-						g_audioPlugin.ActivePresetId() : std::string("off");
-					snprintf(out->activeAudioEffectId, sizeof(out->activeAudioEffectId), "%s", effect.c_str());
-					return GAKU_OK;
-				});
+				return WithRecordingCore(ctx, [&](Core& core) { return core.ReadClockSnapshot(out); });
 			},
-			[](void*, uint32_t) -> GakuStatus { return GAKU_E_UNAVAILABLE; },
-			[](void*, uint32_t, uint32_t, uint32_t) -> GakuStatus { return GAKU_E_UNAVAILABLE; },
+			[](void* ctx, uint32_t mode) -> GakuStatus {
+				return WithRecordingCore(ctx, [&](Core& core) { return core.SetClockRunMode(mode); });
+			},
+			[](void* ctx, uint32_t source, uint32_t num, uint32_t den) -> GakuStatus {
+				return WithRecordingCore(ctx, [&](Core& core) { return core.ConfigureClock(source, num, den); });
+			},
 			[](void* ctx, const char* owner, uint32_t num, uint32_t den, uint64_t* id) -> GakuStatus {
-				if (!owner || !*owner || !id || !num || !den || double(num) / den > 240 ||
-					double(num) / den < 1) return GAKU_E_INVALID_ARGUMENT;
-				*id = 0;
-				return WithRecordingCore(ctx, [&](Core&) {
-					if (recording.lease || recording.touched) return GAKU_E_CONFLICT;
-					recording = {};
-					recording.lease = ++nextRecordingLease;
-					recording.numerator = num;
-					recording.denominator = den;
-					recording.owner.assign(owner, strnlen(owner, 63));
-					*id = recording.lease;
-					return GAKU_OK;
-				});
+				return WithRecordingCore(ctx, [&](Core& core) { return core.AcquireRecordingLease(owner, num, den, id); });
 			},
 			[](void* ctx, uint64_t id) -> GakuStatus {
-				return WithRecordingCore(ctx, [&](Core&) {
-					if (!id || id != recording.lease) return GAKU_E_CONFLICT;
-					recording.lease = 0;
-					recording.active = recording.waiting = recording.prepared = false;
-					return GAKU_OK;
-				});
+				return WithRecordingCore(ctx, [&](Core& core) { return core.ReleaseRecordingLease(id); });
 			},
 			[](void* ctx, uint64_t id, double start) -> GakuStatus {
 				if (!std::isfinite(start) || start < 0) return GAKU_E_INVALID_ARGUMENT;
 				return WithRecordingCore(ctx, [&](Core& core) {
+					auto& recording = core.recording;
 					if (!id || id != recording.lease || recording.active || recording.touched) return GAKU_E_CONFLICT;
 					const double duration = core.player.TimelineDuration();
 					if (!core.InjectionAllowed() || core.captureSuspended || core.player.state == PlaybackState::Stopped ||
@@ -170,7 +111,8 @@ namespace
 				});
 			},
 			[](void* ctx, uint64_t id) -> GakuStatus {
-				return WithRecordingCore(ctx, [&](Core&) {
+				return WithRecordingCore(ctx, [&](Core& core) {
+					auto& recording = core.recording;
 					if (!id || id != recording.lease) return GAKU_E_CONFLICT;
 					recording.active = recording.waiting = recording.prepared = false;
 					return GAKU_OK;
@@ -178,9 +120,10 @@ namespace
 			},
 			[](void* ctx, uint64_t id, uint64_t serial, uint32_t count) -> GakuStatus {
 				if (count != 1) return GAKU_E_INVALID_ARGUMENT;
-				return WithRecordingCore(ctx, [&](Core&) {
+				return WithRecordingCore(ctx, [&](Core& core) {
+					auto& recording = core.recording;
 					if (!id || id != recording.lease || !recording.active || !recording.waiting ||
-						serial != evaluatedRecordingSerial) return GAKU_E_CONFLICT;
+						serial != core.evaluatedRecordingSerial) return GAKU_E_CONFLICT;
 					++recording.frame;
 					recording.waiting = false;
 					if (recording.start + static_cast<double>(recording.frame) * recording.denominator /

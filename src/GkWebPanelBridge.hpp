@@ -135,6 +135,22 @@ namespace GakuMotion::webpanel
 		float uiScale{1.0f};
 	};
 
+	struct AudioEffectPresetView
+	{
+		std::string id;
+		std::string name;
+		std::string category;
+		std::string description;
+	};
+
+	struct AudioEffectState
+	{
+		bool available{false};
+		std::string activeId{"flat"};
+		std::vector<AudioEffectPresetView> presets;
+	};
+
+
 	struct AudioProbeView
 	{
 		bool valid{}, hasCover{};
@@ -162,8 +178,8 @@ namespace GakuMotion::webpanel
 		std::function<AudioProbeView(const std::string&, bool)> probeAudio;
 		std::function<std::string(const std::string&)> getTrackCoverDataUri;
 		std::function<std::string(const std::string&)> readImagePreviewDataUri;
-		std::function<bool(const std::string&)> setAudioEffect;
-		std::function<std::string()> audioEffectState;
+		std::function<GakuStatus(const std::string&, std::string&)> setAudioEffectPreset;
+		std::function<AudioEffectState()> getAudioEffectsState;
 		std::string pluginVersion{"0.1.1"};
 	};
 
@@ -199,7 +215,7 @@ namespace GakuMotion::webpanel
 		"playlist.setMode",
 		"library.refresh", "library.select", "library.delete", "library.openFolder",
 		"library.import", "library.probeFiles", "library.findSiblingMedia", "library.startEdit",
-		"library.probeAudio", "library.getCover", "library.setCover", "library.readImagePreview", "audioEffect.set",
+		"library.probeAudio", "library.getCover", "library.setCover", "library.readImagePreview", "audioEffect.set", "clock.setRunMode", "clock.configure",
 		"actors.selectTarget",
 		"formation.get", "formation.selectSlot", "formation.swapSlots", "formation.setSlotOffset",
 		"formation.resetSlotOffset", "formation.saveSlotOffset", "formation.setSlotSource",
@@ -225,7 +241,7 @@ namespace GakuMotion::webpanel
 	inline constexpr const char* kSupportedEvents[] = {
 		"player.stateChanged", "permission.changed", "library.changed", "loaded.changed",
 		"playlist.changed", "actors.changed", "camera.changed", "stage.changed",
-		"stage.nodesChanged", "formation.changed", "studio.changed", "experiments.changed",
+		"stage.nodesChanged", "clock.changed", "audioEffect.changed", "formation.changed", "studio.changed", "experiments.changed",
 		"facial.changed", "position.changed", "settings.changed",
 		"import.progress", "appearance.changed", "bridge.closed",
 		"gaze.changed", "bone.changed", "sole.changed", "solePitch.changed",
@@ -655,17 +671,9 @@ namespace GakuMotion::webpanel
 			if (method == "library.getCover") return LibraryGetCover(params);
 			if (method == "library.setCover") return LibrarySetCover(params);
 			if (method == "library.readImagePreview") return LibraryReadImagePreview(params);
-			if (method == "audioEffect.set")
-			{
-				std::string preset;
-				if (!StringParam(params, "presetId", preset) || preset.empty() || preset.size() > 128)
-					return CmdResult::Err("invalid_params", "Invalid audio preset");
-				if (!hooks_.setAudioEffect || !hooks_.setAudioEffect(preset))
-					return CmdResult::Err("not_ready", "Audio preset is unavailable");
-				return CmdResult::Ok(hooks_.audioEffectState ? hooks_.audioEffectState() : "{}");
-			}
-
-			// Actors ------------------------------------------------------------
+			if (method == "audioEffect.set") return AudioEffectSet(params);
+			if (method == "clock.setRunMode") return ClockSetRunMode(params);
+			if (method == "clock.configure") return ClockConfigure(params);
 			if (method == "actors.selectTarget")
 			{
 				int64_t token = 0, epoch = -1;
@@ -1216,6 +1224,7 @@ namespace GakuMotion::webpanel
 #include "web/GkBridgeGroupedLibrary.inl"
 #include "GkWebPanelFork.inl"
 #include "web/GkBridgeFormationStudio.inl"
+#include "web/GkBridgeClockAudio.inl"
 
 		CmdResult StageToggleNode(const jsonlite::Value& params)
 		{
@@ -2516,7 +2525,7 @@ namespace GakuMotion::webpanel
 				",\"sole\":" + SoleJsonLocked() +
 				",\"solePitch\":" + SolePitchJsonLocked() +
 				",\"experiments\":" + ExperimentsJsonLocked() +
-				",\"audioEffect\":" + (hooks_.audioEffectState ? hooks_.audioEffectState() : "null") + "}";
+				",\"clock\":" + ClockJsonLocked() + ",\"audioEffect\":" + CachedAudioEffectJson() + "}";
 		}
 
 		// ---- UI tick: async polling + change events -------------------------------
@@ -2544,6 +2553,11 @@ namespace GakuMotion::webpanel
 			lastStage_.clear();
 			lastFormation_.clear();
 			lastStudio_.clear();
+			lastClock_.clear();
+			lastClockMeta_.clear();
+			lastAudioEffect_.clear();
+			lastAudioEffectRead_ = {};
+			lastClockEmit_ = {};
 			lastStageNodes_.clear();
 			lastFacial_.clear();
 			lastPosition_.clear();
@@ -2591,7 +2605,7 @@ namespace GakuMotion::webpanel
 
 			std::string permission, player, library, loaded, playlist, actors, camera, stage, stageNodes,
 				facial, position, importProgress, appearance,
-				gaze, bone, sole, solePitch, experiments, formation, studio;
+				gaze, bone, sole, solePitch, experiments, formation, studio, clock, clockMeta;
 			int physicsBackend = 0;
 			bool injectionAllowed = false;
 			bool scrubbing = false;
@@ -2615,6 +2629,7 @@ namespace GakuMotion::webpanel
 				core_.RefreshFormationView();
 				formation = FormationJsonLocked();
 				studio = StudioJsonLocked();
+				clock = ClockJsonLocked(&clockMeta);
 				stageNodes = StageNodesJsonLocked();
 				facial = FacialJsonLocked();
 				position = PositionJsonLocked();
@@ -2687,6 +2702,19 @@ namespace GakuMotion::webpanel
 			const bool playing = player.find("\"state\":\"playing\"") != std::string::npos;
 			const bool throttled = playing && !forcePlayerEvent_ && !baseline &&
 				now - lastPlayerEmit_ < std::chrono::milliseconds(100);
+			if (baseline || clockMeta != lastClockMeta_ ||
+				(clock != lastClock_ && (!playing || now - lastClockEmit_ >= std::chrono::milliseconds(100))))
+			{
+				lastClockMeta_ = std::move(clockMeta);
+				lastClockEmit_ = now;
+				emitChanged("clock.changed", clock, lastClock_);
+			}
+			if (baseline || now - lastAudioEffectRead_ >= std::chrono::seconds(1))
+			{
+				lastAudioEffectRead_ = now;
+				emitChanged("audioEffect.changed", CachedAudioEffectJson(true), lastAudioEffect_);
+			}
+
 			if (!throttled && (baseline || forcePlayerEvent_ || player != lastPlayer_))
 			{
 				lastPlayer_ = player;
@@ -2752,6 +2780,10 @@ namespace GakuMotion::webpanel
 		bool lastPermissionAllowed_{false};
 		uint64_t lastInjectionSession_{0};
 		std::chrono::steady_clock::time_point lastPlayerEmit_{};
+		std::string lastClock_, lastClockMeta_, lastAudioEffect_;
+		std::optional<std::string> cachedAudioEffectJson_;
+		std::chrono::steady_clock::time_point lastClockEmit_{}, lastAudioEffectRead_{};
+
 		std::string lastPermission_, lastPlayer_, lastLibrary_, lastLoaded_, lastPlaylist_,
 			lastActors_, lastCamera_, lastStage_, lastStageNodes_, lastFacial_, lastPosition_, lastImportProgress_, lastAppearance_, lastGaze_, lastBone_, lastSole_, lastSolePitch_, lastExperiments_, lastFormation_, lastStudio_;
 		int lastPhysicsBackend_{-1};

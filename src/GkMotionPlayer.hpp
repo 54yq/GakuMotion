@@ -2,6 +2,7 @@
 
 #include "GkMotionData.hpp"
 #include "GkMouthSource.hpp"
+#include "GkPerformanceClock.hpp"
 #include "GkAudioPlayback.hpp"
 #include "GkIdolController.hpp"
 #include "GkRuntimeConfig.hpp"   // MotionEntry：曲目库索引与「上一曲/下一曲」
@@ -140,9 +141,42 @@ namespace GakuMotion
 			return ValidTrackTiming(timing.audio) && std::isfinite(playbackSpeedMultiplier) &&
 				std::fabs(static_cast<double>(playbackSpeedMultiplier) * timing.audio.speed - 1.0) <= 1e-6;
 		}
+		performance::ClockConfiguration clockConfig;
+		performance::FixedStep fixedClock;
+		uint64_t evaluatedFrameSerial{0};
+
+		performance::ClockSource EffectiveClockSource() const
+		{
+			using Source = performance::ClockSource;
+			if (clockConfig.source == Source::External) return Source::External;
+			if (clockConfig.runMode == performance::PlaybackRunMode::ForRecording || clockConfig.source == Source::FixedStep)
+				return Source::FixedStep;
+			if (clockConfig.source == Source::EngineDelta ||
+				(audioSourceDuration <= 0.0f && (!fnGetAudioTime || currentMotionDir.empty())))
+				return Source::EngineDelta;
+			return Source::Audio;
+		}
+
+		void ApplyClockConfiguration(const performance::ClockConfiguration& next)
+		{
+			const auto old = EffectiveClockSource();
+			clockConfig = next;
+			fixedClock.SetFrameRate(next.fixedFrameRate);
+			const auto source = EffectiveClockSource();
+			if (old == source) return;
+			if (source == performance::ClockSource::External || source == performance::ClockSource::FixedStep)
+			{
+				if (audioStarted && fnStopAudio) fnStopAudio();
+				audioStarted = audioWaitingForTiming = false;
+			}
+			else if (state == PlaybackState::Playing && !scrubbing && !StartAudioAtCurrentTime()) Pause();
+		}
+
 		bool AudioEligible() const
 		{
-			return !muted && AudioRateSupported() && currentTime >= timing.audio.offsetSeconds &&
+			return clockConfig.runMode == performance::PlaybackRunMode::Realtime &&
+				clockConfig.source != performance::ClockSource::FixedStep && clockConfig.source != performance::ClockSource::External &&
+				!muted && AudioRateSupported() && currentTime >= timing.audio.offsetSeconds &&
 				(audioSourceDuration <= 0.0f || AudioSourceTime() < audioSourceDuration);
 		}
 		void ResetAudioClock()
@@ -335,7 +369,7 @@ namespace GakuMotion
 			audioWaitingForTiming = false;
 			timing = hasMetadata ? ReadPerformanceTiming(metadata) : PerformanceTiming{};
 			cameraSourceDuration = 0.0f;
-			audioSourceDuration = audio::PcmWavDuration(MotionPathFromUtf8(AudioPath()));
+			audioSourceDuration = audio::AudioFileDuration(MotionPathFromUtf8(AudioPath()));
 			scrubbing = false;
 			finished = false;
 
@@ -651,6 +685,7 @@ namespace GakuMotion
 				if (advanceClock)
 				{
 					AdvanceClock(deltaTime);
+					++evaluatedFrameSerial;
 
 					// Loop handling
 					if (currentTime >= TimelineDuration())
@@ -696,10 +731,22 @@ namespace GakuMotion
 		void AdvanceClock(float deltaTime)
 		{
 			if (!std::isfinite(deltaTime) || deltaTime < 0.0f) return;
+			using Source = performance::ClockSource;
+			if (clockConfig.source == Source::External) return;
+			if (clockConfig.source == Source::FixedStep || clockConfig.runMode == performance::PlaybackRunMode::ForRecording)
+			{
+				fixedClock.SetPlaybackRate(clockConfig.runMode == performance::PlaybackRunMode::ForRecording ? 1.0 : playbackSpeedMultiplier);
+				if (static_cast<float>(fixedClock.Time().seconds) != currentTime)
+					fixedClock.Seek(performance::PerformanceTime{currentTime});
+				fixedClock.Resume();
+				if (fixedClock.AdvanceFrames()) currentTime = static_cast<float>(fixedClock.Time().seconds);
+				lastClockSource = "fixed_step";
+				return;
+			}
 			const float advanced = currentTime + deltaTime * playbackSpeedMultiplier;
 			UpdateAudioTiming();
 
-			if (!fnGetAudioTime || !AudioEligible() || (fnObserveAudio && !ObserveAudio().EffectivePlaying()))
+			if (clockConfig.source == Source::EngineDelta || !fnGetAudioTime || !AudioEligible() || (fnObserveAudio && !ObserveAudio().EffectivePlaying()))
 			{
 				currentTime = advanced;
 				UpdateAudioTiming();

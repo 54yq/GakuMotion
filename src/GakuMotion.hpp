@@ -26,6 +26,7 @@
 #include "GkControlV1Requests.hpp"
 #include "GkStageFormation.hpp"
 #include "GkStageStudioSettings.hpp"
+#include "GakuMotionClock.h"
 #include "GkCharacterNames.hpp"
 #include "GakuMotionActor.h"
 #include "GkLibraryTempo.hpp"
@@ -646,6 +647,7 @@ namespace GakuMotion
 		bool controlActive{false};
 		uint64_t controlSession{1}, controlObservedInjectionSession{0};
 #include "core/GkCoreFormationView.inl"
+#include "core/GkUnifiedClock.inl"
 #include "GkControlCore.inl"
 #include "GkControlV1Core.inl"
 
@@ -1836,6 +1838,7 @@ namespace GakuMotion
 			transactionRoot = dataLayout.managed ? dataLayout.temp + "/transactions" : "";
 			LoadStageLoadSettings();
 			LoadStudioSettings();
+			LoadClockSettings();
             folderLibraryPath = configRoot + "/folder_library.json";
             LoadFolderLibrary();
 			playlistPath = dataLayout.Playlist();
