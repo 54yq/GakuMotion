@@ -158,7 +158,7 @@ if ($LASTEXITCODE -ne 0) { throw "Miku fit JSONL runner build failed (exit=$LAST
 Write-Host "=== [2/3] Stage-load detour forwarding and metadata ===" -ForegroundColor Cyan
 $stageLoadExe = Join-Path $buildDir 'test_stage_load_runtime.exe'
 $stageLoadArgs = @('-nologo', '/std:c++20', '/utf-8', '/EHsc', '/MT', '/W4',
-    "/I$srcDir", "/I$incDir", (Join-Path $PSScriptRoot 'test_stage_load_runtime.cpp'),
+    "/I$srcDir", "/I$incDir", "/I$KineTextureInclude", (Join-Path $PSScriptRoot 'test_stage_load_runtime.cpp'),
     "/Fe:$stageLoadExe", "/Fo:$(Join-Path $objDir 'test_stage_load_runtime.obj')")
 & $compiler @stageLoadArgs
 if ($LASTEXITCODE -ne 0) { throw "Stage-load detour test build failed (exit=$LASTEXITCODE)" }
