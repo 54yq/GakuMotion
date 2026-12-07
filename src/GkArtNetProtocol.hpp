@@ -75,7 +75,9 @@ namespace GakuMotion::ArtNet::Detail
             if (bytes.size() < 18 || (bytes[15] & 0x80) != 0)
                 return std::nullopt;
             const auto length = be16(16);
-            if (length < 2 || length > kSlots || (length % 2) != 0 || bytes.size() != 18u + length)
+            // The spec asks for an even length, but QLC+ and other consoles send only the
+            // patched channels of a partial universe, which can be odd. Accept any 1..512.
+            if (length < 1 || length > kSlots || bytes.size() != 18u + length)
                 return std::nullopt;
             const auto port = static_cast<uint16_t>(bytes[14] | (uint16_t(bytes[15]) << 8));
             return Packet{op, {port, port}, bytes[12], bytes[13], bytes.subspan(18)};

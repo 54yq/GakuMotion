@@ -37,9 +37,12 @@ static void TestArtNetProtocol()
     const auto parsed = Wire::Parse(dmx);
     Check(parsed && parsed->ports.first == 0x127f && parsed->data.size() == 2 &&
           !Wire::Parse(std::span(dmx).first(19)), "ArtDmx requires a complete payload");
-    dmx[17] = 3;
-    Check(!Wire::Parse(dmx), "ArtDmx rejects odd lengths");
-    dmx[17] = 2;
+    std::array<uint8_t, 21> odd{};
+    header(odd, 0x50);
+    odd[17] = 3;
+    const auto partial = Wire::Parse(odd);
+    Check(partial && partial->data.size() == 3 && !Wire::Parse(std::span(odd).first(20)),
+          "ArtDmx accepts odd partial-universe lengths (QLC+)");
 
     std::array<uint8_t, 14> sync{};
     header(sync, 0x52);
