@@ -1,7 +1,7 @@
-# GakuMotion Web Panel Bridge 协议（v1，含第二阶段扩展 2026-11-15）
+# GakuMotion Web Panel Bridge 协议（v1）
 
-前端权威定义：`frontend/src/motion/protocol.ts`。本文档供 GakuMotion native
-web-panel 服务（`gakumotion.web-panel/v1`）与 GakuLoader 转发层对齐。
+前端权威定义：`frontend/src/motion/protocol.ts`（分模块位于 `frontend/src/motion/protocol/*.ts`）。本文档供 GakuMotion native
+web-panel 服务（`gakumotion.web-panel/v1`，`src/web/GkBridgeTypes.hpp` / `src/web/GkBridgeDispatch.inl`）与 GakuLoader 转发层对齐。
 传输核心在 `frontend/src/bridge/core.ts`。
 
 ## 1. Wire 形状（必须严格一致）
@@ -40,7 +40,7 @@ web-panel 服务（`gakumotion.web-panel/v1`）与 GakuLoader 转发层对齐。
 {
   "protocol": 1,
   "sessionId": 1,
-  "pluginVersion": "0.1.1",
+  "pluginVersion": "0.2.0-beta.1",
   "supportedMethods": ["bridge.hello", "bridge.ping", "motion.hello", "state.get", "player.play", "..."],
   "supportedEvents": ["player.stateChanged", "library.changed", "..."]
 }
@@ -89,9 +89,11 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
   },
   "library": {
     "revision": 7,                  // libraryRevision，单调递增
-    "entries": [ { "id": "folder-key", "title": "...", "directory": "gakumas-local/motions/...",
+    "entries": [ { "id": "folder-key", "title": "...", "subtitle": "", "directory": "PluginData/gakumotion/motions/...",
                    "durationSeconds": 200, "totalFrames": 12000,
-                   "hasMotion": true, "hasFacial": false, "hasCamera": true, "hasAudio": true } ],
+                   "hasMotion": true, "hasFacial": false, "hasCamera": true, "hasAudio": true,
+                   "audioFile": "song.flac", "hasCover": false,
+                   "isGroup": false, "positionCount": 1, "positions": [] } ],
     "refreshing": false,
     "notice": ""
   },
@@ -105,9 +107,21 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
   "playlist": { "mode": 1, "notice": "" },
   "actors": {
     "epoch": 3,                     // actorRosterEpoch
-    "actors": [ { "token": 123, "label": "咲季", "selected": true } ],
+    "actors": [ { "token": 123, "label": "咲季", "character": "hski",
+                  "displayName": "花海咲季", "shortName": "咲季", "selected": true } ],
     "targetLabel": "咲季",
     "boundLabel": "咲季"
+  },
+  "formation": {
+    "active": false, "available": false, "verified": false,
+    "isGroupSong": false, "trackPositionCount": 1, "slotCount": 1,
+    "selectedSlotIndex": 0, "revision": 1, "actorEpoch": 1, "notice": "",
+    "slots": [ { "slotIndex": 0, "occupied": false, "actorToken": 0, "actorInstanceId": 0,
+                 "character": "", "shortName": "", "displayName": "", "isOverflow": false,
+                 "hasTrackMotion": false, "sourceSlotIndex": 0, "placementDirty": false,
+                 "hasActorBoneOverrides": false, "physicsBackend": "",
+                 "offset": { "x": 0, "y": 0, "z": 0, "yawDegrees": 0 },
+                 "facialWeights": { "overall": 1, "brow": 1, "eye": 1, "mouth": 1 } } ]
   },
   "camera": {
     "settings": { /* CameraSettings，见 §7 */ },
@@ -115,21 +129,24 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
     "error": "", "followTargetError": "", "notice": ""
   },
   "stage": { "settings": { /* StageSettings，见 §8 */ }, "sceneName": "", "statusNotice": "" },
+  "stageNodes": [ /* StageNode[] */ ],
   "facial": { "weights": { "overall": 1, "brow": 1, "eye": 1, "mouth": 1 }, "notice": "" },
   "position": { "offset": { "x": 0, "y": 0, "z": 0 }, "notice": "" },
-  "ensemble": {
-    "settings": { "enabled": false, "masterSlot": 0, "cameraSlot": 0,
-                  "slots": [ { "enabled": false, "actorToken": 0, "actorHint": "", "motionKey": "",
-                               "offset": { "x": 0, "y": 0, "z": 0 }, "yawDegrees": 0 } ] },
-    "revision": 0, "actorEpoch": 0,
-    "available": false, "verified": false, "probeEnabled": false, "active": false,
-    "notice": "", "physics": ["", "", ""]
-  },
   "physicsBackend": 2,              // 0 关闭 / 1 内建 / 2 原生（实验）
   "musicVolumeSupport": 0,          // <0 表示后端不支持独立音量
   "musicVolumeNotice": "",
-  "importProgress": null,           // 或 { active, progress(0..1), statusText, error }
-  "motionsRoot": "gakumas-local/motions"
+  "importProgress": null,           // 或 { active, finished, succeeded, progress(0..1), stage, statusText, errorDetail, importedKey? }
+  "motionsRoot": "PluginData/gakumotion/motions",
+  "gaze": { /* GazeState */ },
+  "bone": { /* BoneState */ },
+  "sole": { /* SoleState */ },
+  "solePitch": { /* SolePitchState */ },
+  "studio": { /* StudioState */ },
+  "experiments": { /* ExperimentsState */ },
+  "clock": { "autoMode": true, "runMode": "realtime", "configuredSource": "audio", "effectiveSource": "engine_delta",
+             "fpsNumerator": 60, "fpsDenominator": 1, "waitingForRenderComplete": false,
+             "leaseId": 0, "leaseOwner": "", "evaluatedFrameSerial": 0 },
+  "audioEffect": { "available": false, "activeId": "flat", "presets": [] }
 }
 ```
 
@@ -140,17 +157,27 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
 | `player.stateChanged` | PlayerState（同上） | 播放中 ~10Hz（onUiTick 节流）；命令后立即 |
 | `permission.changed` | `{ injectionAllowed, notice }` | 权限翻转；false 时前端丢弃进行中的 scrub |
 | `library.changed` | `{ revision, entries, refreshing, notice }` | 刷新/导入/删除后 |
+| `library.coverReady` | `{ key, hasCover, coverDataUri }` | 曲目封面异步解码完成 |
 | `loaded.changed` | `{ motionKey, generation, injectionSession, sourceMissing, sourceChanged }` | 加载/重载/源文件变化 |
 | `playlist.changed` | `{ mode, notice }` | 模式/通知变化 |
 | `actors.changed` | `{ epoch, actors, targetLabel, boundLabel }` | roster/选择变化 |
+| `formation.changed` | `StageFormation`（同上） | 舞台编排/槽位变化 |
 | `camera.changed` | `{ settings, available, owned, hasTrack, error, followTargetError, notice }` | 设置被 native 确认/外部变化（pending ack 依据） |
 | `stage.changed` | `{ settings, sceneName, statusNotice }` | 舞台设置确认 |
+| `stage.nodesChanged` | `{ nodes: StageNode[] }` | 节点扫描或切换后 |
 | `facial.changed` | `{ weights, notice }` | 表情幅度变化/保存结果 |
 | `position.changed` | `{ offset, notice }` | 初始位置变化/保存结果 |
-| `ensemble.changed` | EnsembleSnapshot（同上） | ensemble 状态变化 |
 | `settings.changed` | `{ physicsBackend }` | 物理后端变化 |
-| `import.progress` | `{ active, finished, succeeded, progress, stage, statusText, errorDetail }` | 导入进度（见 §10） |
+| `import.progress` | `{ active, finished, succeeded, progress, stage, statusText, errorDetail, importedKey? }` | 导入进度（见 §10） |
 | `appearance.changed` | `{ theme, uiScale, dpiScale, scaleLimited }` | 宿主外观（可选转发） |
+| `gaze.changed` | `GazeState` | 视线设置变化 |
+| `bone.changed` | `BoneState` | 骨骼微调变化 |
+| `sole.changed` | `SoleState` | 鞋底测量变化 |
+| `solePitch.changed` | `SolePitchState` | Pitch Demo 状态变化 |
+| `studio.changed` | `StudioState` | 布光与视频状态变化 |
+| `experiments.changed` | `ExperimentsState` | 实验设置或 Miku 拟合状态变化 |
+| `clock.changed` | `ClockState` | 时钟模式/源/帧率或录制租约变化 |
+| `audioEffect.changed` | `AudioEffectState` | `GakuAudio` 音效预设或可用性变化 |
 | `bridge.closed` | `{ reason }` | 服务关闭 |
 
 ## 6. 播放语义（与 ImGui 一致）
@@ -182,6 +209,7 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
   "followBehavior": 1,              // LookAt=0, FollowMove=1
   "followTarget": 0,                // Hips=0, Chest=1, Head=2
   "followActor": false,
+  "followPlacementYaw": false,
   "limitToScene": false,
   "boundsMin": { "x": -5, "y": 0.05, "z": -5 },
   "boundsMax": { "x": 5, "y": 5, "z": 5 },
@@ -189,6 +217,7 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
   "targetOffset": { "x": 0, "y": 0.4, "z": 0 },
   "vmdOffset": { "x": 0, "y": 0, "z": 0 },
   "vmdRangeScale": 1,               // 0.3..1.0
+  "vmdScaleAroundActor": false,
   "followFactor": { "x": 1, "y": 1, "z": 1 },   // 0..1
   "followRate": { "x": 0.1, "y": 0.1, "z": 0.1 }, // 0..1
   "followFov": 45,                  // 15..90
@@ -254,19 +283,20 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
 | method | params | result | 备注 |
 |---|---|---|---|
 | `actors.selectTarget` | `{ token, epoch }` | `{}` | epoch 过期 → `stale_token` |
-| `facial.setWeights` | `{ overall, brow, eye, mouth }` | `{}` | 各 0..2；直写当前驱动角色 |
+| `actors.getPortrait` | `{ character?, token? }` | `{ ok, character, cached, dataUri }` | 读取或按缓存获取角色立绘 PNG Data URI |
+| `facial.setWeights` | `{ overall, brow, eye, mouth }` | `{}` | 各 0..2；作用于当前选中槽位或当前驱动角色 |
 | `facial.save` | `{}` | `{}` | 保存默认 |
-| `position.set` | `{ x, y, z }` | `{}` | 各 -10..10 米；即时生效 |
+| `position.set` | `{ x, y, z }` | `{}` | 各 `-10..10` 米（由 `GkBridgeDispatch.inl` 校验）；即时生效 |
 | `position.save` | `{}` | `{}` | 保存为下次启动默认 |
 | `settings.setPhysics` | `{ backend }` | `{}` | 0/1/2；本次运行生效 |
 | `shell.setTextInputActive` | `{ active }` | `{}` | 宿主转发：editable focus 热键抑制 |
 | `appearance.get` | `{}` | `{ theme, uiScale, dpiScale, scaleLimited }` | 可选宿主转发 |
 
-### 第二阶段方法（capability 门控；未 advertise 前前端显示“待迁移/不可用”）
+### 扩展域与媒体方法（capability 门控；未 advertise 前前端显示“待迁移/不可用”）
 
-权威类型见 protocol.ts。以下为本轮定稿的形状（替换了旧占位）：
+权威类型见 `frontend/src/motion/protocol/*.ts`。
 
-**文件对话框 / 导入 / 编辑**
+**文件对话框 / 导入 / 封面 / 编辑**
 
 | method | params | result |
 |---|---|---|
@@ -274,26 +304,25 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
 | `dialog.poll` | `{ dialogId }` | `{ state: pending/accepted/cancelled/failed, paths, notice }` |
 | `library.probeFiles` | `{ paths }` | `{ classification: ImportClassification, probes: VmdProbe[] }` |
 | `library.import` | `{ request: ImportRequest }` | `{ started }` |
-| `library.startEdit` | `{ key, revision }` | `EditEntryInfo { key,title,hasFacial,hasCamera,hasAudio,timing }` |
+| `library.startEdit` | `{ key, revision }` | `EditEntryInfo { key, title, subtitle?, hasFacial, hasCamera, hasAudio, audioFile?, hasCover?, isGroup?, positionCount?, positions?, timing }` |
+| `library.probeAudio` | `{ path, includeCover? }` | `AudioProbeInfo` |
+| `library.getCover` | `{ key?, directory? }` | `{ hasCover, coverDataUri, pending? }` |
+| `library.setCover` | `{ key, coverDataUri?, clear? }` | `{ hasCover, coverDataUri, revision }` |
+| `library.readImagePreview` | `{ path }` | `{ dataUri }` |
 
-- `kind`：0=全部演出文件(*.vmd;*.gkcamera;*.wav) 1=动作VMD 2=表情VMD 3=镜头(*.vmd;*.gkcamera)
-  4=WAV 5=本地视频（studio 用）。过滤串与 GuiOverlayCommon.hpp 一致。
+- `kind`：`0`=全部演出与导入素材（`*.vmd;*.gkcamera;*.wav;*.mp3;*.flac;*.ogg;*.oga;*.m4a;*.aac;*.opus`） `1`=动作 VMD `2`=表情 VMD `3`=镜头（`*.vmd;*.gkcamera`） `4`=音频文件（`*.wav;*.mp3;*.flac;*.ogg;*.oga;*.m4a;*.aac;*.opus`） `5`=本地视频（studio 用） `6`=封面图片（`*.png;*.jpg;*.jpeg;*.webp;*.bmp`）。过滤串与 `GkPluginWebPanelHost.inl` 一致。
 - `dialog.poll` 由前端以 ~200ms 轮询直到非 pending；同一时刻只允许一个对话框（busy）。
-- `library.probeFiles`：classification 为 ClassifyImportFiles 语义（建议标题/四槽推荐/
-  非 WAV 音频计数）；probes 为每个 .vmd/.gkcamera 的 VmdProbe（tendency:
-  invalid/motionOnly/motionAndFacial/facialOnly/cameraOnly/empty；isGkCamera→[烘焙镜头]）。
-- `ImportRequest`：`{ title, editKey(''=新增), motionFile, facialFile, cameraFile, audioFile,
-  disableMorph, clearCamera, clearAudio, fps(0=auto), timing: PerformanceTiming }`。
+- `library.probeFiles`：classification 为 ClassifyImportFiles 语义（建议标题/四槽推荐/多位置候选 `motionCandidates`/不支持音频计数）；probes 为每个 `.vmd`/`.gkcamera` 的 VmdProbe（tendency:
+  `invalid/motionOnly/motionAndFacial/facialOnly/cameraOnly/empty`；`isGkCamera`→[烘焙镜头]；含 `hasRootOrigin` / `rootOrigin`）。
+- `ImportRequest`：`{ title, subtitle?, editKey(''=新增), motionFile, motionVmd?, facialFile, cameraFile, audioFile,
+  disableMorph, clearCamera, clearAudio, coverDataUri?, clearCover?, fps(0=auto), sourceFps?, rebakeOutput?, timing: PerformanceTiming, isGroup?, positions? }`。
   三态映射：新增 facial 自动=不传 morphVmd 也不 disableMorph；（不导入）=disableMorph；
   编辑（留空/清除）=disableMorph，[保持当前已导入轨道]=两者都不传。audio 同理用 clearAudio；
   camera 编辑清除=clearCamera。timing 每槽 `{ speed>=0, offsetSeconds }`（秒，正数后移）。
 - `library.startEdit`：revision 不匹配→`stale_revision`；key 不存在→`invalid_params`。
-- 播放中编辑保护（fix-issue-5）：编辑已加载且 Playing/Paused 的曲目时 native 拒绝导入，
-  推 `import.progress { active:false, finished:true, succeeded:false,
-  errorDetail:"当前曲目正在播放，无法替换其资源文件。请停止播放后重试。你的修改尚未丢失。" }`；
-  前端同时在模态内提供“停止播放并保存”（先 player.stop，停止确认后自动重新提交）。
-- `import.progress` 事件与 `state.get.importProgress` 形状改为
-  `{ active, finished, succeeded, progress(0..1), stage, statusText, errorDetail }`。
+- 播放中编辑保护（`fix-issue-5`，已合入 `9051ce8`）：编辑已加载且 `Playing`/`Paused` 的曲目时 native 在 `library.import` 阶段即返回 `protected` 错误（`"当前曲目正在播放，无法替换其资源文件。请停止播放后重试。你的修改尚未丢失。"`）；前端弹窗保留用户输入并提供 **“停止并保存”**（先调用 `player.stop`，停止确认后自动重新提交），同时对导入失败自动切换至错误展示，防止进度模态卡死。
+- `import.progress` 事件与 `state.get.importProgress` 形状：
+  `{ active, finished, succeeded, progress(0..1), stage, statusText, errorDetail, importedKey? }`。
   前端全局进度模态：最短显示 550ms；提交后 250ms 内到达的 finished+succeeded 视为
   stale-success 忽略（awaitingImportStart 守卫）；失败切换到独立错误模态显示 errorDetail。
 
@@ -306,21 +335,29 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
 | `drop.peek` | `{}` | `DropPeek { visual: none/armed/hover/invalid, fileCount, accepted, hostElevated, hostBlocked }` |
 
 - 前端在曲库页且无模态/导入/刷新/对话框时注册目标；~200ms 轮询 peek+poll。
-- accepted=批次内受支持文件数（.vmd/.gkcamera/.wav/.mp3/.ogg/.flac/.m4a）；
+- accepted=批次内受支持文件数（`.vmd`/`.gkcamera`/`.wav`/`.mp3`/`.flac`/`.ogg`/`.oga`/`.m4a`/`.aac`/`.opus`/`.wma`）；
   accepted=0 且有文件→invalid。hostElevated/hostBlocked 为宿主能力位，非拖拽态。
 
-**Ensemble**
+**舞台站位与编排 formation.\***（替代已移除的 `ensemble.*`）
+
+| method | params | result | 备注 |
+|---|---|---|---|
+| `formation.selectSlot` | `{ slotIndex }` | `{}` | 选中当前编辑槽位 |
+| `formation.swapSlots` | `{ fromSlotIndex, toSlotIndex }` | `{}` | 互换两个槽位的绑定角色 |
+| `formation.setSlotOffset` | `{ slotIndex, x, y, z, yawDegrees? }` | `{}` | `x/y/z` 各 `-10..10` 米，`yawDegrees` `-360..360` |
+| `formation.resetSlotOffset` | `{ slotIndex }` | `{}` | 重置该槽位偏移与朝向 |
+| `formation.saveSlotOffset` | `{ slotIndex }` | `{}` | 保存该槽位偏移到当前曲目配置 |
+| `formation.setSlotSource` | `{ slotIndex, sourceSlotIndex }` | `{}` | 团曲超出编制时选择复用的动作/表情来源槽位 |
+
+**截屏 / 时钟 / 音效**
 
 | method | params | result |
 |---|---|---|
-| `ensemble.set` | `{ settings, revision, actorEpoch }` | `{}` |
-| `ensemble.presetSave` | `{ name, settings }` | `{}` |
-| `ensemble.presetLoad` | `{ name }` | `{ settings }`（actorToken 一律 0，hint 仅展示） |
-| `ensemble.probe` | `{ enabled }` | `{}` |
-
-- revision/actorEpoch 不匹配→`stale_revision`/`stale_token`；校验失败→`invalid_params`
-  （message 用 ensemble::Validate 的英文原文）。
-- 前端草稿规则：snapshot.revision 变化→重置草稿；actorEpoch 变化→清空各槽 actorToken 并标脏。
+| `screenshot.capabilities` | `{}` | `{ available, runtimeReady, cameraAvailable, windowWidth, windowHeight, notice }` |
+| `screenshot.capture` | `{}` | `{ dataUri, width, height }` |
+| `clock.setRunMode` | `{ runMode }` | `ClockState`（`'auto' | 'realtime' | 'recording'` 或 `0 | 1`） |
+| `clock.configure` | `{ auto?, source?, fpsNumerator?, fpsDenominator? }` | `ClockState`（`source`: `'audio' | 'engine_delta' | 'fixed_step' | 'external'`） |
+| `audioEffect.set` | `{ presetId }` | `AudioEffectState` |
 
 **骨骼微调 bone.***
 
@@ -405,10 +442,10 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
 - 视频路径必须本地绝对路径；enabled 且 path 空→invalid_params。浏览用 dialog.pickFile kind=5。
 - injectionAllowed=false 时仍可编辑/保存预设（应用延后到有效摄影场景）。
 
-**新增事件**：`bone.changed`、`gaze.changed`、`stage.nodesChanged`、
-`experiments.changed`、`sole.changed`、`solePitch.changed`、`studio.changed`。
+**新增事件**：`library.coverReady`、`formation.changed`、`bone.changed`、`gaze.changed`、`stage.nodesChanged`、
+`experiments.changed`、`sole.changed`、`solePitch.changed`、`studio.changed`、`clock.changed`、`audioEffect.changed`。
 
-以上第二阶段方法与事件已在 `src/GkWebPanelBridge.hpp` 实现并纳入 `motion.hello.supportedMethods` / `supportedEvents`，前端据此自动启用对应控件。
+以上方法与事件已在 `src/web/GkBridgeTypes.hpp` 与 `src/web/GkBridgeDispatch.inl` 实现并纳入 `motion.hello.supportedMethods` / `supportedEvents`，前端据此自动启用对应控件。
 
 ## 11. 前端行为约定（native 可依赖）
 

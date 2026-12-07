@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MotionMockBridgeClient, type MockCapabilityProfile } from '@/motion/mock'
 import { BridgeError } from '@/motion/protocol'
-import { MotionStore } from '@/motion/store'
+import { MotionStore, shallowEqual } from '@/motion/store'
 
 async function startedStore(capabilityProfile: MockCapabilityProfile = 'full') {
   const bridge = new MotionMockBridgeClient({ capabilityProfile })
@@ -15,21 +15,6 @@ afterEach(() => {
 })
 
 describe('MotionStore startup', () => {
-  it('starts with a native snapshot that omits the legacy ensemble section', async () => {
-    const bridge = new MotionMockBridgeClient({ capabilityProfile: 'phase1' })
-    const request = bridge.request.bind(bridge)
-    vi.spyOn(bridge, 'request').mockImplementation(async (...args) => {
-      const reply = await request(...args)
-      if (args[0] === 'state.get' && reply && typeof reply === 'object') Reflect.deleteProperty(reply, 'ensemble')
-      return reply
-    })
-    const store = new MotionStore(bridge)
-    await store.start()
-    expect(store.getState().ready).toBe(true)
-    expect(store.getState().ensemble.settings.enabled).toBe(false)
-    expect(store.getState().library.entries.length).toBeGreaterThan(0)
-    bridge.close()
-  })
   it('negotiates full capabilities by default and supports phase1 degradation profile', async () => {
     const { bridge, store } = await startedStore('full')
     const state = store.getState()
@@ -40,31 +25,22 @@ describe('MotionStore startup', () => {
     expect(state.permission.injectionAllowed).toBe(true)
     expect(store.supports('player.play')).toBe(true)
     expect(store.supports('library.import')).toBe(true)
-    expect(store.supports('ensemble.set')).toBe(true)
+    expect(store.supports('actors.getPortrait')).toBe(true)
+    expect(store.supports('formation.selectSlot')).toBe(true)
+    expect(store.supports('formation.swapSlots')).toBe(true)
     bridge.close()
 
     const phase1 = await startedStore('phase1')
     expect(phase1.store.supports('player.play')).toBe(true)
     expect(phase1.store.supports('library.import')).toBe(false)
     expect(phase1.store.supports('dialog.pickFile')).toBe(false)
-    expect(phase1.store.supports('ensemble.set')).toBe(false)
+    expect(phase1.store.supports('actors.getPortrait')).toBe(false)
+    expect(phase1.store.supports('formation.selectSlot')).toBe(false)
     phase1.bridge.close()
   })
 })
 
 describe('MotionStore transport', () => {
-  it('starts the first-frame preview with play and resumes a paused motion with resume', async () => {
-    const { bridge, store } = await startedStore()
-    const request = vi.spyOn(bridge, 'request')
-    await store.selectMotion('hikari-no-saki', false)
-    expect(store.getState().player.state).toBe('preview')
-    await store.play()
-    expect(request.mock.calls.some(([method]) => method === 'player.play')).toBe(true)
-    await store.pause()
-    await store.play()
-    expect(request.mock.calls.some(([method]) => method === 'player.resume')).toBe(true)
-    bridge.close()
-  })
   it('plays, pauses and stops a loaded motion', async () => {
     const { bridge, store } = await startedStore()
     await store.selectMotion('hikari-no-saki', true)
@@ -264,12 +240,41 @@ describe('MotionStore camera and stage', () => {
   it('selects actors with token+epoch and reports stale rosters', async () => {
     const { bridge, store } = await startedStore()
     await store.selectActor(102)
-    expect(store.getState().actors.targetLabel).toBe('凛')
+    expect(store.getState().actors.targetLabel).toBe('月村手毬 (ttmr) · 2')
     vi.spyOn(bridge, 'request').mockImplementationOnce(async () => {
       throw new BridgeError('stale_token', '角色名单已变化')
     })
     await store.selectActor(101)
     expect(store.getState().actionError).toContain('角色名单已变化')
+    bridge.close()
+  })
+
+  it('compares shallow records and arrays accurately in shallowEqual', () => {
+    expect(shallowEqual({ a: 1, b: 'x' }, { a: 1, b: 'x' })).toBe(true)
+    expect(shallowEqual({ a: 1, b: 'x' }, { a: 2, b: 'x' })).toBe(false)
+    expect(shallowEqual({ a: 1 }, { a: 1, b: 2 })).toBe(false)
+    expect(shallowEqual([1, 2, 3], [1, 2, 3])).toBe(true)
+    expect(shallowEqual([1, 2, 3], [1, 2, 4])).toBe(false)
+    expect(shallowEqual(null, {})).toBe(false)
+  })
+
+  it('skips drop polling while document.hidden is true and resumes when visible', async () => {
+    const { bridge, store } = await startedStore()
+    const spy = vi.spyOn(bridge, 'request')
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+
+    store.retainDropWatch()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const hiddenCalls = spy.mock.calls.filter((c) => c[0] === 'drop.peek' || c[0] === 'drop.poll')
+    expect(hiddenCalls.length).toBe(0)
+
+    hiddenSpy.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const visibleCalls = spy.mock.calls.filter((c) => c[0] === 'drop.peek' || c[0] === 'drop.poll')
+    expect(visibleCalls.length).toBeGreaterThan(0)
+
+    store.releaseDropWatch()
     bridge.close()
   })
 })

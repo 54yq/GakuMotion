@@ -4,9 +4,13 @@ Thank you for contributing to GakuMotion! Please review the guidelines below bef
 
 ## Branch Workflow
 
-- **`main`**: Stable release branch. Direct commits and feature PRs should not target `main`.
-- **`dev`**: Active integration and development baseline. All new features, refactors, and non-critical bug fixes should branch off `dev` and submit PRs targeting `dev`.
-- Feature branches should follow standard naming conventions (e.g., `feat/<name>`, `fix/<name>`).
+GakuMotion follows a 5-tier branch and release progression:
+
+- **`feature/*`** (e.g., `feat/<name>`, `fix/<name>`): Independent feature development and experiments; no stability promise.
+- **`dev`**: Latest development output integration branch with basic engineering quality (experiments awaiting in-game acceptance remain disabled by default).
+- **`main`**: `dev` snapshot validated over time, basically usable. Keep `main` aligned via regular merges from `dev`, and merge any hotfixes back to `dev`.
+- **`vX.Y.Z` tag**: Official release source code snapshot that has passed release acceptance.
+- **GitHub Release**: Official distribution with an explicit version commitment.
 
 ## Contribution Rules
 

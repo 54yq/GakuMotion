@@ -223,7 +223,7 @@ export function ExternalStagePage({
                 aria-label="选择场景预设"
                 className="h-8 w-56 text-xs"
               >
-                <SelectValue placeholder="选择外部舞台场景" />
+                <SelectValue />
               </SelectTrigger>
               <SelectContent align="end" className="min-w-[260px]">
                 <SelectGroup>

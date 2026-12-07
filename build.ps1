@@ -1,14 +1,18 @@
 #Requires -Version 5.1
 # SPDX-License-Identifier: MIT
-# Build local binaries and synthetic tests. There is no deployment path.
+# Build local binaries, frontend assets, and synthetic tests. There is no deployment path.
+# NOTE: Keep this script ASCII-only (Windows PowerShell 5.1 ANSI parsing).
 [CmdletBinding()]
 param(
-    [ValidateSet('Preflight', 'Contracts', 'Runtime', 'NativeAOT', 'All')]
+    [ValidateSet('Preflight', 'Contracts', 'Runtime', 'NativeAOT', 'Frontend', 'All')]
     [string]$Target = 'All',
     [string]$OutputRoot = '',
     [string]$WindowsSdkRoot = '',
     [string]$PortableVisualStudio = '',
-    [string]$DotNet = 'dotnet'
+    [string]$DotNet = 'dotnet',
+    [ValidateSet('Auto', 'Ci', 'Install', 'Skip')]
+    [string]$FrontendDependencies = 'Auto',
+    [switch]$LegacyImGui
 )
 $ErrorActionPreference = 'Stop'
 $repo = $PSScriptRoot
@@ -16,8 +20,11 @@ if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
     $OutputRoot = Join-Path $repo 'build'
 }
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
-$runtimeInputs = @('GakuMotion.vcxproj', 'src/GakuMotionPlugin.cpp', 'deps/imgui/imgui.cpp',
+$runtimeInputs = @('GakuMotion.vcxproj', 'src/GakuMotionPlugin.cpp',
     'deps/KineTexture/src/KineTexture/Math.hpp')
+if ($LegacyImGui) {
+    $runtimeInputs += 'deps/imgui/imgui.cpp'
+}
 $importInputs = @('interop/GakuMotion.VmdImporter.Native/GakuMotion.VmdImporter.Native.csproj',
     'candidate/csharp/src/GakuMotion.VmdImporter/GakuMotion.VmdImporter.csproj',
     'candidate/csharp/src/GakuMotion.VmdImporter/Resources/gakumas_bone_profile.json',
@@ -25,12 +32,23 @@ $importInputs = @('interop/GakuMotion.VmdImporter.Native/GakuMotion.VmdImporter.
     'tools/vmd2gkmotion/gakumas_morph_map.json', 'tools/vmd2gkmotion/vmd_eye_profile.json',
     'tools/vmd2gkmotion/tooth_appearance_lut.json', 'tools/vmd2gkmotion/root_retarget_profiles.json',
     'tools/vmd2gkmotion/miku_raw_eye_keys.json')
-$inputs = if ($Target -eq 'Runtime') { $runtimeInputs } elseif ($Target -eq 'NativeAOT') { $importInputs } elseif ($Target -eq 'Contracts') { @('tests/test_stage_load_runtime.cpp') } else { $runtimeInputs + $importInputs }
+$frontendInputs = @('frontend/package.json', 'frontend/package-lock.json',
+    'frontend/vite.config.ts', 'frontend/build.ps1', 'frontend/index.html', 'frontend/src/App.tsx')
+$inputs = switch ($Target) {
+    'Runtime' { $runtimeInputs }
+    'NativeAOT' { $importInputs }
+    'Frontend' { $frontendInputs }
+    'Contracts' { @('tests/test_stage_load_runtime.cpp') }
+    default { $runtimeInputs + $importInputs + $frontendInputs }
+}
 foreach ($inputPath in $inputs) {
     if (-not (Test-Path -LiteralPath (Join-Path $repo $inputPath) -PathType Leaf)) { throw ('Missing build input: ' + $inputPath) }
 }
 if ($Target -in @('NativeAOT', 'All', 'Preflight') -and -not (Get-Command $DotNet -ErrorAction SilentlyContinue)) {
     throw 'Install the .NET 8 SDK, or pass -DotNet to a private SDK installation.'
+}
+if ($Target -in @('Frontend', 'All', 'Preflight') -and -not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
+    throw 'Install Node.js/npm and make npm.cmd available on PATH.'
 }
 
 New-Item -ItemType Directory -Path $OutputRoot -Force | Out-Null
@@ -60,7 +78,7 @@ $sdkVersion = Get-ChildItem -LiteralPath (Join-Path $sdk 'Include') -Directory |
     } |
     Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
 if (-not $sdkVersion) { throw 'Complete Windows SDK (ucrt headers and um/x64 libs) not found.' }
-if ($Target -eq 'Preflight') { Write-Host 'Build inputs, MSVC and Windows SDK found.'; exit 0 }
+if ($Target -eq 'Preflight') { Write-Host 'Build inputs, MSVC, Windows SDK, .NET, and Node/npm found.'; exit 0 }
 if ($Target -eq 'Runtime' -or $Target -eq 'All') {
     if ($PortableVisualStudio) {
         $env:INCLUDE = @((Join-Path $msvc.FullName 'include'), (Join-Path $sdk "Include\$($sdkVersion.Name)\ucrt"),
@@ -72,17 +90,22 @@ if ($Target -eq 'Runtime' -or $Target -eq 'All') {
         $nativeObjects = Join-Path $OutputRoot 'obj\native'
         New-Item -ItemType Directory -Path $nativeOutput,$nativeObjects -Force | Out-Null
         $compiler = Join-Path $msvc.FullName 'bin\Hostx64\x64\cl.exe'
-        $sources = @('src/GakuMotionPlugin.cpp', 'deps/imgui/imgui.cpp', 'deps/imgui/imgui_draw.cpp',
-            'deps/imgui/imgui_widgets.cpp', 'deps/imgui/imgui_tables.cpp', 'include/minhook/src/buffer.c',
+        $sources = @('src/GakuMotionPlugin.cpp', 'include/minhook/src/buffer.c',
             'include/minhook/src/hook.c', 'include/minhook/src/trampoline.c',
-            'include/minhook/src/hde/hde32.c', 'include/minhook/src/hde/hde64.c') | ForEach-Object { Join-Path $repo $_ }
+            'include/minhook/src/hde/hde32.c', 'include/minhook/src/hde/hde64.c')
+        $imguiArgs = @()
+        if ($LegacyImGui) {
+            $sources += @('deps/imgui/imgui.cpp', 'deps/imgui/imgui_draw.cpp',
+                'deps/imgui/imgui_widgets.cpp', 'deps/imgui/imgui_tables.cpp')
+            $imguiArgs += @('/DGKMOTION_ENABLE_IMGUI', "/I$(Join-Path $repo 'deps/imgui')")
+        }
+        $sources = $sources | ForEach-Object { Join-Path $repo $_ }
         $args = @('/nologo', '/LD', '/std:c++20', '/utf-8', '/O2', '/EHsc', '/MT', '/W3',
-            '/DWIN32', '/DNDEBUG', '/D_WINDOWS', '/D_USRDLL', '/DGKMOTION_ENABLE_IMGUI',
+            '/DWIN32', '/DNDEBUG', '/D_WINDOWS', '/D_USRDLL',
             "/I$(Join-Path $repo 'include')", "/I$(Join-Path $repo 'src')",
-            "/I$(Join-Path $repo 'deps/KineTexture/src')", "/I$(Join-Path $repo 'deps/imgui')",
-            "/Fo$nativeObjects\") + $sources + @('winmm.lib', 'user32.lib', 'comdlg32.lib',
-            '/link', "/OUT:$(Join-Path $nativeOutput 'GakuMotion.dll')",
-            "/IMPLIB:$(Join-Path $nativeObjects 'GakuMotion.lib')", '/SUBSYSTEM:WINDOWS', '/OPT:REF', '/OPT:ICF')
+            "/I$(Join-Path $repo 'deps/KineTexture/src')") + $imguiArgs + @(
+            "/Fo$nativeObjects\") + $sources + @('winmm.lib', 'user32.lib', 'comdlg32.lib', 'windowscodecs.lib', 'ole32.lib', 'bcrypt.lib',
+            '/link', "/OUT:$(Join-Path $nativeOutput 'GakuMotion.dll')", '/SUBSYSTEM:WINDOWS', '/OPT:REF', '/OPT:ICF')
         & $compiler @args
         if ($LASTEXITCODE -ne 0) { throw ('Portable runtime build failed: ' + $LASTEXITCODE) }
     } else {
@@ -98,26 +121,18 @@ if ($Target -eq 'Runtime' -or $Target -eq 'All') {
         $nativeOutput = Join-Path $OutputRoot 'native'
         $nativeObjects = Join-Path $OutputRoot 'obj\native'
         New-Item -ItemType Directory -Path $nativeOutput,$nativeObjects -Force | Out-Null
+        $configName = if ($LegacyImGui) { 'Release ImGui' } else { 'Release' }
         # Trailing separators are forward slashes on purpose: PowerShell re-quotes an
         # argument that contains a space (e.g. a checkout under "D:\... \Gakumas Develop\...")
         # and a trailing backslash then escapes the closing quote, so MSBuild sees a
         # literal quote and reports MSB1008 "only one project can be specified".
-        & $msbuild (Join-Path $repo 'GakuMotion.vcxproj') '/p:Configuration=Release ImGui' '/p:Platform=x64' "/p:PlatformToolset=$toolset" `
+        & $msbuild (Join-Path $repo 'GakuMotion.vcxproj') "/p:Configuration=$configName" '/p:Platform=x64' "/p:PlatformToolset=$toolset" `
             "/p:OutDir=$nativeOutput/" "/p:IntDir=$nativeObjects/" "/p:ImGuiIncludeDir=$(Join-Path $repo 'deps\imgui')" `
             "/p:KineTextureIncludeDir=$(Join-Path $repo 'deps\KineTexture\src')" '/p:GkCaptureDiagnostics=false' '/nologo' '/verbosity:minimal'
         if ($LASTEXITCODE -ne 0) { throw ('Runtime build failed: ' + $LASTEXITCODE) }
     }
 }
 if ($Target -eq 'NativeAOT' -or $Target -eq 'All') {
-    # Portable NativeAOT invokes link.exe directly and needs the same SDK
-    # library search paths as the portable runtime build.
-    if ($PortableVisualStudio) {
-        $env:INCLUDE = @((Join-Path $msvc.FullName 'include'), (Join-Path $sdk "Include\$($sdkVersion.Name)\ucrt"),
-            (Join-Path $sdk "Include\$($sdkVersion.Name)\um"), (Join-Path $sdk "Include\$($sdkVersion.Name)\shared")) -join ';'
-        $env:LIB = @((Join-Path $msvc.FullName 'lib\x64'), (Join-Path $sdk "Lib\$($sdkVersion.Name)\ucrt\x64"),
-            (Join-Path $sdk "Lib\$($sdkVersion.Name)\um\x64")) -join ';'
-        $env:PATH = (Join-Path $msvc.FullName 'bin\Hostx64\x64') + ';' + (Join-Path $sdk "bin\$($sdkVersion.Name)\x64") + ';' + $env:PATH
-    }
     $aotOutput = Join-Path $OutputRoot 'nativeaot'
     $aotObjects = Join-Path $OutputRoot 'obj\nativeaot'
     New-Item -ItemType Directory -Path $aotOutput,$aotObjects -Force | Out-Null
@@ -136,6 +151,17 @@ if ($Target -eq 'NativeAOT' -or $Target -eq 'All') {
         $env:LIB = $prevLib
         Pop-Location
     }
+}
+if ($Target -eq 'Frontend' -or $Target -eq 'All') {
+    $resolvedDeps = $FrontendDependencies
+    if ($resolvedDeps -eq 'Auto') {
+        $viteBin = Join-Path $repo 'frontend\node_modules\.bin\vite.cmd'
+        $resolvedDeps = if (Test-Path -LiteralPath $viteBin -PathType Leaf) { 'Skip' } else { 'Ci' }
+    }
+    $uiStageDir = Join-Path $OutputRoot 'native\GakuMotion.UI'
+    $global:LASTEXITCODE = 0
+    & (Join-Path $repo 'frontend\build.ps1') -Dependencies $resolvedDeps -StageDir $uiStageDir -AllowedStageRoot $OutputRoot
+    if ($LASTEXITCODE -ne 0) { throw ('Frontend build failed: ' + $LASTEXITCODE) }
 }
 if ($Target -ne 'Contracts') { Write-Host 'Requested product build completed locally.'; exit 0 }
 # The CL/LIB/PATH defaults are only needed by the manual contracts compile below.

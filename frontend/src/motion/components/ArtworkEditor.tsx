@@ -83,11 +83,9 @@ export function ArtworkEditor({ artworkKey, label, fallback }: { artworkKey: str
         setError('')
       }
     }}>
-      <DialogTrigger asChild>
-        <button type="button" aria-label={label} title={label}
-          className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-muted text-muted-foreground hover:border-primary">
-          {url ? <img src={url} alt="" className="size-full object-cover" /> : fallback}
-        </button>
+      <DialogTrigger type="button" aria-label={label} title={label}
+        className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-muted text-muted-foreground hover:border-primary">
+        {url ? <img src={url} alt="" className="size-full object-cover" /> : fallback}
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>

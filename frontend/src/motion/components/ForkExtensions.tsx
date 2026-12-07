@@ -117,7 +117,8 @@ export function ForkPropNodes({ state, command }: {
                         <span className="text-muted-foreground">{hidden === model.parts.length ? '已隐藏' : hidden ? '部分隐藏' : '显示'}</span>
                         <label className="flex items-center gap-1.5">
                           <Checkbox aria-label={`隐藏整组 ${model.label}`} disabled={!model.parts.every(canEdit)}
-                            checked={hidden === model.parts.length || (hidden > 0 && 'indeterminate')}
+                            checked={hidden === model.parts.length}
+                            indeterminate={hidden > 0 && hidden < model.parts.length}
                             onCheckedChange={value => void command('stage.propGroup', { keys: model.parts.map(part => part.key), value: value === true })} />
                           隐藏整组
                         </label>

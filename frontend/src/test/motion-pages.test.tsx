@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CameraPage } from '@/motion/pages/CameraPage'
@@ -27,12 +27,20 @@ afterEach(() => {
 })
 
 describe('CameraPage', () => {
+  it('renders a top-level h1 title without decorative icons on secondary section headers', () => {
+    const { container } = render(<CameraPage />)
+    expect(screen.getByRole('heading', { level: 1, name: '镜头设置' })).toBeInTheDocument()
+    const sectionTitles = container.querySelectorAll('section h3')
+    for (const heading of sectionTitles) {
+      expect(heading.querySelector('svg')).toBeNull()
+    }
+  })
+
   it('applies mode changes through the pending acknowledgement flow', async () => {
     const user = userEvent.setup()
     const spy = vi.spyOn(bridge, 'request')
     render(<CameraPage />)
-    await user.click(screen.getByRole('combobox', { name: '镜头模式' }))
-    await user.click(await screen.findByRole('option', { name: '跟随' }))
+    await user.click(screen.getByRole('button', { name: '跟随' }))
     await waitFor(() => expect(motionStore.getState().cameraPending).toBe(false))
     expect(motionStore.getState().camera.settings.mode).toBe(2)
     expect(motionStore.getState().camera.settings.followBehavior).toBe(1)
@@ -43,48 +51,22 @@ describe('CameraPage', () => {
     const user = userEvent.setup()
     const spy = vi.spyOn(bridge, 'request')
     render(<CameraPage />)
+    await user.click(screen.getByRole('checkbox', { name: '镜头随主角色朝向' }))
+    await waitFor(() => expect(motionStore.getState().camera.settings.followPlacementYaw).toBe(true))
+    await user.click(screen.getByRole('checkbox', { name: '按角色中心缩放轨迹' }))
+    await waitFor(() => expect(motionStore.getState().camera.settings.vmdScaleAroundActor).toBe(true))
     await user.click(screen.getByRole('button', { name: '保存镜头设置' }))
     expect(spy.mock.calls.some((call) => call[0] === 'camera.save')).toBe(true)
   })
 })
 
 describe('StagePage', () => {
-  it('sends scene music changes through stage settings in both directions', async () => {
-    const user = userEvent.setup()
-    const request = vi.spyOn(bridge, 'request')
-    render(<StagePage />)
-    const checkbox = screen.getByRole('checkbox', { name: '屏蔽场景音乐' })
-    expect(checkbox).not.toBeChecked()
-
-    await user.click(checkbox)
-    expect(checkbox).toBeChecked()
-    expect(request).toHaveBeenCalledWith('stage.set', {
-      settings: expect.objectContaining({ muteNativeBgm: true }),
-    })
-
-    await user.click(checkbox)
-    expect(checkbox).not.toBeChecked()
-    expect(request).toHaveBeenLastCalledWith('stage.set', {
-      settings: expect.objectContaining({ muteNativeBgm: false }),
-    })
-  })
-
-  it('saves either scene music state as the Photography default', async () => {
-    const user = userEvent.setup()
-    const request = vi.spyOn(bridge, 'request')
-    render(<StagePage />)
-    const checkbox = screen.getByRole('checkbox', { name: '屏蔽场景音乐' })
-    const save = screen.getByRole('button', { name: '保存为摄影默认' })
-
-    await user.click(checkbox)
-    await user.click(save)
-    expect(request).toHaveBeenCalledWith('stage.saveSceneMusicDefault', { muted: true })
-    expect(await screen.findByText('已保存默认静音')).toBeInTheDocument()
-
-    await user.click(checkbox)
-    await user.click(save)
-    expect(request).toHaveBeenCalledWith('stage.saveSceneMusicDefault', { muted: false })
-    expect(await screen.findByText('已保存默认播放')).toBeInTheDocument()
+  it('renders a top-level h1 title without decorative icons on secondary section headers', () => {
+    const { container } = render(<StagePage />)
+    expect(screen.getByRole('heading', { level: 1, name: '舞台设置' })).toBeInTheDocument()
+    for (const heading of container.querySelectorAll('section h3')) {
+      expect(heading.querySelector('svg')).toBeNull()
+    }
   })
 
   it('toggles lighting and keeps the native camera shadow linkage', async () => {
@@ -107,10 +89,17 @@ describe('StagePage', () => {
 })
 
 describe('DeveloperPage', () => {
-  it('toggles the current native sound-effects setting via experiments.set', async () => {
+  it('renders a top-level h1 title', () => {
+    render(<DeveloperPage />)
+    expect(screen.getByRole('heading', { level: 1, name: '开发者选项' })).toBeInTheDocument()
+  })
+
+  it('defaults muteNativeSoundEffects on and toggles it via experiments.set', async () => {
     const user = userEvent.setup()
     render(<DeveloperPage />)
-    const checkbox = screen.getByRole('checkbox', { name: '屏蔽游戏音效' })
+    expect(screen.queryByRole('checkbox', { name: '腰部支撑' })).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: 'BeforeQuartz' })).toBeNull()
+    const checkbox = screen.getByRole('checkbox', { name: '播放 MMD 时屏蔽游戏音效' })
     expect(checkbox).toBeChecked()
     await user.click(checkbox)
     await waitFor(() => expect(motionStore.getState().experiments.settings.muteNativeSoundEffects).toBe(false))
@@ -118,20 +107,69 @@ describe('DeveloperPage', () => {
 })
 
 describe('SettingsPage', () => {
+  it('renders a top-level h1 title without decorative icons on secondary section headers', () => {
+    const { container } = render(<SettingsPage />)
+    expect(screen.getByRole('heading', { level: 1, name: '设置' })).toBeInTheDocument()
+    for (const heading of container.querySelectorAll('section h3')) {
+      expect(heading.querySelector('svg')).toBeNull()
+    }
+  })
+
   it('lists the static hotkey table and switches physics backend', async () => {
     const user = userEvent.setup()
     render(<SettingsPage />)
     expect(screen.getByText('Ctrl + M')).toBeInTheDocument()
     expect(screen.getByText('F9')).toBeInTheDocument()
+    expect(screen.getByText('F8')).toBeInTheDocument()
+    expect(screen.getByText('\\')).toBeInTheDocument()
+    expect(screen.getByText('[ / ]')).toBeInTheDocument()
+    expect(screen.getByText(';')).toBeInTheDocument()
     expect(screen.getByText('Shift + F11')).toBeInTheDocument()
     await user.click(screen.getByRole('combobox', { name: '物理引擎' }))
     await user.click(await screen.findByRole('option', { name: '内建物理' }))
     await waitFor(() => expect(motionStore.getState().physicsBackend).toBe(1))
   })
+
+  it('applies and saves solo studio focus from developer options', async () => {
+    const user = userEvent.setup()
+    const requests = vi.spyOn(bridge, 'request')
+    const { unmount } = render(<SettingsPage />)
+    expect(screen.queryByRole('combobox', { name: '摄影棚焦点' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('switch', { name: '开发者模式' }))
+    const mode = screen.getByRole('combobox', { name: '摄影棚焦点' })
+    expect(mode).toHaveTextContent('跟踪双眼')
+    expect(screen.queryByRole('textbox', { name: '固定对焦距离' })).not.toBeInTheDocument()
+
+    await user.click(mode)
+    expect(await screen.findByRole('option', { name: '原生对焦' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: '跟踪头部' })).toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: '固定距离' }))
+    const distance = await screen.findByRole('textbox', { name: '固定对焦距离' })
+    expect(distance).toHaveValue('2.00 m')
+    distance.focus()
+    await user.keyboard('{ArrowUp}')
+    await waitFor(() => expect(motionStore.getState().cameraPending).toBe(false))
+    const studioFocusDistance = Math.fround(2.05)
+    expect(motionStore.getState().camera.settings).toMatchObject({ studioFocusMode: 3, studioFocusDistance })
+    expect(requests).toHaveBeenCalledWith('camera.set', {
+      settings: expect.objectContaining({ studioFocusMode: 3, studioFocusDistance }),
+    })
+    await user.click(screen.getByRole('button', { name: '保存镜头设置' }))
+    expect(requests).toHaveBeenCalledWith('camera.save')
+    expect(await screen.findByText('已保存镜头设置（mock）')).toBeInTheDocument()
+
+    unmount()
+    motionStore.reset()
+    await motionStore.start()
+    render(<SettingsPage />)
+    await user.click(screen.getByRole('switch', { name: '开发者模式' }))
+    expect(screen.getByRole('combobox', { name: '摄影棚焦点' })).toHaveTextContent('固定距离')
+    expect(screen.getByRole('textbox', { name: '固定对焦距离' })).toHaveValue('2.05 m')
+  })
 })
 
 describe('MotionPage', () => {
-  it('selects the drive actor, expands ensemble & bone sections, and labels phase1 unsupported badges', async () => {
+  it('renders ActorSlotStrip, expands BoneSection, and labels phase1 unsupported badges', async () => {
     bridge.close()
     bridge = new MotionMockBridgeClient({ capabilityProfile: 'phase1' })
     setMotionBridge(bridge)
@@ -139,31 +177,162 @@ describe('MotionPage', () => {
     await motionStore.start()
 
     const user = userEvent.setup()
-    render(<MotionPage />)
-    await user.click(screen.getByRole('combobox', { name: '驱动角色' }))
-    await user.click(await screen.findByRole('option', { name: '凛' }))
-    await waitFor(() => expect(motionStore.getState().actors.targetLabel).toBe('凛'))
-    await user.click(screen.getByText('多人舞台（最多3人）'))
-    expect(screen.getByTestId('ensemble-section')).toBeInTheDocument()
+    const { container } = render(<MotionPage />)
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expect(screen.getByRole('heading', { level: 1, name: '动作设置' })).toBeInTheDocument()
+    for (const heading of container.querySelectorAll('section h3')) {
+      expect(heading.querySelector('svg')).toBeNull()
+    }
+    expect(screen.getByTestId('actor-slot-strip')).toBeInTheDocument()
+    expect(screen.getByText('1号位')).toBeInTheDocument()
     await user.click(screen.getByText('高级动作设置'))
     expect(screen.getByTestId('bone-section')).toBeInTheDocument()
-    expect(within(screen.getByTestId('ensemble-section')).getByText('主槽（音频与运镜）')).toBeInTheDocument()
     expect(screen.getAllByText('待迁移').length).toBeGreaterThan(0)
   })
 
-  it('commits facial weight changes and saves them', async () => {
+  it('commits facial weight changes through rotary knobs and saves them', async () => {
     const user = userEvent.setup()
     const spy = vi.spyOn(bridge, 'request')
     render(<MotionPage />)
-    const section = screen.getByRole('button', { name: /表情幅度/ })
-    expect(section).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByRole('slider', { name: '表情幅度 整体' })).not.toBeInTheDocument()
-    await user.click(section)
     const slider = screen.getByRole('slider', { name: '表情幅度 整体' })
     slider.focus()
     await user.keyboard('{ArrowRight}')
     await waitFor(() => expect(spy.mock.calls.some((call) => call[0] === 'facial.setWeights')).toBe(true))
     await user.click(screen.getByRole('button', { name: '保存表情幅度' }))
     expect(spy.mock.calls.some((call) => call[0] === 'facial.save')).toBe(true)
+  })
+
+  it('dynamically renders >3 stage slots and supports slot selection and offset updates', async () => {
+    const user = userEvent.setup()
+    const spy = vi.spyOn(bridge, 'request')
+    const baseActors = motionStore.getState().actors
+    bridge.push('actors.changed', {
+      ...baseActors,
+      actors: [
+        { token: 101, label: '咲季', character: 'hski', displayName: '花海咲季', shortName: '咲季', selected: true },
+        { token: 102, label: '手毬', character: 'ttmr', displayName: '月村手毬', shortName: '手毬', selected: false },
+        { token: 103, label: '千奈', character: 'kcna', displayName: '仓本千奈', shortName: '千奈', selected: false },
+        { token: 104, label: '琴音', character: 'fktn', displayName: '藤田琴音', shortName: '琴音', selected: false },
+        { token: 105, label: '広', character: 'shro', displayName: '篠澤広', shortName: '広', selected: false },
+      ],
+    })
+    bridge.push('formation.changed', {
+      ...motionStore.getState().formation,
+      active: true,
+      isGroupSong: true,
+      trackPositionCount: 3,
+      slotCount: 5,
+      selectedSlotIndex: 0,
+      slots: [0, 1, 2, 3, 4].map((idx) => ({
+        slotIndex: idx,
+        occupied: true,
+        actorToken: 101 + idx,
+        actorInstanceId: 1000 + idx,
+        character: ['hski', 'ttmr', 'kcna', 'fktn', 'shro'][idx],
+        shortName: ['咲季', '手毬', '千奈', '琴音', '広'][idx],
+        displayName: ['花海咲季', '月村手毬', '仓本千奈', '藤田琴音', '篠澤広'][idx],
+        isOverflow: idx >= 3,
+        hasTrackMotion: idx < 3,
+        sourceSlotIndex: idx < 3 ? idx : 0,
+        placementDirty: false,
+        hasActorBoneOverrides: false,
+        physicsBackend: '原生',
+        offset: { x: idx * 0.5, y: 0, z: 0, yawDegrees: 0 },
+        facialWeights: { overall: 1, brow: 1, eye: 1, mouth: 1 },
+      })),
+    })
+
+    const { rerender } = render(<MotionPage />)
+    await waitFor(() => expect(screen.getByText('4号位')).toBeInTheDocument())
+    expect(screen.getByText('5号位')).toBeInTheDocument()
+
+    await user.click(screen.getByTestId('actor-slot-card-3'))
+    await waitFor(() =>
+      expect(spy.mock.calls.some((call) => call[0] === 'formation.selectSlot')).toBe(true),
+    )
+
+    rerender(<StagePage />)
+    expect(screen.queryByText('舞台角色阵容')).not.toBeInTheDocument()
+  })
+
+  it('uses pointer events (without draggable attribute) in ActorSlotStrip for click select, >5px swap, and cancel/<5px/self/outside guards', async () => {
+    const user = userEvent.setup()
+    const spy = vi.spyOn(bridge, 'request')
+    render(<MotionPage />)
+    await waitFor(() => expect(screen.getByTestId('actor-slot-card-0')).toBeInTheDocument())
+
+    const card0 = screen.getByTestId('actor-slot-card-0')
+    const card1 = screen.getByTestId('actor-slot-card-1')
+    const viewport = screen.getByTestId('actor-slot-strip-viewport')
+
+    expect(card0).not.toHaveAttribute('draggable')
+    expect(card1).not.toHaveAttribute('draggable')
+    expect(card0.className).toContain('cursor-grab')
+
+    const makeRect = (left: number, width = 136): DOMRect =>
+      ({ left, right: left + width, top: 10, bottom: 160, width, height: 150, x: left, y: 10, toJSON: () => {} }) as DOMRect
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(makeRect(0, 500))
+    vi.spyOn(card0, 'getBoundingClientRect').mockReturnValue(makeRect(0, 136))
+    vi.spyOn(card1, 'getBoundingClientRect').mockReturnValue(makeRect(144, 136))
+
+    // <5px movement does not swap; click selects slot
+    fireEvent.pointerDown(card0, { button: 0, clientX: 40, clientY: 50 })
+    fireEvent.pointerMove(window, { clientX: 42, clientY: 52 })
+    fireEvent.pointerUp(window, { button: 0, clientX: 42, clientY: 52 })
+    expect(spy.mock.calls.some((c) => c[0] === 'formation.swapSlots')).toBe(false)
+    await user.click(card1)
+    await waitFor(() =>
+      expect(spy.mock.calls.some((c) => c[0] === 'formation.selectSlot' && (c[1] as { slotIndex?: number }).slotIndex === 1)).toBe(true),
+    )
+
+    // >5px drag to self or outside strip does not swap
+    fireEvent.pointerDown(card0, { button: 0, clientX: 40, clientY: 50 })
+    fireEvent.pointerMove(window, { clientX: 60, clientY: 50 })
+    expect(document.body.style.cursor).toBe('grabbing')
+    fireEvent.pointerUp(window, { button: 0, clientX: 60, clientY: 50 })
+    expect(document.body.style.cursor).toBe('')
+    expect(spy.mock.calls.some((c) => c[0] === 'formation.swapSlots')).toBe(false)
+
+    // pointercancel restores cursor and does not swap
+    fireEvent.pointerDown(card0, { button: 0, clientX: 40, clientY: 50 })
+    fireEvent.pointerMove(window, { clientX: 200, clientY: 50 })
+    expect(document.body.style.cursor).toBe('grabbing')
+    fireEvent.pointerCancel(window)
+    expect(document.body.style.cursor).toBe('')
+    expect(spy.mock.calls.some((c) => c[0] === 'formation.swapSlots')).toBe(false)
+
+    // Release outside viewport does not swap even after hovering card1
+    fireEvent.pointerDown(card0, { button: 0, clientX: 40, clientY: 50 })
+    fireEvent.pointerMove(window, { clientX: 200, clientY: 50 })
+    fireEvent.pointerUp(window, { button: 0, clientX: 800, clientY: 50 })
+    expect(spy.mock.calls.some((c) => c[0] === 'formation.swapSlots')).toBe(false)
+
+    // >5px drag from card0 onto card1 swaps slots and suppresses ensuing synthetic click
+    const selectCountBefore = spy.mock.calls.filter((c) => c[0] === 'formation.selectSlot').length
+    fireEvent.pointerDown(card0, { button: 0, clientX: 40, clientY: 50 })
+    fireEvent.pointerMove(window, { clientX: 200, clientY: 50 })
+    expect(card0.className).toContain('opacity-50')
+    expect(card1.className).toContain('ring-primary/60')
+    fireEvent.pointerUp(window, { button: 0, clientX: 200, clientY: 50 })
+    fireEvent.click(card0)
+
+    await waitFor(() =>
+      expect(
+        spy.mock.calls.some(
+          (c) =>
+            c[0] === 'formation.swapSlots' &&
+            (c[1] as { fromSlotIndex?: number; toSlotIndex?: number }).fromSlotIndex === 0 &&
+            (c[1] as { toSlotIndex?: number }).toSlotIndex === 1,
+        ),
+      ).toBe(true),
+    )
+    expect(spy.mock.calls.filter((c) => c[0] === 'formation.selectSlot').length).toBe(selectCountBefore)
+
+    // Subsequent real click after drag macrotask still works normally
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await user.click(card0)
+    await waitFor(() =>
+      expect(spy.mock.calls.filter((c) => c[0] === 'formation.selectSlot').length).toBe(selectCountBefore + 1),
+    )
   })
 })

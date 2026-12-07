@@ -1,12 +1,5 @@
 import * as React from 'react'
-import * as SliderPrimitive from '@radix-ui/react-slider'
 import {
-  RiAlertFill,
-  RiCameraFill,
-  RiCheckFill,
-  RiDiscFill,
-  RiEqualizerFill,
-  RiEyeFill,
   RiOrderPlayFill,
   RiPauseFill,
   RiPlayFill,
@@ -15,38 +8,30 @@ import {
   RiRewindFill,
   RiShuffleFill,
   RiSpeedFill,
-  RiSpeedUpFill,
   RiStopFill,
-  RiVolumeDownFill,
-  RiVolumeMuteFill,
-  RiVolumeUpFill,
 } from '@remixicon/react'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { Slider } from '@/components/ui/slider'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import { CAMERA_MODES, ENSEMBLE_PLAY_MODES, PLAYBACK_SPEEDS, PLAY_MODES } from '../protocol'
-import { motionStore, useMotionStore } from '../store'
-import { durationMismatch, formatTransportTime, framePosition, validTimeline } from '../time'
-import { PrecisionControlPanel } from './PrecisionControlPanel'
+import { playModeLabel, t } from '../i18n'
+import { motionStore, useMotionLanguage, useMotionShallow, useMotionStore } from '../store'
+import { validTimeline } from '../time'
+import { AlbumCover } from './AlbumCover'
+import { CoverEditorModal } from './CoverEditorModal'
 import { PendingBadge } from './Unsupported'
-import { ArtworkEditor } from './ArtworkEditor'
-import { useTransportLayout } from '../panelMedia'
+import { TransportRightControls } from './transport/TransportRightControls'
+import { TransportScrubber } from './transport/TransportScrubber'
 
-function IconTooltip({ label, children }: { label: string; children: React.ReactNode }) {
+function IconTooltip({ label, children }: { label: string; children: React.ReactElement }) {
   return (
     <Tooltip>
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipTrigger render={children} />
       <TooltipContent side="top">{label}</TooltipContent>
     </Tooltip>
   )
 }
 
-function playModeIcon(mode: number, ensembleActive: boolean) {
-  if (ensembleActive) {
-    return mode === 1 ? RiRepeatFill : RiOrderPlayFill
-  }
+function playModeIcon(mode: number) {
   if (mode === 1) return RiRepeatOneFill
   if (mode === 2) return RiRepeatFill
   if (mode === 3) return RiShuffleFill
@@ -54,30 +39,38 @@ function playModeIcon(mode: number, ensembleActive: boolean) {
 }
 
 export function TransportBar() {
-  const stacked = useTransportLayout() === 'stacked'
-  const player = useMotionStore((state) => state.player)
-  const scrub = useMotionStore((state) => state.scrub)
+  // Subscribe only to low-frequency player fields so 10Hz player.time updates stay isolated in TransportScrubber.
+  const player = useMotionShallow((state) => ({
+    state: state.player.state,
+    title: state.player.title,
+    duration: state.player.duration,
+    fps: state.player.fps,
+    totalFrames: state.player.totalFrames,
+    playMode: state.player.playMode,
+    speed: state.player.speed,
+    volume: state.player.volume,
+  }))
   const loaded = useMotionStore((state) => state.loaded)
-  const libraryEntries = useMotionStore((state) => state.library.entries)
-  const actors = useMotionStore((state) => state.actors)
-  const ensembleActive = useMotionStore((state) => state.ensemble.active)
+  const currentEntry = useMotionStore(
+    (state) => state.library.entries.find((entry) => entry.id === state.loaded.motionKey) ?? null,
+  )
+  const libraryRevision = useMotionStore((state) => state.library.revision)
   const musicVolumeSupport = useMotionStore((state) => state.musicVolumeSupport)
   const musicVolumeNotice = useMotionStore((state) => state.musicVolumeNotice)
   const navigationError = useMotionStore((state) => state.navigationError)
   const actionError = useMotionStore((state) => state.actionError)
   const cameraPending = useMotionStore((state) => state.cameraPending)
+  const clockRunMode = useMotionStore((state) => state.clock.runMode)
+  const audioEffect = useMotionStore((state) => state.audioEffect)
   const capabilities = useMotionStore((state) => state.capabilities)
   const seekStepSeconds = useMotionStore((state) => state.seekStepSeconds)
   const precisionOpen = useMotionStore((state) => state.precisionPanelOpen)
-  const precisionPinned = useMotionStore((state) => state.precisionPanelPinned)
+  const precisionJumpOpen = useMotionStore((state) => state.precisionJumpOpen)
+  const scrubActive = useMotionStore((state) => state.scrub.active)
+  const cameraModeIndex = useMotionStore(() => motionStore.cameraQuickModeIndex())
+  const lang = useMotionLanguage()
 
-  const [cameraOpen, setCameraOpen] = React.useState(false)
-  const [speedOpen, setSpeedOpen] = React.useState(false)
-  const [volumeOpen, setVolumeOpen] = React.useState(false)
-  const [hoverInfo, setHoverInfo] = React.useState<{ ratio: number; seconds: number } | null>(null)
-  const lastVolumeRef = React.useRef<number>(100)
-
-  const supports = (method: string) => capabilities.includes(method)
+  const supports = React.useCallback((method: string) => capabilities.includes(method), [capabilities])
   const hasClip = validTimeline(player.totalFrames, player.fps)
   const duration = player.duration > 0 ? player.duration : 0
   const scrubEnabled = hasClip && duration > 0 && supports('player.scrubBegin')
@@ -87,16 +80,18 @@ export function TransportBar() {
   const isPaused = player.state === 'paused'
   const isPreview = player.state === 'preview'
 
-  const displayTime = scrub.active || scrub.pending ? scrub.value : player.time
-  const volumePercent = Math.round(player.volume * 100)
-  React.useEffect(() => {
-    if (volumePercent > 0) lastVolumeRef.current = volumePercent
-  }, [volumePercent])
-
-  const currentEntry = React.useMemo(
-    () => libraryEntries.find((entry) => entry.id === loaded.motionKey) ?? null,
-    [libraryEntries, loaded.motionKey],
+  const currentEntryId = currentEntry?.id ?? ''
+  const hasCachedCover = useMotionStore((state) =>
+    currentEntryId ? Object.prototype.hasOwnProperty.call(state.coverCache, currentEntryId) : true,
   )
+  const currentCoverUri = useMotionStore((state) =>
+    currentEntryId ? (state.coverCache[currentEntryId] ?? '') : '',
+  )
+  React.useEffect(() => {
+    if (currentEntry && (currentEntry.hasCover || currentEntry.hasAudio) && !hasCachedCover) {
+      void motionStore.ensureTrackCover(currentEntry.id)
+    }
+  }, [currentEntry?.id, currentEntry?.hasCover, currentEntry?.hasAudio, hasCachedCover, libraryRevision])
   const currentSubtitle = React.useMemo(() => {
     if (!currentEntry?.subtitle) return ''
     return currentEntry.subtitle
@@ -106,451 +101,187 @@ export function TransportBar() {
       .join(' / ')
   }, [currentEntry?.subtitle])
 
-  const cameraModeIndex = motionStore.cameraQuickModeIndex()
-  const playModeLabels = ensembleActive ? ENSEMBLE_PLAY_MODES : PLAY_MODES
-  const normalizedPlayMode =
-    player.playMode >= 0 && player.playMode < playModeLabels.length ? player.playMode : 1
-  const currentPlayModeLabel = playModeLabels[normalizedPlayMode] ?? playModeLabels[0]
-  const PlayModeIcon = playModeIcon(normalizedPlayMode, ensembleActive)
+  const normalizedPlayMode = player.playMode >= 0 && player.playMode < 4 ? player.playMode : 1
+  const currentPlayModeLabel = playModeLabel(lang, normalizedPlayMode)
+  const PlayModeIcon = playModeIcon(normalizedPlayMode)
 
-  const hasDurationMismatch = hasClip && durationMismatch(player.totalFrames, player.fps, player.duration)
   const showSourceNotice = loaded.sourceMissing || loaded.sourceChanged
-  const showVolumeNotice = musicVolumeSupport < 0 || musicVolumeNotice !== ''
-
-  const handleTrackPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!hasClip || duration <= 0) return
-    const rect = event.currentTarget.getBoundingClientRect()
-    if (rect.width <= 0) return
-    const ratio = Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1)
-    setHoverInfo({ ratio, seconds: ratio * duration })
-  }
-
-  const VolumeIcon = volumePercent === 0 ? RiVolumeMuteFill : volumePercent < 50 ? RiVolumeDownFill : RiVolumeUpFill
-  const speedModified = Math.abs(player.speed - 1) > 0.01
+  const displayTitle = loaded.motionKey ? player.title : t(lang, 'app.noTrack')
 
   return (
-    <footer
-      className="relative z-30 shrink-0 bg-playerBar select-none"
-      data-testid="transport-bar"
-    >
-      {/* Top Edge: Full-width precision timeline scrubber */}
-      <div
-        className="group relative -mt-1.5 flex h-3 w-full cursor-pointer items-center"
-        onPointerMove={handleTrackPointerMove}
-        onPointerLeave={() => setHoverInfo(null)}
-      >
-        <SliderPrimitive.Root
-          aria-label="播放进度"
-          className="relative flex h-full w-full touch-none select-none items-center data-[disabled]:cursor-not-allowed data-[disabled]:opacity-55"
-          min={0}
-          max={duration > 0 ? duration : 1}
-          step={0.001}
-          disabled={!scrubEnabled}
-          value={[Math.min(Math.max(displayTime, 0), duration > 0 ? duration : 1)]}
-          onValueChange={([value]) => {
-            if (!motionStore.getState().scrub.active) motionStore.scrubStart(value)
-            else motionStore.scrubMove(value)
-          }}
-          onValueCommit={([value]) => {
-            setTimeout(() => motionStore.scrubCommit(value), 0)
-          }}
-        >
-          <SliderPrimitive.Track className="relative h-[2px] w-full grow overflow-hidden bg-border transition-[height] duration-150 group-hover:h-[4px]">
-            <SliderPrimitive.Range className="absolute h-full bg-primary transition-colors" />
-          </SliderPrimitive.Track>
-          <SliderPrimitive.Thumb
-            aria-label="播放进度"
-            className={cn(
-              'block size-3 rounded-full border-2 border-primary bg-background shadow-sm transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none',
-              scrub.active || scrub.pending
-                ? 'scale-100 opacity-100'
-                : 'scale-75 opacity-0 group-hover:scale-100 group-hover:opacity-100 focus-visible:scale-100 focus-visible:opacity-100',
-            )}
-          />
-        </SliderPrimitive.Root>
+    <TooltipProvider delayDuration={300}>
+      <footer className="relative z-30 shrink-0 bg-playerBar select-none" data-testid="transport-bar">
+        <TransportScrubber
+          hasClip={hasClip}
+          duration={duration}
+          fps={player.fps}
+          totalFrames={player.totalFrames}
+          scrubEnabled={scrubEnabled}
+          actionError={actionError}
+          showSourceNotice={showSourceNotice}
+          sourceMissing={loaded.sourceMissing}
+          navigationError={navigationError}
+          precisionOpen={precisionOpen}
+          precisionJumpOpen={precisionJumpOpen}
+        />
 
-        {hoverInfo && hasClip && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -top-7 z-40 -translate-x-1/2 whitespace-nowrap rounded-md border bg-popover px-2 py-0.5 text-[11px] font-medium tabular-nums text-popover-foreground shadow-md"
-            style={{ left: `${Math.min(Math.max(hoverInfo.ratio * 100, 5), 95)}%` }}
-          >
-            {formatTransportTime(hoverInfo.seconds)} / {formatTransportTime(duration)} · 帧{' '}
-            {Math.floor(framePosition(hoverInfo.seconds, player.fps, player.totalFrames))}
-          </div>
-        )}
-      </div>
-
-      {/* Inline diagnostic strip when critical notices/errors are present */}
-      {(actionError || showSourceNotice || (navigationError && !precisionOpen) || (hasDurationMismatch && !precisionOpen)) && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border/60 bg-muted/40 px-4 py-1 text-xs">
-          {showSourceNotice && (
-            <span className="flex items-center gap-1 text-warning">
-              <RiAlertFill className="size-3.5 shrink-0" />
-              {loaded.sourceMissing
-                ? '曲目源文件已移除：请先恢复文件，再到曲库重新加载当前曲目。'
-                : '曲目文件已更新：请到曲库重新加载当前曲目；音乐更新后需要重新加载才能开播。'}
-            </span>
-          )}
-          {hasDurationMismatch && !precisionOpen && (
-            <button
-              type="button"
-              onClick={() => motionStore.setPrecisionPanelOpen(true)}
-              className="text-left text-warning underline-offset-2 hover:underline"
-              data-testid="transport-duration-warning"
-            >
-              源动作头部时长与采样帧不一致（点击查看详情）
-            </button>
-          )}
-          {navigationError && !precisionOpen && (
-            <span className="text-destructive" role="alert" data-testid="transport-navigation-error">
-              {navigationError}
-            </span>
-          )}
-          {actionError && (
-            <span className="ml-auto flex items-center gap-2 text-destructive" role="alert" data-testid="transport-action-error">
-              <span>{actionError}</span>
+        {/* Main 3-Zone Player Bar */}
+        <div className="flex min-h-[72px] items-center justify-between gap-4 px-5 py-2.5">
+          {/* Left: Album cover + Title + Status */}
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            {currentEntry ? (
               <button
                 type="button"
-                onClick={() => motionStore.clearActionError()}
-                className="text-[11px] underline underline-offset-2"
+                title={t(lang, 'transport.editCoverTitle')}
+                aria-label={t(lang, 'transport.editCoverAria', { title: currentEntry.title })}
+                data-testid="transport-cover-button"
+                onClick={() => motionStore.openCoverEditorForTrack(currentEntry.id, 'transport')}
+                className={cn(
+                  'flex size-[var(--gaku-cover-player,48px)] shrink-0 items-center justify-center overflow-hidden rounded-md border transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  hasClip
+                    ? 'border-primary/25 bg-primary/10 text-primary'
+                    : 'border-border bg-muted/60 text-muted-foreground',
+                )}
               >
-                忽略
+                <AlbumCover
+                  src={currentCoverUri}
+                  imgTestId="transport-cover-img"
+                  defaultTestId="transport-default-cover"
+                />
               </button>
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* Main 3-Zone Player Bar */}
-      <div className={cn('gap-3 px-4 py-2', stacked
-        ? 'grid grid-cols-[minmax(0,1fr)_auto] items-center [&>*:first-child]:col-span-2 [&>*:last-child]:justify-self-end'
-        : 'flex items-center justify-between')}>
-        {/* Left: Calm neutral icon + Title + Status + Time + Actor */}
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          {currentEntry ? (
-            <ArtworkEditor key={currentEntry.id} artworkKey={`cover:${currentEntry.id}`}
-              label={`编辑 ${currentEntry.title} 封面`} fallback={<RiDiscFill className="size-4" />} />
-          ) : <div
-            aria-hidden="true"
-            className={cn(
-              'flex size-9 shrink-0 items-center justify-center rounded-md border',
-              hasClip
-                ? 'border-primary/25 bg-primary/10 text-primary'
-                : 'border-border bg-muted/60 text-muted-foreground',
-            )}
-          >
-            <RiDiscFill className="size-4" />
-          </div>}
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="flex items-center gap-2">
+            ) : (
               <div
-                className="min-w-0 truncate text-[13px] font-semibold leading-tight text-foreground"
-                data-testid="transport-title"
+                aria-hidden="true"
+                className="flex size-[var(--gaku-cover-player,48px)] shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted/60 text-muted-foreground"
               >
-                {player.title}
+                <AlbumCover defaultTestId="transport-default-cover" />
               </div>
-              {!supports('player.scrubBegin') && <PendingBadge />}
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-              <span className="truncate">
-                {currentSubtitle || (ensembleActive ? '多人舞台' : actors.targetLabel || '未绑定角色')}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Center: PlayMode hot-toggle + Rewind + Play/Pause + Fast-Forward + Stop */}
-        <div className="flex shrink-0 items-center gap-1">
-          <IconTooltip label={`播放模式：${currentPlayModeLabel}（点击切换）`}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-8 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-              aria-label="切换播放模式"
-              data-testid="transport-playmode-toggle"
-              disabled={!supports('playlist.setMode')}
-              onClick={() => void motionStore.cyclePlayMode()}
-            >
-              <PlayModeIcon className="size-4" />
-            </Button>
-          </IconTooltip>
-
-          <IconTooltip label={`快退 ${seekStepSeconds} 秒 (←)`}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-8 rounded-md text-foreground/85 hover:bg-accent"
-              aria-label="快退"
-              disabled={!hasClip || !supports('player.seek')}
-              onClick={() => void motionStore.seekRelative(-seekStepSeconds)}
-            >
-              <RiRewindFill className="size-4" />
-            </Button>
-          </IconTooltip>
-
-          <IconTooltip label={isPlaying ? '暂停 (Space / F9)' : isPaused || isPreview ? '继续播放 (Space / F9)' : '播放 (Space / F9)'}>
-            <Button
-              type="button"
-              variant="default"
-              size="icon"
-              className="size-9 rounded-full shadow-sm transition-transform active:scale-95"
-              aria-label={isPlaying ? '暂停' : '播放'}
-              disabled={!hasClip || !transportSupported}
-              onClick={() => void (isPlaying ? motionStore.pause() : motionStore.play())}
-            >
-              {isPlaying ? <RiPauseFill className="size-4" /> : <RiPlayFill className="size-4 translate-x-[0.5px]" />}
-            </Button>
-          </IconTooltip>
-
-          <IconTooltip label={`快进 ${seekStepSeconds} 秒 (→)`}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-8 rounded-md text-foreground/85 hover:bg-accent"
-              aria-label="快进"
-              disabled={!hasClip || !supports('player.seek')}
-              onClick={() => void motionStore.seekRelative(seekStepSeconds)}
-            >
-              <RiSpeedFill className="size-4" />
-            </Button>
-          </IconTooltip>
-
-          <IconTooltip label="停止：归零并恢复游戏动作 (F10)">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-8 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-              aria-label="停止"
-              disabled={!hasClip || !supports('player.stop')}
-              onClick={() => void motionStore.stop()}
-            >
-              <RiStopFill className="size-4" />
-            </Button>
-          </IconTooltip>
-          <IconTooltip label="预览第一帧：暂停并定位到当前动作的起始帧">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-8 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-              aria-label="预览第一帧"
-              disabled={!hasClip || !supports('player.seekFrame') || scrub.active || scrub.pending}
-              onClick={() => void motionStore.seekFrame('0')}
-            >
-              <RiEyeFill className="size-4" />
-            </Button>
-          </IconTooltip>
-          {!transportSupported && <PendingBadge />}
-        </div>
-
-        {/* Right: Camera Badge Popover, Speed Icon, Volume Icon, Precision Drawer Trigger */}
-        <div className="flex flex-1 items-center justify-end gap-1.5">
-          {/* Compact Camera Mode Badge (NetEase right-side badge aesthetic) */}
-          <div className="flex items-center gap-1">
-            <Popover open={cameraOpen} onOpenChange={setCameraOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  aria-label="镜头快捷模式"
-                  data-testid="camera-mode-badge"
-                  disabled={!supports('camera.set')}
-                  className="inline-flex h-6 items-center gap-1 rounded-[4px] border border-border bg-background/70 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
-                >
-                  <RiCameraFill className="size-3 shrink-0" />
-                  <span>{CAMERA_MODES[cameraModeIndex] ?? 'VMD'}</span>
-                </button>
-              </PopoverTrigger>
-              <PopoverContent side="top" align="end" className="w-36 p-1">
-                <div className="px-2 py-1 text-[10px] font-medium text-muted-foreground">镜头模式</div>
-                {CAMERA_MODES.map((label, index) => {
-                  const active = cameraModeIndex === index
-                  return (
-                    <button
-                      key={label}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={active}
-                      onClick={() => {
-                        setCameraOpen(false)
-                        void motionStore.setCameraQuickMode(index)
-                      }}
-                      className={cn(
-                        'flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent',
-                        active ? 'font-semibold text-primary' : 'text-foreground',
-                      )}
-                    >
-                      <span>{label}</span>
-                      {active && <RiCheckFill className="size-3.5 text-primary" />}
-                    </button>
-                  )
-                })}
-              </PopoverContent>
-            </Popover>
-            {cameraPending && (
-              <span className="size-2 animate-pulse rounded-full bg-primary" title="正在应用镜头设置" />
             )}
-            {!supports('camera.set') && <PendingBadge />}
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex items-center gap-2">
+                <div
+                  className="min-w-0 truncate text-base font-semibold leading-snug text-foreground"
+                  data-testid="transport-title"
+                >
+                  {displayTitle}
+                </div>
+                {clockRunMode === 'recording' && (
+                  <span
+                    data-testid="transport-recording-badge"
+                    className="shrink-0 rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-micro font-medium text-warning"
+                  >
+                    {t(lang, 'transport.recordingBadge')}
+                  </span>
+                )}
+                {!supports('player.scrubBegin') && <PendingBadge />}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span className="truncate">
+                  {currentSubtitle || (hasClip ? t(lang, 'transport.loadedState') : '')}
+                </span>
+              </div>
+            </div>
           </div>
 
-          {/* Speed Icon Only (Tooltip shows current value) */}
-          <Popover open={speedOpen} onOpenChange={setSpeedOpen}>
-            <IconTooltip label={`播放倍速: ${player.speed.toFixed(2)}x`}>
-              <PopoverTrigger asChild>
-                <Button
-                  type="button"
-                  variant={speedModified ? 'secondary' : 'ghost'}
-                  size="icon"
-                  aria-label="播放速度"
-                  className={cn(
-                    'size-7 rounded-md',
-                    speedModified ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  <RiSpeedUpFill className="size-4" />
-                </Button>
-              </PopoverTrigger>
-            </IconTooltip>
-            <PopoverContent side="top" align="end" className="w-60 space-y-2.5 p-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold">播放倍速</span>
-                <span className="font-semibold tabular-nums text-primary">{player.speed.toFixed(2)}x</span>
-              </div>
-              <div className="grid grid-cols-3 gap-1">
-                {PLAYBACK_SPEEDS.map((speed) => {
-                  const active = Math.abs(player.speed - speed) < 0.01
-                  return (
-                    <button
-                      key={speed}
-                      type="button"
-                      disabled={!supports('player.setSpeed')}
-                      onClick={() => void motionStore.setSpeed(speed)}
-                      className={cn(
-                        'rounded border px-2 py-1 text-xs tabular-nums transition-colors disabled:opacity-50',
-                        active
-                          ? 'border-primary bg-primary text-primary-foreground'
-                          : 'border-border bg-background/60 text-muted-foreground hover:text-foreground',
-                      )}
-                    >
-                      {speed.toFixed(1)}x
-                    </button>
-                  )
-                })}
-              </div>
-              <div className="flex items-center gap-2 pt-0.5">
-                <Slider
-                  aria-label="快捷倍速"
-                  min={0.1}
-                  max={3}
-                  step={0.05}
-                  disabled={!supports('player.setSpeed')}
-                  value={[player.speed]}
-                  onValueChange={([value]) => void motionStore.setSpeed(Math.round(value * 100) / 100)}
-                />
-              </div>
-            </PopoverContent>
-          </Popover>
-
-          {/* Volume Icon Only + Vertical Volume Popover */}
-          <Popover open={volumeOpen} onOpenChange={setVolumeOpen}>
-            <IconTooltip label={`音乐音量: ${volumePercent}%`}>
-              <PopoverTrigger asChild>
-                <Button
-                  type="button"
-                  variant={showVolumeNotice ? 'outline' : 'ghost'}
-                  size="icon"
-                  aria-label="音量控制"
-                  className={cn(
-                    'size-7 rounded-md',
-                    showVolumeNotice ? 'text-warning' : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  <VolumeIcon className="size-4" />
-                </Button>
-              </PopoverTrigger>
-            </IconTooltip>
-            <PopoverContent
-              side="top"
-              align="center"
-              className={cn(
-                'flex flex-col items-center gap-2 p-2.5',
-                showVolumeNotice ? 'w-44' : 'w-14',
-              )}
-            >
-              <div className="flex h-28 w-full items-center justify-center py-1">
-                <Slider
-                  orientation="vertical"
-                  aria-label="音乐音量"
-                  min={0}
-                  max={100}
-                  step={1}
-                  disabled={!supports('player.setVolume')}
-                  value={[volumePercent]}
-                  onValueChange={([value]) => motionStore.setVolume(value)}
-                  onValueCommit={([value]) => motionStore.commitVolume(value)}
-                />
-              </div>
-              <span className="text-[11px] font-medium tabular-nums text-muted-foreground">
-                {volumePercent}%
-              </span>
+          {/* Center: PlayMode hot-toggle + Rewind + Play/Pause + Fast-Forward + Preview First Frame */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <IconTooltip label={t(lang, 'transport.playModeTooltip', { mode: currentPlayModeLabel })}>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="size-7 shrink-0 rounded-md"
-                aria-label={volumePercent === 0 ? '取消静音' : '静音'}
-                disabled={!supports('player.setVolume')}
-                onClick={() => {
-                  const next = volumePercent === 0 ? lastVolumeRef.current || 100 : 0
-                  motionStore.commitVolume(next)
-                }}
+                className="size-9 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                aria-label={t(lang, 'transport.cyclePlayModeAria')}
+                data-testid="transport-playmode-toggle"
+                disabled={!supports('playlist.setMode')}
+                onClick={() => void motionStore.cyclePlayMode()}
               >
-                <VolumeIcon className="size-4" />
+                <PlayModeIcon className="size-[18px]" />
               </Button>
-              {showVolumeNotice && (
-                <p className="border-t border-border/60 pt-1.5 text-center text-[11px] leading-snug text-warning">
-                  {musicVolumeSupport < 0
-                    ? '当前音乐后端不支持独立音量，音乐仍以原音量播放。'
-                    : musicVolumeNotice}
-                </p>
-              )}
-            </PopoverContent>
-          </Popover>
+            </IconTooltip>
 
-          {/* Precision Control Drawer Trigger */}
-          <Popover open={precisionOpen} onOpenChange={(next) => motionStore.setPrecisionPanelOpen(next)}>
-            <PopoverTrigger asChild>
+            <IconTooltip label={t(lang, 'transport.rewindTooltip', { seconds: seekStepSeconds })}>
               <Button
                 type="button"
-                variant={precisionOpen ? 'default' : 'outline'}
+                variant="ghost"
                 size="icon"
-                className="relative size-7 rounded-md"
-                aria-label="精细控制"
-                title="精细控制与专业定位面板"
-                data-testid="precision-control-trigger"
+                className="size-9 rounded-md text-foreground/85 hover:bg-accent"
+                aria-label={t(lang, 'transport.rewindAria')}
+                disabled={!hasClip || !supports('player.seek')}
+                onClick={() => void motionStore.seekRelative(-seekStepSeconds)}
               >
-                <RiEqualizerFill className="size-3.5" />
-                {(precisionPinned || navigationError) && !precisionOpen && (
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'absolute -right-0.5 -top-0.5 size-2 rounded-full',
-                      navigationError ? 'bg-destructive' : 'bg-primary',
-                    )}
-                  />
-                )}
+                <RiRewindFill className="size-[18px]" />
               </Button>
-            </PopoverTrigger>
-            <PopoverContent side="top" align="end" pinned={precisionPinned} className="p-3.5">
-              <PrecisionControlPanel onClose={() => motionStore.setPrecisionPanelOpen(false)} />
-            </PopoverContent>
-          </Popover>
+            </IconTooltip>
+
+            <IconTooltip
+              label={
+                isPlaying
+                  ? t(lang, 'transport.pauseTooltip')
+                  : isPaused || isPreview
+                    ? t(lang, 'transport.resumeTooltip')
+                    : t(lang, 'transport.playTooltip')
+              }
+            >
+              <Button
+                type="button"
+                variant="default"
+                size="icon"
+                className="size-10 rounded-full shadow-sm transition-transform active:scale-95"
+                aria-label={isPlaying ? t(lang, 'transport.pause') : t(lang, 'transport.play')}
+                disabled={!hasClip || !transportSupported}
+                onClick={() => void (isPlaying ? motionStore.pause() : motionStore.play())}
+              >
+                {isPlaying ? <RiPauseFill className="size-5" /> : <RiPlayFill className="size-5 translate-x-[0.5px]" />}
+              </Button>
+            </IconTooltip>
+
+            <IconTooltip label={t(lang, 'transport.forwardTooltip', { seconds: seekStepSeconds })}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-9 rounded-md text-foreground/85 hover:bg-accent"
+                aria-label={t(lang, 'transport.forwardAria')}
+                disabled={!hasClip || !supports('player.seek')}
+                onClick={() => void motionStore.seekRelative(seekStepSeconds)}
+              >
+                <RiSpeedFill className="size-[18px]" />
+              </Button>
+            </IconTooltip>
+
+            <IconTooltip label={t(lang, 'transport.previewFirstFrameTooltip')}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-9 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                aria-label={t(lang, 'transport.previewFirstFrame')}
+                disabled={!hasClip || !supports('player.seekFrame') || scrubActive}
+                onClick={() => void motionStore.seekFrame('0')}
+              >
+                <RiStopFill className="size-[18px]" />
+              </Button>
+            </IconTooltip>
+            {!transportSupported && <PendingBadge />}
+          </div>
+
+          <TransportRightControls
+            audioEffect={audioEffect}
+            cameraModeIndex={cameraModeIndex}
+            cameraPending={cameraPending}
+            speed={player.speed}
+            volume={player.volume}
+            musicVolumeSupport={musicVolumeSupport}
+            musicVolumeNotice={musicVolumeNotice}
+            precisionOpen={precisionOpen}
+            precisionJumpOpen={precisionJumpOpen}
+            navigationError={navigationError}
+            supports={supports}
+          />
         </div>
-      </div>
-    </footer>
+        <CoverEditorModal owner="transport" />
+      </footer>
+    </TooltipProvider>
   )
 }

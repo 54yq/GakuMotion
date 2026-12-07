@@ -1,32 +1,44 @@
-# GakuMotion
+# GakuMotion 代理开发指南
 
-- Use `build.ps1` for local Runtime, NativeAOT and synthetic-contract builds.
-- Ordinary source edits and builds do not require a snapshot approval status.
-- Retain dependency licenses and attribution notices. Keep source and parameter provenance accurate.
-- Do not deploy, control the game, access real user motions/models/captures, publish a Release or change remote repositories unless the current user request authorizes that action.
-- Keep user data and unrelated working changes intact. Use synthetic inputs for isolated tests.
-- Record build/test results separately from game loading and visual acceptance.
-- Make local Git checkpoints after validating the requested changes.
+## 分支与发布模型
 
-- Whenever features change, update `README.md` alongside the implementation and review it before uploading or publishing. Preserve the agreed structure: 基础功能 (including 已合入上游的改进) → 分支扩展 → 功能演示 → 上游 PR 说明 → 文档与反馈 → 相关项目. Integrate changes into the relevant section, consolidate repeated descriptions, and keep each demo video in the demo section. Distinguish upstream capabilities, fork additions, integrated upstream contributions and experimental limitations; retain branding and attribution, and link to upstream installation and general usage guides.
+GakuMotion 遵循五层分支与发布递进流程（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）：
 
-- Refer to fork maintainer 54yq as 野生的空白 in reader-facing text. Describe upstream PR contributions briefly and factually; link the relevant feature descriptions directly to their PRs with verified target branches and statuses. Distinguish merged, pending and closed-unmerged PRs, refresh the dated PR list, and avoid repeated ownership claims or promotional wording.
+- `feature/*`（`feat/<name>`、`fix/<name>`）-> `dev` -> `main` -> `vX.Y.Z` Tag -> GitHub Release。
+- 经过验证的集成工作合入 `dev`，定期将 `dev` 合并至 `main`，并确保所有热修复（hotfix）同步回并至 `dev`。
+- 严禁提交构建产物、缓存文件、凭据或未经授权的游戏资源。
 
-- Present the demo videos as highlighting major capabilities while also including basic fixes. Keep the README feature demos linked to the relevant capabilities: BV1otWa62EgK for ensemble playback, BV1G6s76KE3C for character import and stage takeover, and BV14Ds76bE4e for takeover with more than three actors. Link character-import functionality to https://github.com/54yq/GakuActors and distinguish its role from Motion playback/takeover.
+## 构建与验证入口
 
-## 运行时问题排查与实机复测
+- **原生插件与导入器构建（`build.ps1`）**：
+  - `powershell -NoProfile -File build.ps1 -Target Runtime` — 构建 C++ 运行时插件（`build/native/GakuMotion.dll`）。
+  - `powershell -NoProfile -File build.ps1 -Target NativeAOT` — 构建 C# NativeAOT VMD 导入器（`build/nativeaot/GakuMotion.VmdImporter.Native.dll`）。
+  - `powershell -NoProfile -File build.ps1 -Target Contracts` — 舞台加载（stage-load）契约输入与校验。
+  - `powershell -NoProfile -File build.ps1 -Target All`（或 `Frontend`、`Preflight`）— 完整构建插件、导入器与 React UI（详见 [BUILD_NOTES.md](BUILD_NOTES.md)）。
+- **前端构建与测试**：
+  - `powershell -NoProfile -File frontend\build.ps1 -Dependencies Ci` — 对 `GakuMotion.UI/` 执行离线生产构建，并校验相对路径与 Source Map。
+  - `powershell -NoProfile -File tests\run_frontend_tests.ps1` — 运行 TypeScript 类型检查、Vitest 单元测试、`preview:build` 与生产资源门禁检查。
+- **离线 C++ 与桥接契约测试**：
+  - `powershell -NoProfile -File tests\run_web_panel_tests.ps1` — 无头（Headless）`gakumotion.web-panel/v1` 桥接契约测试。
+  - `powershell -NoProfile -File tests\run_gui_ux_tests.ps1` — 旧版 ImGui UX 测试套件（`GKMOTION_ENABLE_IMGUI`）。
+  - `powershell -NoProfile -File tests\run_release_tests.ps1` — 合成核心逻辑、舞台加载边界及 ImGui 骨架语法检查。
+- **跨仓库契约一致性校验**：
+  - `powershell -NoProfile -File tools\check_loader_contracts.ps1` — 校验本地随附（vendored）的 `GakuLoader` SDK 头文件 SHA-256 一致性。
+  - `powershell -NoProfile -File tools\check_contract_parity.ps1` — 校验共享的 `GakuCharaAdapter` / `RinhaFacialFit` 契约与眼部键表（eye-key tables）SHA-256 一致性。
 
-- 先用现有日志、资源和源码确定异常最早出现在哪一层。写清可区分的根因假设、能证实或排除它的观测，并沿配置或资源、运行时实际读取值、求解和写回、最终显示逐段核对。遇到原生作业时，查实际执行的分支、默认值、下限和回退值。
-- 优先复用已有复现资料和正常样本。单次运行按角色与同一源帧对齐输入和输出，跨运行用动作时间对齐。做单变量对照并保留预期行为。记录临时缓解措施与根因修复各自的证据。
-- 发布诊断版前先离线验证目标能匹配、字段能读出有效值、单项读取失败能记录原因，并核对成对 DLL 的版本、哈希和桥接导出。需要启动日志确认实际加载时，优先在正常启动或播放中采集。
-- 只有现有资料无法区分假设、且预期数据只能从实机取得时，才请求用户复测。合并本轮所需采样，指明一次短复现要回答的问题。未采到数据时先修复并验证采样；再次请求测试前，写明上次缺了什么、这次如何取得。
-- 如果连续复测仍未改变判断，或又需要采同类参数，暂停请求复测并重新评估排查方法。主动给出可执行的候选方案和推荐项，说明影响范围、要保留的行为、验证标准与回退方式。根因仍有不确定性时，可以先用可回退的输入隔离或最小改动验证效果。涉及明显功能取舍时，带着方案与用户一起决定。
-- 在问题记录中分别标明已证实的原因、未决项、构建、安装、实际加载和视觉验证状态，并写清每项结论适用的场景。
+## 文档与交接规范
 
-## 分支版本维护
+- 将长期有效的架构、API、格式及用户文档保留在 `docs/` 中（由 [docs/README.md](docs/README.md) 索引）。
+- 不要将 `docs/history/` 或阶段性交接/评审记录提交至 Git 跟踪范围。
+- 仅限本地保存的会话交接、调研笔记与阶段性总结请存放在 `DevAgents/handoffs/` 中（已通过 `.gitignore` 忽略）。
 
-- 在 `src/GakuMotionPlugin.cpp` 的 `GakuPlugin_Query` 中维护插件版本，格式为 `<上游版本>+fork.<分支版本>`。上游版本字段用于标明源码基线，分支版本独立递增。
-- 每次确定新的分支版本时，在同一次变更中更新插件描述符、README 的当前版本和 `docs/CHANGELOG.md`。在本地用 `fork-v<分支版本>` 标签标记经过验证的对应提交。
-- 用该提交构建运行时 DLL，并核对 `GakuPlugin_Query` 实际返回的版本与 Git 标签一致。分支仓库发布时沿用此标签和版本号。记录构建、部署和实机验证状态。
+## 安全、溯源与操作边界
 
-This repository has no automatic game-deployment step.
+- 保留依赖项的许可证与归属声明（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)），确保代码来源与参数出处准确无误。
+- **实机部署与游戏控制边界**：当具备自动化实机验收条件（如已知游戏目录与 `GakuAutoTools` 自动化工具）时，可先将目标文件备份至 `backup/{timestamp}/`（不得提交进 Git），再部署至游戏目录尝试自行实机验收；若为不稳定的新功能探索，默认需在验收完毕后还原环境；若为针对已知问题的修复，验收通过后可默认留在游戏目录。不具备自动化实机验收条件时，仍不得擅自部署或控制游戏。
+- 除非当前用户请求明确授权，否则严禁访问真实用户的动作/模型/截图数据、发布 Release，或推送/修改远程仓库。
+- **Git 检查点与工作区策略**：`feat/<name>` 与 `fix/<name>` 分支在完成一轮修改后即自动本地提交作为检查点，保持工作区干净；`dev` 分支仅在实机验收已通过时自动本地提交作为检查点，若仅通过离线测试则保留改动在工作区（文档契约或治理修订经用户明确授权后可本地提交）。
+- 保持用户数据及无关工作区改动完好无损；隔离离线测试必须使用合成输入数据。
+- 离线构建/测试结果与游戏内实机加载及视觉验收结果必须分开记录。
+
+本仓库构建脚本不包含自动部署至游戏目录的步骤。

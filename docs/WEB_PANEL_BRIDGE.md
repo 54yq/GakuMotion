@@ -1,25 +1,124 @@
-# GakuMotion 4.3.6 Web 看板
+# GakuMotion web-panel native service (`gakumotion.web-panel/v1`)
 
-曲库、底部播放控制、镜头和舞台页面来自 GakuMotion dev 的 `79fe245`。Web 资源安装位置是运行时 DLL 旁的 `GakuMotion.UI/`。运行时发布 `gakumotion.web-panel/v1`，由支持该接口的 GakuLoader 管理 WebView2。此次编译使用 Gaku-Mod-Tools/GakuLoader dev 的 `157cfb0`，其 `version.dll` 与 `WebView2Loader.dll` 为一组。原生 ImGui 回调仍在，调试时可在启动进程的环境中使用 `GAKUMOTION_NATIVE_PANEL=1` 进入原生面板。
+Provider-owned optional service for the GakuLoader WebView2 plugin content panel.
+In default `Release` builds the React WebView2 panel is the sole primary UI;
+legacy ImGui (`RenderGmlMotion` under `GKMOTION_ENABLE_IMGUI` / `-LegacyImGui`)
+is retired from default builds and kept only as an explicit compile-time fallback.
 
-本构建合入本地 `fork-v4.3.6`（`310bbe3`）的运行时改动，插件描述符显示 `0.2.0+fork.4.3.18-web`。
+## Layout
 
-## 功能如何映射到界面
+- `include/GakuWebPanel.h` — ABI contract shared with GakuLoader (`GAKU_WEB_PANEL_VERSION = 1`, ABI frozen).
+- `frontend/` — GakuMotion React + Vite + Tailwind + Vitest frontend (`src/motion/`),
+  independent preview mode (`?preview=1` / `dist-preview/`), offline asset build (`frontend/build.ps1`),
+  and visual check (`frontend/scripts/visual-check.mjs`).
+- `src/GkWebPanelBridge.hpp` + `src/web/` (`GkBridgeTypes.hpp`, `GkBridgeDispatch.inl` 等) —
+  wire protocol, method allow-list, revision/token guards, event sequencing,
+  async polling. Windows-free and headless-testable.
+- `src/GakuMotionPlugin.cpp` — service publication (`PublishWebPanelApi`),
+  host-service hooks (plugin-directory `GakuMotion.UI`, ShellExecute folder opener, host
+  file-dialog/file-drop/file-drag/appearance), lifecycle wiring.
+- `tests/test_web_panel_bridge.cpp` + `tests/run_web_panel_tests.ps1` —
+  synthetic headless contract tests (no game, no real user assets).
 
-舞台的「固定资产」按类型和父子层级组织。运行时按实例 ID 排除已识别的移动资产及其子节点，包含移动资产的上级节点保留层级信息并锁定显隐。「移动资产」在看板打开时扫描一次，之后使用当前列表，可手动重新扫描。场景、角色或显隐权限发生变化时，运行时会重新校验对象。主副角色的 XYZ 与朝向支持拖动时实时应用。
+## Wire contract
 
-- **曲库和底栏**保留上游列表与播放布局。曲库也能按本地文件夹过滤，并沿用 4.3 对外部文件的删除保护。底栏的「精细控制」提供按时间、按帧和逐帧定位，曲库、Live 与站位共用同一个动作播放栏。
-- **Live 接管**在普通 Live 已识别时提供接管或退出恢复、原 Live 暂停、当前时间和总时长、循环和 16:9。16:9 保留横向构图和镜头距离，扩展上下取景范围，Paraffin 光晕沿用原画幅参数。资产入口集中在舞台页。
-- **动作 → 初始角色位置偏移 / 多人舞台**的主角色站位与朝向在「初始角色位置偏移」调整和保存。多人舞台的主角色卡只读显示 XYZ、朝向和当前物理状态。副角色卡可动态添加，支持独立绑定曲目、调节 XYZ 和朝向、设置同步偏移和模型显隐。多人舞台也保留按名称分配与原曲对齐。角色名单、曲库或场景变化后，旧请求会被拒绝。
-- **动作 → 高级动作设置**包含动态骨重置实验、载入前骨骼初始化、辅助骨模式、手腕诊断和按角色的前臂校正。
-- **舞台 → 高级场景编辑**分别提供自定义场景节点和自定义道具节点。物品管理分为固定资产和移动资产，支持手动重扫、搜索、整组及部件显隐。独立资产中的手持荧光棒和舞台灯柱由运行时识别，舞台灯柱的一项显隐会作用于当前演出识别到的镜头副本。时间轴只修改网格的渲染状态，退出接管时恢复。
-- **镜头**提供主角色朝向跟随与 Live 景深测试。**Live 接管 → 诊断与测试**提供帧采样、Swing 报告读取、Live 状态记录、连续手臂与服装骨记录、角色图实验。Swing 的逐项统计与详细物理监控仍在原生面板查看。
-- **原生诊断**仍可在 ImGui 面板使用。上游摄影棚和上游多人舞台的独立运行逻辑没有引入。4.3 的旧导入器不支持副标题写入，所以 Web 导入对话框隐藏该项。
+Authoritative frontend definitions: [frontend/src/motion/protocol.ts](../frontend/src/motion/protocol.ts)
+and [frontend/docs/motion-bridge-protocol.md](../frontend/docs/motion-bridge-protocol.md).
 
-## 验证方式
+- request `{v:1,id,type:"request",method,params}`
+- response `{v:1,type:"response",id,ok,result|error:{code,message,details?}}`
+- event `{v:1,type:"event",name,payload,seq,sid}` (full envelope emitted by
+  Motion; the Loader passes sink JSON through unchanged)
+- `handleMessage` buffer rule: on short/NULL buffer returns `GAKU_E_SIZE` and
+  sets `requiredBytes` = UTF-8 bytes + 1 (NUL included), output untouched;
+  success also reports `requiredBytes` including the NUL.
+- `getAssets`: resolves solely from GakuMotion's own plugin directory
+  (`<plugin DLL dir>\GakuMotion.UI`, e.g. `GakuLoader\plugins\GakuMotion.UI`).
+  Never reads `<gameRoot>\GakuMotion.UI`. If `index.html` is absent in the plugin
+  directory, returns `GAKU_E_UNAVAILABLE`. Entry `index.html`, virtual host
+  `gakumotion.invalid`, absolute `assetsDir`.
 
-`fork.get` 返回当前场景、Live、角色名单、曲库版本和队形快照。 Web 通过 `fork.command` 复用 4.3 的 GUI 回调与主线程队列。角色站位使用绑定代次校验，Live 使用场景和所有者标识校验。
+## Threading / lifecycle
 
-后台风场、黑边和音频图诊断默认关闭。需要这些诊断时，可使用 `GakuLoader/Configs/gaku-diagnostics.enabled` 并重启。
+- All service callbacks run on the Loader desktop UI thread; `onUiTick` shares
+  the `onDesktopUi` callback gate, so host file-drop polling is legal there.
+- Core reads/writes use `Core::stateMutex`; mutations are queued through
+  `Core::QueueGui` (`GuiAction` + `PositionCommand` generation/session guards,
+  `libraryRevision`, actor `token+epoch`) and drain on the Unity main thread,
+  exactly like the ImGui overlay. Long work (refresh/import/delete) is queued.
+- The event sink is only invoked from UI-thread callbacks. `MotionShutdown`
+  (Unity thread) silently invalidates the bridge and releases the dialog
+  ticket; `bridge.closed` is emitted from the UI-thread `onShutdown`. If the
+  Loader retires the owner first, it destroys the WebView and the frontend
+  detects the disconnect via sid/destroy.
+- Each activation creates a fresh bridge (new `sessionId`); retired instances
+  stay resident because copied service tables may still reference them.
 
-`tests/test_fork_web_panel.cpp` 用合成状态验证原生桥接。`frontend/scripts/preview-fork.mjs` 从独立预览构建生成可本地打开的 HTML 和界面图。设计预览使用模拟曲目与角色，没有读取游戏数据。独立预览和离线契约覆盖交互及请求，游戏内角色绑定、WebView2 拖放和退出接管后的画面仍需实机验收。
+## Methods
+
+Advertised in `motion.hello.supportedMethods` (`kSupportedMethods` in
+`src/web/GkBridgeTypes.hpp`, `pluginVersion = "0.2.0-beta.1"`): `bridge.hello`,
+`bridge.ping`, `motion.hello`, `state.get`,
+`player.play/pause/resume/stop/cycle/seek/seekFrame/stepFrame/scrubBegin/scrubUpdate/scrubEnd/setSpeed/setVolume/saveVolume/reload`,
+`playlist.setMode`, `library.refresh/select/delete/openFolder/import/probeFiles/
+startEdit/probeAudio/getCover/setCover/readImagePreview`,
+`screenshot.capabilities/capture`, `clock.setRunMode/configure`,
+`audioEffect.set`, `actors.selectTarget/getPortrait`,
+`formation.selectSlot/swapSlots/setSlotOffset/resetSlotOffset/saveSlotOffset/
+setSlotSource`, `facial.setWeights/save`, `position.set/save`,
+`camera.set/save`, `stage.set/scan/toggleNode/setLoadReplacement`,
+`settings.setPhysics`, `shell.setTextInputActive`, `appearance.get`,
+`dialog.pickFile/poll`, `drop.setTarget/poll/peek`, `bone.get/set/reset/resetAll/
+setMaster/reload/saveToMotion/saveToGlobal`, `gaze.get/set/cycle`,
+`sole.get/set/save/load`, `solePitch.get/set`, `studio.get/set/reset`,
+`experiments.get/set`, `telemetry.get`.
+
+`Dispatch` (`src/web/GkBridgeDispatch.inl`) also accepts compatibility aliases
+(`bone.tree`, `bone.toggle`, `gaze.setMode/setDesktop/setWeights`,
+`sole.read/apply`, `studio.setLighting/setVideo`,
+`experiments.setMiku/setWaistSupport/setBeforeQuartz`).
+Host-dependent methods (`library.openFolder`, `library.readImagePreview`,
+`screenshot.capture`, `audioEffect.set`, `dialog.pickFile`, `drop.*`) return
+structured `not_implemented` when the corresponding host service hook is absent;
+anything outside `Dispatch` returns `unknown_method`.
+
+Events (`kSupportedEvents`): `player.stateChanged` (~10 Hz while playing,
+immediate after commands), `permission.changed`, `library.changed`,
+`library.coverReady`, `loaded.changed`, `playlist.changed`, `actors.changed`,
+`formation.changed`, `camera.changed`, `stage.changed`, `stage.nodesChanged`,
+`facial.changed`, `position.changed`, `settings.changed`, `import.progress`,
+`appearance.changed`, `bridge.closed`, `gaze.changed`, `bone.changed`,
+`sole.changed`, `solePitch.changed`, `studio.changed`, `experiments.changed`,
+`clock.changed`, `audioEffect.changed`.
+Permission loss / injection-session change finishes an in-flight native scrub
+through the queue (the frontend drops its scrub without sending `scrubEnd`).
+
+## Known boundaries
+
+- `stage.set` keeps the ImGui cross-domain side effects (lighting →
+  `camera.actorShadowExperimentMode`, `hideBackground` → green screen /
+  camera clear / skybox restore). `stage.json` persistence follows existing
+  Core semantics: only `loadReplacementKey` is persisted, by the dedicated
+  `stage.setLoadReplacement` control; visual stage settings are not persisted
+  by Core today.
+- File dialogs, drag/drop, hotkeys and ShellExecute stay on host services /
+  Win32; no Web API substitutes. WebView-child-HWND OLE drop swallowing is a
+  live-acceptance risk flagged by the Loader host.
+- `facial.setWeights` and `gaze.*` write directly under `core_.stateMutex`
+  (matching the ImGui overlay; `gaze.*` requires `GazeRuntimeAvailable()`,
+  returning `not_ready` otherwise).
+
+## Verification
+
+- `tests/run_web_panel_tests.ps1` — 29 groups / 376 assertions (synthetic).
+- `tests/run_frontend_tests.ps1` — TypeScript typecheck, Vitest unit tests,
+  `preview:build`, and `frontend/build.ps1` offline asset verification.
+- `build.ps1 -Target Runtime` — native `GakuMotion.dll` (default `Release`
+  without ImGui; pass `-LegacyImGui` for `Release ImGui`).
+- `build.ps1 -Target Frontend` — builds `frontend/dist/` and stages
+  `build/native/GakuMotion.UI/` (`build.ps1 -Target All` builds native,
+  NativeAOT importer, and frontend together).
+- `build.ps1 -Target Contracts` — existing stage-load contracts (regression).
+
+Game loading, WebView rendering and drag/drop acceptance are manual steps and
+are not covered by these offline checks.
