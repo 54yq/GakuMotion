@@ -1421,7 +1421,8 @@ namespace GakuMotion
 						experimentalSolePitchSettings;
 					break;
 				case GuiAction::ExperimentalWaistSupport:
-					config.experimentalWaistSupport = cmd.flag ? 1 : 0;
+					// Waist support is internalized (crested 21032db); GUI requests cannot turn it off.
+					config.experimentalWaistSupport = 1;
 					ApplyDeclarativeConfig();
 					break;
 				case GuiAction::AuxDriveMode:
@@ -2621,6 +2622,21 @@ namespace GakuMotion
                     playlistNotice=importProgress.statusText; return;
                 }
 				request.editDir = motions[idx].dir;
+				// Never replace the files of the track that is playing or paused (crested 9051ce8).
+				const bool editingActiveTrack =
+					(loadedMotionKey == request.editKey ||
+					 (!player.currentMotionDir.empty() && DataLayout::SamePath(player.currentMotionDir, request.editDir))) &&
+					(player.state == PlaybackState::Playing || player.state == PlaybackState::Paused);
+				if (editingActiveTrack)
+				{
+					importProgress.active = false;
+					importProgress.finished = true;
+					importProgress.succeeded = false;
+					importProgress.statusText = "当前曲目正在播放";
+					importProgress.errorDetail = "当前曲目正在播放，无法替换其资源文件。请停止播放后重试。你的修改尚未丢失。";
+					playlistNotice = importProgress.errorDetail;
+					return;
+				}
 				activeImportEditDir = request.editDir;
 			}
 			else

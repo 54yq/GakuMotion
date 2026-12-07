@@ -3023,8 +3023,10 @@ static void TestInitialYawPose()
 	fake::rotationCalls.clear();
 	controller.ApplyMotion(clip, 0);
 	const Vector3 hipsAfter = fake::worldPos[binding.rootTransform];
-	Check(near(hipsAfter - binding.restActorPos, turn.Rotate(hipsBefore - binding.restActorPos)),
-	      "hips path turns around the actor pivot");
+	// The merged runtime keeps 54yq's facing design: clip travel turns around the
+	// first sampled root, so turning keeps the chosen starting placement.
+	Check(near(hipsAfter, hipsBefore),
+	      "turning keeps the chosen starting placement");
 	bool allTurned = fake::rotationCalls.size() == rotationsBefore.size() && !rotationsBefore.empty();
 	for (size_t i = 0; allTurned && i < rotationsBefore.size(); ++i)
 		allTurned = QuatNear(fake::rotationCalls[i].second, turn * rotationsBefore[i].second);
@@ -3069,8 +3071,8 @@ static void TestInitialYawPose()
 		Check(!detached.FaceCamera() && !detached.facingNotice.empty(),
 		      "missing actor or camera reports instead of turning");
 	}
-	// The bridge's actor pose includes the current facing correction, as the
-	// real fnActorPose does, so FaceCamera must add only the remaining delta.
+	// The merged bridge reports the actor component's native facing; the user's
+	// yaw only turns the driven pose, so FaceCamera sets an absolute correction.
 	static Vector3 cameraPosition;
 	cameraPosition = {0, 1.4f, -3};
 	Core& live = Core::Instance();
@@ -3078,7 +3080,7 @@ static void TestInitialYawPose()
 	live.camera.fnActorPose = [](void*, Vector3& origin, Quaternion& rotation, Vector3& hips)
 	{
 		origin = {0, 0, 0};
-		rotation = Core::Instance().player.controller.InitialYawRotation();
+		rotation = Quaternion::Identity();
 		hips = {0, 0.9f, 0};
 		return true;
 	};
@@ -3087,7 +3089,7 @@ static void TestInitialYawPose()
 	Check(live.FaceCamera() && std::fabs(live.player.controller.initialYawDegrees - 180.0f) < 1e-3f,
 	      "face camera turns toward a camera behind the dancer");
 	Check(live.FaceCamera() && std::fabs(live.player.controller.initialYawDegrees - 180.0f) < 1e-3f,
-	      "repeating face camera is stable (adds the remaining delta only)");
+	      "repeating face camera is stable (absolute correction)");
 	cameraPosition = {3, 1.4f, 0};
 	Check(live.FaceCamera() && std::fabs(live.player.controller.initialYawDegrees - 90.0f) < 1e-3f,
 	      "a moved camera re-aims from the current facing");
