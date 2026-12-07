@@ -23,6 +23,10 @@
 #include "GkVisualHandoff.hpp"
 #include "GkCameraHandoff.hpp"
 #include "GkControlRequests.hpp"
+#include "GkControlV1Requests.hpp"
+#include "GkStageFormation.hpp"
+#include "GkStageStudioSettings.hpp"
+#include "GkCharacterNames.hpp"
 #include "GkLibraryTempo.hpp"
 
 #include <cstdarg>
@@ -40,6 +44,7 @@
 namespace GakuMotion
 {
 	namespace control_v0 = control::v0;
+	namespace control_v1 = control::v1;
 	// -----------------------------------------------------------------------------
 	// 日志格式化小工具（避免在 Core 各处重复写 snprintf 样板）
 	// -----------------------------------------------------------------------------
@@ -125,6 +130,9 @@ namespace GakuMotion
 		GuiOverlay gui;
 		StageManager stageManager;
 		std::string stageLoadNotice;
+		studio::Settings studioSettings;
+		uint64_t studioRevision{1};
+		std::string studioLightingNotice, studioVideoNotice;
 		stage_load::SceneMusicPreference photographySceneMusic;
 		std::string nativeLiveCatalogNotice;
 		tempo::Library libraryTempo;
@@ -584,7 +592,7 @@ namespace GakuMotion
 			MountCustomStage, UnloadCustomStage, RestoreCameraSkybox,
 			SeekFrame, StepFrame, ReloadMotion, DeleteFiles, StageLoadReplacement, SelectTarget, SetActorPropHidden, SetActorModelHidden, InitializeBeforeMotion,
 			AddLibraryFolder, RemoveLibraryFolder, SetEnsembleFollower, ReorderEnsembleFollowers, ClearEnsembleFollower, EnsemblePosition, EnsembleYaw, FollowerArm, SceneArm, AlignEnsemble, AutoAssignEnsemble, SaveEnsemblePreset, ApplyEnsemblePreset,
-			LiveLightingPreference, FaceCamera, Control
+			LiveLightingPreference, FaceCamera, Control, ControlV1
 		};
 
 		std::atomic<int> guiPhysicsBackend{2};
@@ -615,6 +623,8 @@ namespace GakuMotion
 			uint64_t actorToken{0}, actorEpoch{0};
 			control_v0::Command controlCommand{};
 			uint64_t controlTicket{0};
+			control_v1::Command controlV1Command{};
+			uint64_t controlV1Ticket{0};
 			std::vector<uint64_t> formationTokens, formationGenerations;
 		};
 
@@ -622,9 +632,12 @@ namespace GakuMotion
 		std::recursive_mutex stateMutex; // Host LateUpdate and render share this guard.
 		std::deque<GuiCommand> guiCommands;
 		control_v0::Requests controlRequests;
+		control_v1::Requests controlV1Requests;
 		bool controlActive{false};
 		uint64_t controlSession{1}, controlObservedInjectionSession{0};
+#include "core/GkCoreFormationView.inl"
 #include "GkControlCore.inl"
+#include "GkControlV1Core.inl"
 
 		bool SceneNodesAllowed() const
 		{
@@ -877,6 +890,162 @@ namespace GakuMotion
 		void QueueBeforeQuartzExperiment(bool enabled)
 		{
 			QueueGui({GuiAction::BeforeQuartzExperiment, 0, enabled});
+		}
+
+		void ApplyStageSettingsWithSideEffects(StageSettings parsed, bool queueMode)
+		{
+			bool lightingChanged = false;
+			bool restoreSkybox = false;
+			{
+				std::lock_guard<std::mutex> stageLock(stageManager.stageMutex);
+				lightingChanged = parsed.lightingEffectsEnabled != stageManager.settings.lightingEffectsEnabled;
+				restoreSkybox = stageManager.settings.hideBackground && !parsed.hideBackground;
+			}
+			// Preserve the separately saved load-time replacement key.
+			parsed.loadReplacementKey = stageManager.GetLoadReplacementKey();
+			parsed.greenScreenActive = parsed.hideBackground;
+			parsed.overrideCameraClear = parsed.hideBackground;
+			if (lightingChanged)
+			{
+				CameraSettings cameraSettings = camera.settings;
+				cameraSettings.actorShadowExperimentMode = parsed.lightingEffectsEnabled ? 1 : 2;
+				if (queueMode) QueueCameraSettings(cameraSettings);
+				else ApplyCameraSettings(cameraSettings, true);
+			}
+			if (queueMode) QueueStageSettings(parsed);
+			else stageManager.ApplySettings(parsed);
+			if (restoreSkybox)
+			{
+				if (queueMode) QueueRestoreCameraSkybox();
+				else stageManager.ForceRestoreCameraClear(nullptr);
+			}
+		}
+
+		struct LiveExperimentUpdate
+		{
+			bool hasSecondaryPhysicsBackend{false};
+			int secondaryPhysicsBackend{2};
+			bool hasBeforeQuartz{false};
+			bool beforeQuartz{false};
+			bool hasPreserveAnimator{false};
+			bool preserveAnimator{false};
+			bool hasMikuMouthFit{false};
+			int mikuMouthFitTri{-1};
+			bool hasMikuEyeFit{false};
+			int mikuEyeFitTri{-1};
+			bool hasMikuFitAllowUnverified{false};
+			int mikuFitAllowUnverifiedTri{-1};
+			bool hasWaistSupport{false};
+			bool waistSupport{true};
+			bool hasMuteNativeSoundEffects{false};
+			bool muteNativeSoundEffects{false};
+		};
+		bool ApplyLiveExperiments(const LiveExperimentUpdate& update)
+		{
+			if (update.hasSecondaryPhysicsBackend &&
+				(update.secondaryPhysicsBackend < 0 || update.secondaryPhysicsBackend > 2))
+			{
+				return false;
+			}
+			if ((update.hasMikuMouthFit && (update.mikuMouthFitTri < -1 || update.mikuMouthFitTri > 1)) ||
+				(update.hasMikuEyeFit && (update.mikuEyeFitTri < -1 || update.mikuEyeFitTri > 1)) ||
+				(update.hasMikuFitAllowUnverified &&
+					(update.mikuFitAllowUnverifiedTri < -1 || update.mikuFitAllowUnverifiedTri > 1)))
+			{
+				return false;
+			}
+
+			auto syncPreserveAnimator = [&](bool enabled)
+			{
+				const int flag = enabled ? 1 : 0;
+				config.preserveAnimatorForSecondaryPhysics = flag;
+				applied.preserveAnimatorForSecondaryPhysics = flag;
+				player.controller.preserveAnimatorForSecondaryPhysics = enabled;
+				for (const auto& follower : ensemble.Followers())
+				{
+					if (follower.player) follower.player->controller.preserveAnimatorForSecondaryPhysics = enabled;
+				}
+			};
+
+			auto applyFacialTri = [&](int tri, int& configField, int& appliedField,
+				bool IdolController::* controllerMember, bool BlendshapeBinding::* faceMember)
+			{
+				configField = tri;
+				appliedField = tri;
+				if (tri < 0) return;
+				const bool enabled = (tri != 0);
+				auto applyToController = [&](IdolController& ctrl)
+				{
+					ctrl.*controllerMember = enabled;
+					for (auto& pair : ctrl.bindings) pair.second.face.*faceMember = enabled;
+					ctrl.currentBinding.face.*faceMember = enabled;
+				};
+				applyToController(player.controller);
+				for (const auto& follower : ensemble.Followers())
+				{
+					if (follower.player) applyToController(follower.player->controller);
+				}
+			};
+
+			if (update.hasSecondaryPhysicsBackend)
+			{
+				const int backend = update.secondaryPhysicsBackend;
+				config.secondaryPhysicsBackend = backend;
+				guiPhysicsBackend.store(backend, std::memory_order_release);
+				if (!update.hasBeforeQuartz)
+				{
+					const bool bq = (backend == 2);
+					config.beforeQuartzExperiment = bq;
+					guiBeforeQuartzExperiment.store(bq, std::memory_order_release);
+				}
+				if (!update.hasPreserveAnimator)
+				{
+					syncPreserveAnimator(backend == 2);
+				}
+			}
+			if (update.hasBeforeQuartz)
+			{
+				config.beforeQuartzExperiment = update.beforeQuartz;
+				guiBeforeQuartzExperiment.store(update.beforeQuartz, std::memory_order_release);
+			}
+			if (update.hasPreserveAnimator)
+			{
+				syncPreserveAnimator(update.preserveAnimator);
+			}
+			if (update.hasMikuMouthFit)
+			{
+				applyFacialTri(update.mikuMouthFitTri, config.facialMikuMouthFit, applied.facialMikuMouthFit,
+					&IdolController::facialMikuMouthFit, &BlendshapeBinding::enableMikuMouthFit);
+			}
+			if (update.hasMikuEyeFit)
+			{
+				applyFacialTri(update.mikuEyeFitTri, config.facialMikuEyeFit, applied.facialMikuEyeFit,
+					&IdolController::facialMikuEyeFit, &BlendshapeBinding::enableMikuEyeFit);
+			}
+			if (update.hasMikuFitAllowUnverified)
+			{
+				applyFacialTri(update.mikuFitAllowUnverifiedTri, config.facialMikuFitAllowUnverified,
+					applied.facialMikuFitAllowUnverified,
+					&IdolController::facialMikuFitAllowUnverified, &BlendshapeBinding::facialFitAllowUnverified);
+			}
+			if (update.hasWaistSupport)
+			{
+				const int flag = update.waistSupport ? 1 : 0;
+				config.experimentalWaistSupport = flag;
+				applied.experimentalWaistSupport = flag;
+				guiExperimentalWaistSupport.store(update.waistSupport, std::memory_order_release);
+				player.controller.SetExperimentalWaistSupportEnabled(update.waistSupport);
+				for (const auto& follower : ensemble.Followers())
+				{
+					if (follower.player) follower.player->controller.SetExperimentalWaistSupportEnabled(update.waistSupport);
+				}
+			}
+			if (update.hasMuteNativeSoundEffects)
+			{
+				config.muteNativeSoundEffects = update.muteNativeSoundEffects ? 1 : 0;
+				stageManager.settings.muteNativeSoundEffects = update.muteNativeSoundEffects;
+			}
+			return true;
 		}
 
 		void QueueStageSettings(const StageSettings& settings)
@@ -1140,6 +1309,9 @@ namespace GakuMotion
 					break;
 				case GuiAction::Control:
 					CompleteControlCommand(cmd);
+					break;
+				case GuiAction::ControlV1:
+					CompleteControlV1Command(cmd);
 					break;
 				case GuiAction::SaveCameraSettings: SaveCameraSettings();
 					break;
@@ -1505,6 +1677,7 @@ namespace GakuMotion
 			diagnosticsRoot = dataLayout.managed ? logsRoot + "/diagnostics" : configRoot;
 			transactionRoot = dataLayout.managed ? dataLayout.temp + "/transactions" : "";
 			LoadStageLoadSettings();
+			LoadStudioSettings();
             folderLibraryPath = configRoot + "/folder_library.json";
             LoadFolderLibrary();
 			playlistPath = dataLayout.Playlist();
@@ -2457,6 +2630,44 @@ namespace GakuMotion
 			}
 			stageLoadNotice = "舞台与灯光设置已保存";
 			stageStoppedByTransport = false;
+			return true;
+		}
+
+		bool LoadStudioSettings()
+		{
+			studio::Settings loaded;
+			std::string error;
+			const auto path = configRoot + "/stage_studio.json";
+			std::error_code ec;
+			const bool exists = std::filesystem::exists(MotionPathFromUtf8(path), ec);
+			const bool accepted = exists && !ec && loaded.Load(path, error);
+			studioSettings = accepted ? loaded : studio::Settings{};
+			++studioRevision;
+			if (ec || (exists && !accepted))
+			{
+				studioLightingNotice = studioVideoNotice = "布光与视频设置读取失败，实验保持关闭: " + (ec ? ec.message() : error);
+				LogWarn("[GakuMotion][Studio] saved settings rejected: " + (ec ? ec.message() : error));
+				return false;
+			}
+			studioLightingNotice = studioSettings.lighting.enabled ? "已载入布光预设；等待有效摄影场景应用" : "自定义布光已关闭";
+			studioVideoNotice = studioSettings.video.enabled ? "已载入视频设置；等待有效摄影场景应用" : "视频输入已关闭";
+			return accepted;
+		}
+
+		bool SetStudioSettings(const studio::Settings& settings)
+		{
+			std::string error;
+			if (configRoot.empty() || !settings.Save(configRoot + "/stage_studio.json", error))
+			{
+				studioLightingNotice = studioVideoNotice = "布光与视频设置保存失败，保留原设置: " +
+					(configRoot.empty() ? std::string("配置目录尚未就绪") : error);
+				LogWarn("[GakuMotion][Studio] cannot save settings: " + error);
+				return false;
+			}
+			studioSettings = settings;
+			++studioRevision;
+			studioLightingNotice = settings.lighting.enabled ? "布光预设已保存；将在有效摄影场景应用" : "已保存停用自定义布光；等待恢复结果";
+			studioVideoNotice = settings.video.enabled ? "视频设置已保存；将在有效摄影场景应用" : "已保存停用视频输入；等待恢复结果";
 			return true;
 		}
 

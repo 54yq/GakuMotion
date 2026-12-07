@@ -23,6 +23,7 @@ namespace GakuMotion
 			uint64_t bindingGeneration{0};
 			std::string motionKey;
 			float offsetSeconds{0};
+			int sourceSlotIndex{0};
 			bool active{false};
 			bool armLocked{false};
 			std::unique_ptr<MotionPlayer> player;
@@ -285,7 +286,7 @@ namespace GakuMotion
 
 		bool Set(size_t index, uint64_t actorToken, uint64_t epoch, const MotionEntry& motion,
 		         float offset, const SceneActorRegistry& registry, const MotionPlayer& primary,
-		         const BoneOverrideSet& global, bool overridesEnabled, const MotionEntry* swapMotion = nullptr)
+		         const BoneOverrideSet& global, bool overridesEnabled, const MotionEntry* swapMotion = nullptr, int sourceSlotIndex = 0)
 		{
 			if (index >= 64 || restoreUnconfirmed_ || !primary.controller.targetActor ||
 			    primary.state == PlaybackState::Playing || primary.state == PlaybackState::Paused) return false;
@@ -306,6 +307,7 @@ namespace GakuMotion
 			}
 			EnsureSlots(index + 1);
 			if (!RestoreSlot(index, registry) || (swap && !RestoreSlot(occupied, registry))) return false;
+			next.sourceSlotIndex = sourceSlotIndex;
 			InstallFollower(index, std::move(next));
 			if (swap) InstallFollower(occupied, std::move(displaced));
 			return true;
@@ -336,6 +338,20 @@ namespace GakuMotion
 			InstallFollower(to, std::move(moved));
 			return true;
 		}
+		bool SwapFollowerSlots(size_t from, size_t to, const SceneActorRegistry& registry)
+		{
+			if (from == to || from >= followers_.size() || !followers_[from].player || restoreUnconfirmed_) return false;
+			if (to >= followers_.size() || !followers_[to].player)
+				return MoveToEmptySlot(from, to, registry.Epoch(), registry);
+			if (!registry.Resolve(followers_[from].actorToken, registry.Epoch()) ||
+				!registry.Resolve(followers_[to].actorToken, registry.Epoch()) ||
+				!RestoreSlot(from, registry) || !RestoreSlot(to, registry)) return false;
+			Follower left = std::move(followers_[from]), right = std::move(followers_[to]);
+			InstallFollower(from, std::move(right));
+			InstallFollower(to, std::move(left));
+			return true;
+		}
+
 		bool SetYaw(size_t index, uint64_t actorToken, uint64_t epoch, uint64_t generation,
 		            float yawDegrees, const SceneActorRegistry& registry)
 		{

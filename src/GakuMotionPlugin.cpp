@@ -5026,6 +5026,8 @@ GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 	GakuMotion::Core::Instance().SetControlActive(true);
 	const auto controlStatus = PublishControlApi();
 	if (controlStatus != GAKU_OK) MotionLogWarn("[GakuMotion] Control API v0 unavailable (%d)", controlStatus);
+	const auto controlV1Status = PublishControlV1Api();
+	if (controlV1Status != GAKU_OK) MotionLogWarn("[GakuMotion] Control API v1 unavailable (%d)", controlV1Status);
 	const auto sceneNodeStatus = PublishSceneNodesApi();
 	if (sceneNodeStatus != GAKU_OK) MotionLogWarn("[GakuMotion] Scene nodes API unavailable (%d)", sceneNodeStatus);
 	const auto clockStatus = PublishRecordingClock();
@@ -5098,6 +5100,7 @@ static void MotionTickImpl(const char*& phase)
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
 		core.ProcessPendingStageLoadCommands();
 		core.ProcessPendingLibraryCommands();
+		core.ProcessPendingActorlessControlV1Commands();
 		core.RejectObsoleteControlCommands();
 		core.UpdateLibraryTempo();
 	}

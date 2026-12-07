@@ -217,6 +217,7 @@
 			if (size != sizeof(State)) return Error::SizeMismatch;
 			std::lock_guard<std::recursive_mutex> lock(stateMutex);
 			SyncControlSession();
+			RefreshFormationView();
 			State state;
 			state.session = controlSession;
 			state.motionGeneration = loadedMotionGeneration;
@@ -293,6 +294,7 @@
 			if (!output) return Error::InvalidArgument;
 			if (size != sizeof(FormationState)) return Error::SizeMismatch;
 			std::lock_guard<std::recursive_mutex> lock(stateMutex);
+			RefreshFormationView();
 			FormationState state;
 			state.revision = formation.revision;
 			state.actorEpoch = formation.actorEpoch;
@@ -313,6 +315,7 @@
 			if (!output) return Error::InvalidArgument;
 			if (size != sizeof(FormationSlot)) return Error::SizeMismatch;
 			std::lock_guard<std::recursive_mutex> lock(stateMutex);
+			RefreshFormationView();
 			if (!controlActive) return Error::Unavailable;
 			if (revision != formation.revision) return Error::StaleMotion;
 			if (slotIndex >= formation.slots.size()) return Error::NotFound;
@@ -393,6 +396,7 @@
 			if (size != sizeof(FacialState)) return Error::SizeMismatch;
 			if (slotIndex < -1) return Error::InvalidArgument;
 			std::lock_guard<std::recursive_mutex> lock(stateMutex);
+			RefreshFormationView();
 			int32_t resolvedSlot = slotIndex;
 			FacialWeights w = player.controller.facialWeights;
 			if (slotIndex == -1)
@@ -548,6 +552,7 @@
 			if (!output) return Error::InvalidArgument;
 			if (size != sizeof(ExperimentState) && size != LegacyExperimentStateSize) return Error::SizeMismatch;
 			std::lock_guard<std::recursive_mutex> lock(stateMutex);
+			RefreshFormationView();
 			ExperimentState state;
 			state.secondaryPhysicsBackend = static_cast<uint32_t>(std::clamp(config.secondaryPhysicsBackend, 0, 2));
 			state.beforeQuartzExperiment = config.beforeQuartzExperiment ? 1u : 0u;
@@ -562,7 +567,7 @@
 				? (config.facialMikuEyeFit != 0)
 				: player.controller.facialMikuEyeFit) ? 1u : 0u;
 			state.waistSupport = player.controller.IsExperimentalWaistSupportEnabled() ? 1u : 0u;
-			state.muteNativeSoundEffects = guiMuteNativeSoundEffects.load(std::memory_order_acquire) ? 1u : 0u;
+			state.muteNativeSoundEffects = stageManager.settings.muteNativeSoundEffects ? 1u : 0u;
 			const auto* sel = formation.SelectedSlot();
 			state.selectedMouthWeight = (formation.active && sel)
 				? sel->facialWeights.mouth
@@ -579,6 +584,7 @@
 		{
 			using namespace control_v1;
 			SyncControlSession();
+			RefreshFormationView();
 			if (!controlActive) return Error::Unavailable;
 			if (command.session != controlSession) return Error::StaleSession;
 			if (ControlV1NeedsMotionGeneration(command.kind, command.fieldMask) &&
@@ -789,16 +795,13 @@
 			case CommandKind::Play:
 				if (player.state == PlaybackState::Paused) player.Resume();
 				else if (player.state != PlaybackState::Playing) player.Play();
-				SyncFormationTracksToPlayer();
 				if (player.state != PlaybackState::Playing) return Error::Failed;
 				break;
 			case CommandKind::Pause:
 				player.Pause();
-				SyncFormationTracksToPlayer();
 				break;
 			case CommandKind::Resume:
 				player.Resume();
-				SyncFormationTracksToPlayer();
 				if (player.state != PlaybackState::Playing) return Error::Failed;
 				break;
 			case CommandKind::Stop:
@@ -810,26 +813,21 @@
 				break;
 			case CommandKind::Reload:
 				if (!ReloadCurrentMotion()) return Error::Failed;
-				SyncFormationTracksToPlayer();
 				break;
 			case CommandKind::Cycle:
 				if (!CycleMotion(command.transport.delta, "control_v1")) return Error::Failed;
 				break;
 			case CommandKind::Seek:
 				player.Seek(command.transport.value);
-				SyncFormationTracksToPlayer();
 				break;
 			case CommandKind::SeekFrame:
 				player.SeekFrame(command.transport.frame);
-				SyncFormationTracksToPlayer();
 				break;
 			case CommandKind::StepFrame:
 				player.StepFrame(command.transport.delta);
-				SyncFormationTracksToPlayer();
 				break;
 			case CommandKind::Speed:
 				player.SetPlaybackSpeed(command.transport.value);
-				SyncFormationTracksToPlayer();
 				break;
 			case CommandKind::SetVolume:
 				if (!player.SetMusicVolume(command.transport.value))
@@ -861,7 +859,6 @@
 				}
 				if ((command.flags & CommandFlag_Save) != 0)
 				{
-					savedSlot0InitialOffset = off;
 					if (!SaveInitialPosition()) return Error::Failed;
 					if (!formation.slots.empty()) formation.slots[0].placementDirty = false;
 				}
@@ -916,23 +913,11 @@
 				else
 				{
 					player.controller.facialWeights = fw;
-					lastSyncedPlayerFacialWeights = fw;
-					playerFacialWeightsBaselineInit = true;
 				}
 				if ((command.flags & CommandFlag_Save) != 0)
 				{
-					if (HasSlot(targetSlot) && targetSlot != formation.selectedSlotIndex)
-					{
-						const int prevSlot = formation.selectedSlotIndex;
-						SelectSlot(targetSlot);
-						const bool saved = SaveFacialWeights();
-						SelectSlot(prevSlot);
-						if (!saved) return Error::Failed;
-					}
-					else if (!SaveFacialWeights())
-					{
-						return Error::Failed;
-					}
+					if (targetSlot > 0) return Error::Unsupported;
+					if (!SaveFacialWeights()) return Error::Failed;
 				}
 				break;
 			}
@@ -1135,8 +1120,6 @@
 					if (!SetSlotFacialWeights(formation.selectedSlotIndex, fw))
 					{
 						player.controller.facialWeights = fw;
-						lastSyncedPlayerFacialWeights = fw;
-						playerFacialWeightsBaselineInit = true;
 					}
 				}
 				break;
