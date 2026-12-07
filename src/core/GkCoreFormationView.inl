@@ -54,6 +54,7 @@
 					return;
 				}
 				follower.sourceSlotIndex = index;
+				follower.player->controller.facialWeights = SavedFacialWeights(actor.character);
 				if (const auto* placement = GroupPosition(motion, index))
 				{
 					follower.player->controller.SetInitialPositionOffset({placement->x, placement->y, placement->z});

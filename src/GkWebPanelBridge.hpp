@@ -740,17 +740,23 @@ namespace GakuMotion::webpanel
 						return CmdResult::Err("invalid_params", "Facial weights must be within 0..2");
 				std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
 				if (const auto guard = MutationGuardLocked(); !guard.ok) return guard;
-				// Same direct write the ImGui overlay performs under stateMutex.
-				core_.player.controller.facialWeights = {
+				core_.RefreshFormationView();
+				if (!core_.SetSlotFacialWeights(core_.formation.selectedSlotIndex, {
 					static_cast<float>(overall), static_cast<float>(brow),
-					static_cast<float>(eye), static_cast<float>(mouth)};
+					static_cast<float>(eye), static_cast<float>(mouth)}))
+					return CmdResult::Err("not_ready", "Selected actor is unavailable");
 				return CmdResult::Ok();
 			}
 			if (method == "facial.save")
 			{
 				std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
 				if (const auto guard = MutationGuardLocked(); !guard.ok) return guard;
-				core_.QueueGui({GuiAction::SaveFacialWeights});
+				core_.RefreshFormationView();
+				Core::GuiCommand command{GuiAction::SaveFacialWeights};
+				command.candidateIndex = core_.formation.selectedSlotIndex;
+				command.actorEpoch = core_.formation.actorEpoch;
+				command.actorToken = core_.formation.slots[command.candidateIndex].actorToken;
+				core_.QueueGui(std::move(command));
 				return CmdResult::Ok();
 			}
 			if (method == "position.set")

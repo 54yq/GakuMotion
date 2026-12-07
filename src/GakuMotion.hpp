@@ -1603,7 +1603,15 @@ namespace GakuMotion
 					break;
 				case GuiAction::SaveInitialPosition: SaveInitialPosition();
 					break;
-				case GuiAction::SaveFacialWeights: SaveFacialWeights();
+				case GuiAction::SaveFacialWeights:
+					if (cmd.candidateIndex < 0) SaveFacialWeights();
+					else
+					{
+						RefreshFormationView();
+						if (cmd.actorEpoch == formation.actorEpoch && HasSlot(cmd.candidateIndex) &&
+							cmd.actorToken == formation.slots[cmd.candidateIndex].actorToken)
+							SaveFacialWeights(cmd.candidateIndex);
+					}
 					break;
 				case GuiAction::PhysicsBackend:
 					{
@@ -3386,6 +3394,30 @@ namespace GakuMotion
 			return true;
 		}
 
+		FacialWeights defaultFacialWeights;
+		std::map<std::string, FacialWeights> facialWeightsByCharacter;
+
+		FacialWeights SavedFacialWeights(const std::string& character) const
+		{
+			const auto found = facialWeightsByCharacter.find(character);
+			return found == facialWeightsByCharacter.end() ? defaultFacialWeights : found->second;
+		}
+
+		static bool ReadFacialWeightObject(const jsonlite::Value& object, FacialWeights& weights)
+		{
+			if (!object.IsObject()) return false;
+			for (const auto& [key, target] : {std::pair{"overall", &weights.overall},
+				{"brow", &weights.brow}, {"eye", &weights.eye}, {"mouth", &weights.mouth}})
+			{
+				const auto* value = object.Find(key);
+				if (!value || !value->IsNumber()) return false;
+				const float number = value->AsFloat(-1.0f);
+				if (!std::isfinite(number) || number < 0.0f || number > 2.0f) return false;
+				*target = number;
+			}
+			return true;
+		}
+
 		bool LoadFacialWeights()
 		{
 			const auto path = configRoot + "/facial_weights.json";
@@ -3393,49 +3425,68 @@ namespace GakuMotion
 			if (!std::filesystem::exists(MotionPathFromUtf8(path), ec)) return false;
 			jsonlite::Value root;
 			std::string error;
-			if (!jsonlite::ParseFile(path, root, error) || root.IntPath("version", 0) != 1)
+			FacialWeights global;
+			std::map<std::string, FacialWeights> characters;
+			if (!jsonlite::ParseFile(path, root, error) || root.IntPath("version", 0) != 1 ||
+				!ReadFacialWeightObject(root, global))
 			{
 				facialWeightsNotice = "表情幅度载入失败：配置无效";
 				return false;
 			}
-			FacialWeights weights;
-			for (const auto& entry : {std::pair<const char*, float*>{"overall", &weights.overall},
-			     {"brow", &weights.brow}, {"eye", &weights.eye}, {"mouth", &weights.mouth}})
+			if (const auto* byCharacter = root.Find("by_character"))
 			{
-				const auto* value = root.Find(entry.first);
-				if (!value || !value->IsNumber()) { facialWeightsNotice = "表情幅度载入失败：配置无效"; return false; }
-				const float number = value->AsFloat(-1.0f);
-				if (!std::isfinite(number) || number < 0.0f || number > 2.0f)
-				{ facialWeightsNotice = "表情幅度载入失败：数值应在 0 到 2 之间"; return false; }
-				*entry.second = number;
+				if (!byCharacter->IsObject()) return false;
+				for (const auto& [character, value] : byCharacter->objectMembers)
+				{
+					FacialWeights weights;
+					if (!character.empty() && ReadFacialWeightObject(value, weights))
+						characters.emplace(character, weights);
+				}
 			}
-			player.controller.facialWeights = weights;
+			defaultFacialWeights = global;
+			facialWeightsByCharacter = std::move(characters);
+			const auto* actor = sceneActorRegistry.Find(player.controller.targetActor);
+			player.controller.facialWeights = actor ? SavedFacialWeights(actor->character) : defaultFacialWeights;
 			facialWeightsNotice = "已载入保存的表情幅度";
 			return true;
 		}
 
-		bool SaveFacialWeights()
+		bool SaveFacialWeights(int slot = 0)
 		{
-			const auto& w = player.controller.facialWeights;
-			for (const float value : {w.overall, w.brow, w.eye, w.mouth})
-				if (!std::isfinite(value) || value < 0.0f || value > 2.0f)
-				{ facialWeightsNotice = "表情幅度保存失败：数值无效"; return false; }
-			std::error_code ec;
-			std::filesystem::create_directories(MotionPathFromUtf8(configRoot), ec);
-			if (ec) { facialWeightsNotice = "表情幅度保存失败: " + ec.message(); return false; }
-			const auto path = configRoot + "/facial_weights.json", temporary = path + ".tmp";
-			std::ofstream out(MotionPathFromUtf8(temporary), std::ios::binary | std::ios::trunc);
-			out << "{\n  \"version\": 1,\n  \"overall\": " << jsonlite::FormatNumber(w.overall, 6)
-				<< ",\n  \"brow\": " << jsonlite::FormatNumber(w.brow, 6)
-				<< ",\n  \"eye\": " << jsonlite::FormatNumber(w.eye, 6)
-				<< ",\n  \"mouth\": " << jsonlite::FormatNumber(w.mouth, 6) << "\n}\n";
-			out.close();
-			if (!out) { facialWeightsNotice = "表情幅度保存失败：无法写入文件"; return false; }
-			std::filesystem::copy_file(MotionPathFromUtf8(temporary), MotionPathFromUtf8(path),
-			                           std::filesystem::copy_options::overwrite_existing, ec);
-			if (ec) { facialWeightsNotice = "表情幅度保存失败: " + ec.message(); return false; }
-			std::filesystem::remove(MotionPathFromUtf8(temporary), ec);
-			facialWeightsNotice = "表情幅度已保存，下次启动自动载入";
+			const auto* track = TrackForSlot(slot);
+			if (!track || configRoot.empty()) return false;
+			const auto& weights = track->controller.facialWeights;
+			for (float value : {weights.overall, weights.brow, weights.eye, weights.mouth})
+				if (!std::isfinite(value) || value < 0.0f || value > 2.0f) return false;
+			const auto* actor = sceneActorRegistry.Find(track->controller.targetActor);
+			if (slot > 0 && (!actor || actor->character.empty())) return false;
+
+			auto nextDefault = defaultFacialWeights;
+			auto nextCharacters = facialWeightsByCharacter;
+			if (actor && !actor->character.empty()) nextCharacters[actor->character] = weights;
+			else nextDefault = weights;
+			const auto fields = [](const FacialWeights& w) {
+				return "\"overall\":" + jsonlite::FormatNumber(w.overall, 6) + ",\"brow\":" + jsonlite::FormatNumber(w.brow, 6) +
+					",\"eye\":" + jsonlite::FormatNumber(w.eye, 6) + ",\"mouth\":" + jsonlite::FormatNumber(w.mouth, 6);
+			};
+			std::string data = "{\"version\":1," + fields(nextDefault) + ",\"by_character\":{";
+			bool comma = false;
+			for (const auto& [character, value] : nextCharacters)
+			{
+				if (comma) data += ',';
+				data += "\n\"" + jsonlite::EscapeString(character) + "\":{" + fields(value) + "}";
+				comma = true;
+			}
+			data += "}}\n";
+			std::string error;
+			if (!WriteTrackInfoJsonAtomically(MotionPathFromUtf8(configRoot + "/facial_weights.json"), data, error))
+			{
+				facialWeightsNotice = "表情幅度保存失败：" + error;
+				return false;
+			}
+			defaultFacialWeights = nextDefault;
+			facialWeightsByCharacter = std::move(nextCharacters);
+			facialWeightsNotice = "表情幅度已保存";
 			return true;
 		}
 
@@ -4454,6 +4505,7 @@ namespace GakuMotion
 			++injectionSession;
 			ResetSoleObservation();
 			player.controller.SetTargetActor(a);
+			player.controller.facialWeights = SavedFacialWeights(sceneActorRegistry.Find(a)->character);
 			LogDebug("[GakuMotion][Target] selected one current scene actor");
 		}
 

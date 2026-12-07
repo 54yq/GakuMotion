@@ -916,8 +916,7 @@
 				}
 				if ((command.flags & CommandFlag_Save) != 0)
 				{
-					if (targetSlot > 0) return Error::Unsupported;
-					if (!SaveFacialWeights()) return Error::Failed;
+					if (!SaveFacialWeights((std::max)(0, targetSlot))) return Error::Failed;
 				}
 				break;
 			}
