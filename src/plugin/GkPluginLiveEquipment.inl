@@ -242,6 +242,9 @@ namespace LiveEquipmentRuntime
         if (status == GAKU_OK && originalLate)
         {
             lateTarget = address;
+            // Let the native lighting template share this lease (one per target).
+            GakuMotion::equipment_late::heldOriginal.store(originalLate, std::memory_order_release);
+            GakuMotion::equipment_late::heldTarget.store(address, std::memory_order_release);
             return true;
         }
         if ((status == GAKU_OK || originalLate) &&
@@ -602,6 +605,8 @@ namespace LiveEquipmentRuntime
 
     inline void LateUpdate(void* self, const void* method)
     {
+        // The native template drives its own controller explicitly.
+        if (const auto skip = GakuMotion::equipment_late::skip.load(std::memory_order_acquire); skip && skip(self)) return;
         Frame frame;
         try { Prepare(self, frame); }
         catch (...)
@@ -658,7 +663,12 @@ namespace LiveEquipmentRuntime
         const bool released = target && GakuMotion::host::hooks.release &&
             GakuMotion::host::hooks.release(GakuMotion::host::hooks.context, target) == GAKU_OK;
         std::lock_guard lock(mutex);
-        if (released) lateTarget = nullptr;
+        if (released)
+        {
+            lateTarget = nullptr;
+            GakuMotion::equipment_late::heldTarget.store(nullptr, std::memory_order_release);
+            GakuMotion::equipment_late::heldOriginal.store(nullptr, std::memory_order_release);
+        }
         attempted = lateTarget != nullptr;
     }
 

@@ -39,6 +39,7 @@
 #include <cstddef>
 #include "GkFaceRuntime.hpp"
 #include "GkLiveEquipment.hpp"
+#include "GkEquipmentLateShare.hpp"
 #include "GakuMotionDiagnostics.h"
 #include "GakuPluginMetadata.h"
 #include "plugin/GkAutoToolsAdapter.hpp"

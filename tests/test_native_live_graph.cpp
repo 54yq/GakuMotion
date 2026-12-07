@@ -146,6 +146,24 @@ namespace
         Check(graph.Stop() && !graph.helper && !asset->alive && !helper->alive && receiver->alive && sourceAsset->alive,
             "restoration retry releases only own helper/timeline, retains paired stage and source assets");
         frame_hooks::Release();
+        {
+            // Art-Net LiveEquipment already holds LateUpdate: share it, lease only Update + Receiver.
+            static unsigned requested{};
+            const auto acquire = GakuMotion::host::hooks.acquireBatch;
+            GakuMotion::host::hooks.acquireBatch = [](void*, unsigned count, const GakuHookRequest* requests)
+            { requested = count; for (unsigned i = 0; i < count; ++i) *requests[i].original = requests[i].target; return GAKU_OK; };
+            void* lateAddress = *static_cast<void* const*>(equipmentLate);
+            const auto held = reinterpret_cast<GakuMotion::equipment_late::Callback>(lateAddress);
+            GakuMotion::equipment_late::heldTarget.store(lateAddress); GakuMotion::equipment_late::heldOriginal.store(held);
+            Check(frame_hooks::Install() && requested == 2 && frame_hooks::originalLate == held && frame_hooks::sharedLate,
+                "held LateUpdate lease is shared, not requested a second time");
+            const auto skip = GakuMotion::equipment_late::skip.load();
+            Check(skip && !skip(sourceController), "shared LateUpdate skips only the template-owned controller");
+            frame_hooks::Release();
+            Check(!GakuMotion::equipment_late::skip.load() && !frame_hooks::sharedLate, "release withdraws the shared skip filter");
+            GakuMotion::equipment_late::heldTarget.store(nullptr); GakuMotion::equipment_late::heldOriginal.store(nullptr);
+            GakuMotion::host::hooks.acquireBatch = acquire;
+        }
         // Two receivers on the stage remain ambiguous; never pick one.
         Add(stageGo, Receiver);
         NativeGraph ambiguous;
