@@ -1208,6 +1208,27 @@ namespace CameraBridge
 		ReapplyLens(c);
 	}
 
+	inline GakuRenderCoordinationServiceV1 renderCoordination{};
+
+	inline bool ConnectRenderCoordination()
+	{
+		GakuRenderCoordinationServiceV1 service{};
+		if (GakuMotion::host::Query(GAKU_SERVICE_RENDER_COORDINATION, service) != GAKU_OK ||
+			!service.getCapabilities || !service.registerObserver || !service.unregisterObserver ||
+			!(service.getCapabilities(service.context) & GAKU_RENDER_COORD_CAP_CAMERA_EVENTS))
+			return false;
+		GakuRenderCoordinationCallbacksV1 callbacks{};
+		callbacks.abiVersion = GAKU_RENDER_COORDINATION_VERSION;
+		callbacks.structSize = sizeof(callbacks);
+		callbacks.observerId = "gakumotion.stage-camera";
+		callbacks.onBeginCameraPost = [](void*, void* camera, uint32_t) {
+			if (OnUnityThread()) GakuMotion::camera_handoff::NotifyRender(camera);
+		};
+		if (service.registerObserver(service.context, &callbacks) != GAKU_OK) return false;
+		renderCoordination = service;
+		return true;
+	}
+
 	inline void SharedCameraBegin(void*, void* camera)
 	{
 		if (sharedBeginEnabled.load(std::memory_order_acquire) && OnUnityThread()) {
@@ -1215,6 +1236,7 @@ namespace CameraBridge
 			if (projectionBegin) projectionBegin(camera);
 			if (stageLightingCamera) stageLightingCamera(camera);
 			if (secondaryPoseBegin) secondaryPoseBegin(camera);
+			GakuMotion::camera_handoff::NotifyRender(camera);
 		}
 	}
 	// selected=false keeps independent leases. A present but invalid provider
@@ -1265,6 +1287,7 @@ namespace CameraBridge
 			if (projectionBegin) projectionBegin(camera);
 			if (stageLightingCamera) stageLightingCamera(camera);
 			if (secondaryPoseBegin) secondaryPoseBegin(camera);
+			GakuMotion::camera_handoff::NotifyRender(camera);
 		}
 	}
 
@@ -1276,6 +1299,7 @@ namespace CameraBridge
 			if (projectionBegin) projectionBegin(camera);
 			if (stageLightingCamera) stageLightingCamera(camera);
 			if (secondaryPoseBegin) secondaryPoseBegin(camera);
+			GakuMotion::camera_handoff::NotifyRender(camera);
 		}
 	}
 
@@ -1467,6 +1491,10 @@ namespace CameraBridge
 		authorityMode = false;
 		ready = false;
 		GakuMotion::camera_handoff::nativeAbi.store(false,std::memory_order_release);
+		GakuMotion::camera_handoff::renderAvailable.store(false, std::memory_order_release);
+		if (renderCoordination.unregisterObserver)
+			renderCoordination.unregisterObserver(renderCoordination.context);
+		renderCoordination = {};
 		// Never disable/uninitialize another module's hooks.
 		for (void* target : installed)
 		{
@@ -1833,7 +1861,9 @@ namespace CameraBridge
 		}
 
 		ready = true;
-		GakuMotion::camera_handoff::nativeAbi.store(nativeSelf,std::memory_order_release);
+		GakuMotion::camera_handoff::nativeAbi.store(nativeSelf, std::memory_order_release);
+		GakuMotion::camera_handoff::renderAvailable.store(!useAuthority || ConnectRenderCoordination(),
+			std::memory_order_release);
 		sharedWritesEnabled.store(sharedWritesSubscribed, std::memory_order_release);
 		auto& c = Controller();
 		c.fnGetCamera = []() -> void* { return OnUnityThread() ? getMain(nullptr) : nullptr; };

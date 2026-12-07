@@ -147,10 +147,28 @@ inline GakuStatus PublishPlayback() {
     const VisualService cameras{1u,sizeof(VisualService),camera_handoff::Request,camera_handoff::IsReleased};
     const auto cameraStatus=api.registerService(api.hostContext,"gakumotion.camera-handoff",sizeof(cameras),&cameras);
     if(cameraStatus!=GAKU_OK)Warn("[GakuMotion] Camera handoff service unavailable: %d",cameraStatus);
-    struct CameraWrites {uint32_t abiVersion,structSize;uint32_t(*nativeAbi)();GakuStatus(*subscribe)(camera_handoff::WriteCallback,void*);GakuStatus(*unsubscribe)(camera_handoff::WriteCallback,void*);GakuStatus(*setTargets)(void*,void*,void*);};
-    const CameraWrites writes{1u,sizeof(CameraWrites),camera_handoff::NativeAbi,camera_handoff::Subscribe,camera_handoff::Unsubscribe,camera_handoff::SetTargets};
+    const GakuMotionCameraObserverV1 writes{1u,sizeof(CameraWrites),camera_handoff::NativeAbi,camera_handoff::Subscribe,camera_handoff::Unsubscribe,camera_handoff::SetTargets};
     const auto writeStatus=api.registerService(api.hostContext,"gakumotion.camera-write-observer",sizeof(writes),&writes);
     if(writeStatus!=GAKU_OK)Warn("[GakuMotion] Camera observer service unavailable: %d",writeStatus);
+    const GakuMotionCameraObserverV1 render{
+        GAKU_MOTION_CAMERA_OBSERVER_VERSION, sizeof(GakuMotionCameraObserverV1),
+        camera_handoff::RenderAvailable,
+        [](GakuMotionCameraObserverFn callback, void* user) {
+            return mainThread.isMainThread(mainThread.context)
+                ? camera_handoff::SubscribeRender(callback, user) : GAKU_E_CONFLICT;
+        },
+        [](GakuMotionCameraObserverFn callback, void* user) {
+            return mainThread.isMainThread(mainThread.context)
+                ? camera_handoff::UnsubscribeRender(callback, user) : GAKU_E_CONFLICT;
+        },
+        [](void* user, void* transform, void* camera) {
+            return mainThread.isMainThread(mainThread.context)
+                ? camera_handoff::SetRenderTargets(user, transform, camera) : GAKU_E_CONFLICT;
+        },
+    };
+    const auto renderStatus = api.registerService(api.hostContext,
+        GAKU_MOTION_CAMERA_RENDER_OBSERVER_SERVICE, sizeof(render), &render);
+    if (renderStatus != GAKU_OK) Warn("[GakuMotion] Camera render observer unavailable: %d", renderStatus);
     return GAKU_OK;
 }
 // A host without the hotkey service reports GAKU_E_UNAVAILABLE instead of

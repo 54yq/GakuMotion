@@ -2,13 +2,13 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
-#include "GakuPlugin.h"
+#include "GakuMotionCameraObserver.h"
 
 // Separate from resource handoff so either feature can be switched off alone.
 namespace GakuMotion::camera_handoff {
 inline std::atomic_bool requested{false},released{false};
-inline std::atomic_bool nativeAbi{false};
-using WriteCallback=void(*)(void*,uint32_t,void*);
+inline std::atomic_bool nativeAbi{false}, renderAvailable{false};
+using WriteCallback = GakuMotionCameraObserverFn;
 inline std::mutex writeMutex;
 inline WriteCallback writeCallback{};
 inline void* writeUser{};
@@ -43,4 +43,43 @@ inline void Notify(uint32_t kind,void* target){
     {std::lock_guard<std::mutex> lock(writeMutex);callback=writeCallback;user=writeUser;}
     if(callback)callback(user,kind,target);
 }
+// The render boundary and the new service's entry points all run on Unity's
+// main thread. Setter observers retain the original ABI and subscription.
+inline WriteCallback renderCallback{};
+inline void* renderUser{};
+inline void* renderCamera{};
+inline uint32_t RenderAvailable()
+{
+    return renderAvailable.load(std::memory_order_acquire) ? 1u : 0u;
+}
+inline GakuStatus SubscribeRender(WriteCallback callback, void* user)
+{
+    if (!callback || !user) return GAKU_E_INVALID_ARGUMENT;
+    if (!IsReleased() || !RenderAvailable()) return GAKU_E_UNAVAILABLE;
+    if (renderCallback && (renderCallback != callback || renderUser != user)) return GAKU_E_CONFLICT;
+    renderCallback = callback;
+    renderUser = user;
+    return GAKU_OK;
+}
+inline GakuStatus UnsubscribeRender(WriteCallback callback, void* user)
+{
+    if (!renderCallback) return GAKU_OK;
+    if (renderCallback != callback || renderUser != user) return GAKU_E_CONFLICT;
+    renderCamera = nullptr;
+    renderCallback = nullptr;
+    renderUser = nullptr;
+    return GAKU_OK;
+}
+inline GakuStatus SetRenderTargets(void* user, void*, void* camera)
+{
+    if (!renderCallback || renderUser != user) return GAKU_E_CONFLICT;
+    renderCamera = camera;
+    return GAKU_OK;
+}
+inline void NotifyRender(void* camera)
+{
+    if (!renderCallback || !camera || camera != renderCamera || !IsReleased() || !RenderAvailable()) return;
+    renderCallback(renderUser, GAKU_MOTION_CAMERA_BEGIN_RENDER, camera);
+}
+
 }

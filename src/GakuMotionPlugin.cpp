@@ -3,6 +3,7 @@
 #endif
 #include "GkNativeSwingRenderFilter.hpp"
 #include "GakuLocalifyCameraRender.h"
+#include "GakuRenderCoordination.h"
 #include "GkCaptureGuard.hpp"
 #include "GkCaptureSafety.hpp"
 #include "GkGmlClient.hpp"
@@ -3179,28 +3180,28 @@ void MotionRuntimeReady(void*)
 		struct
 		{
 			const char* name;
-			const void* p;
+			bool bound;
 		} binds[] = {
-			{"get_localRotation", g_getRotNative},
-			{"set_localRotation", g_setRotNative},
-			{"get_rotation", g_getWorldRotNative},
-			{"set_rotation", g_setWorldRotNative},
-			{"get_localPosition", g_getPosNative},
-			{"set_localPosition", g_setPosNative},
-			{"get_position", g_getWorldPosNative},
-			{"set_position", g_setWorldPosNative},
-			{"get_childCount", g_getChildCountNative},
-			{"GetChild", g_getChildNative},
-			{"get_parent", g_getParentNative},
-			{"get_boneTransform", g_getBoneTransform},
-			{"Animator.Rebind", g_animatorRebindNative},
-			{"get_animatorController", g_getAnimatorControllerNative},
-			{"set_animatorController", g_setAnimatorControllerNative},
+			{"get_localRotation", g_getRotNative != nullptr},
+			{"set_localRotation", g_setRotNative != nullptr},
+			{"get_rotation", g_getWorldRotNative != nullptr},
+			{"set_rotation", g_setWorldRotNative != nullptr},
+			{"get_localPosition", g_getPosNative != nullptr},
+			{"set_localPosition", g_setPosNative != nullptr},
+			{"get_position", g_getWorldPosNative != nullptr},
+			{"set_position", g_setWorldPosNative != nullptr},
+			{"get_childCount", g_getChildCountNative != nullptr},
+			{"GetChild", g_getChildNative != nullptr},
+			{"get_parent", g_getParentNative != nullptr},
+			{"get_boneTransform", g_getBoneTransform != nullptr},
+			{"Animator.Rebind", g_animatorRebindNative != nullptr},
+			{"get_animatorController", g_getAnimatorControllerNative != nullptr},
+			{"set_animatorController", g_setAnimatorControllerNative != nullptr},
 		};
 		int missing = 0;
 		for (const auto& b : binds)
 		{
-			if (!b.p)
+			if (!b.bound)
 			{
 				++missing;
 				g_hostContext.logInfo("[PROBE A4] *** MISSING BINDING: %s -> writes/reads are SILENT NO-OP", b.name);
