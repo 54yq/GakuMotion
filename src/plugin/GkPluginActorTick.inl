@@ -187,6 +187,7 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 	const float elapsedMs = std::chrono::duration<float, std::milli>(now - s_lastPhysicalFrameTime).count();
 	const int unityFrame = g_faceUnityFrame ? g_faceUnityFrame() : -1;
 	const bool isNewPhysicalFrame = unityFrame >= 0 ? unityFrame != s_lastUnityFrame : elapsedMs > 2.0f;
+	if (isNewPhysicalFrame) TickPortraitExtractionOnMainThread();
 	float realDeltaTime = deltaTime;
 	if (isNewPhysicalFrame)
 	{

@@ -10,6 +10,8 @@
 #include "GakuMotion.hpp"
 #include "GkWebPanelBridge.hpp"
 #include "GkWicCover.hpp"
+#include "GakuScreenshot.h"
+#include <condition_variable>
 #include <shellapi.h>
 #include "GkLog.hpp"
 #include "GkCsharpImport.hpp"
@@ -1858,6 +1860,7 @@ static void ResetPlacementDynamicBone(void* actor)
 			GakuMotion::host::mainThread.isMainThread(GakuMotion::host::mainThread.context);
 	}
 
+#include "plugin/GkPluginPortraits.inl"
 #include "plugin/GkNativeFacePipeline.inl"
 #include "GkSceneOwnerRuntime.hpp"
 #include "GkStudioRuntime.hpp"
@@ -3119,6 +3122,7 @@ namespace {
 // Native activation: connect the loader services, publish the playback contract,
 // fill the host adapter and initialize config/audio/import. Runs before Unity
 // exists, so it must not call managed code.
+#include "plugin/GkPluginWebPanelCapture.inl"
 #include "GkWebPanelHost.inl"
 
 #include "plugin/GkPluginStageServices.inl"

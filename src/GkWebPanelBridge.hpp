@@ -24,6 +24,8 @@
 
 #include "../include/GakuWebPanel.h"
 #include "GakuMotion.hpp"
+#include "GkPortraitCache.hpp"
+#include "GkWicCover.hpp"
 #include "GkLiveActorPropPolicy.hpp"
 #include "GkJsonLite.hpp"
 
@@ -159,6 +161,26 @@ namespace GakuMotion::webpanel
 		std::string codec, title, artist, album, coverDataUri;
 	};
 
+	struct ScreenshotCapabilitiesView
+	{
+		bool available{false};
+		bool runtimeReady{false};
+		bool cameraAvailable{false};
+		uint32_t windowWidth{0};
+		uint32_t windowHeight{0};
+		std::string notice;
+	};
+
+	struct ScreenshotCaptureView
+	{
+		bool ok{false};
+		uint32_t width{0};
+		uint32_t height{0};
+		std::string dataUri;
+		std::string error;
+	};
+
+
 	struct HostHooks
 	{
 		// Ordered asset-directory candidates supplied by the plugin (the plugin
@@ -180,6 +202,9 @@ namespace GakuMotion::webpanel
 		std::function<std::string(const std::string&)> readImagePreviewDataUri;
 		std::function<GakuStatus(const std::string&, std::string&)> setAudioEffectPreset;
 		std::function<AudioEffectState()> getAudioEffectsState;
+		std::function<bool(const std::string&, std::string&, bool&)> getActorPortraitDataUri;
+		std::function<ScreenshotCapabilitiesView()> getScreenshotCapabilities;
+		std::function<ScreenshotCaptureView()> captureScreenshot;
 		std::string pluginVersion{"0.1.1"};
 	};
 
@@ -216,7 +241,7 @@ namespace GakuMotion::webpanel
 		"library.refresh", "library.select", "library.delete", "library.openFolder",
 		"library.import", "library.probeFiles", "library.findSiblingMedia", "library.startEdit",
 		"library.probeAudio", "library.getCover", "library.setCover", "library.readImagePreview", "audioEffect.set", "clock.setRunMode", "clock.configure",
-		"actors.selectTarget",
+		"actors.selectTarget", "actors.getPortrait", "screenshot.capabilities", "screenshot.capture",
 		"formation.get", "formation.selectSlot", "formation.swapSlots", "formation.setSlotOffset",
 		"formation.resetSlotOffset", "formation.saveSlotOffset", "formation.setSlotSource",
 		"studio.get", "studio.set", "studio.setLighting", "studio.setVideo", "studio.reset",
@@ -674,6 +699,9 @@ namespace GakuMotion::webpanel
 			if (method == "audioEffect.set") return AudioEffectSet(params);
 			if (method == "clock.setRunMode") return ClockSetRunMode(params);
 			if (method == "clock.configure") return ClockConfigure(params);
+			if (method == "screenshot.capabilities") return ScreenshotCapabilitiesMethod();
+			if (method == "screenshot.capture") return ScreenshotCaptureMethod();
+			if (method == "actors.getPortrait") return ActorsGetPortrait(params);
 			if (method == "actors.selectTarget")
 			{
 				int64_t token = 0, epoch = -1;
@@ -1225,6 +1253,7 @@ namespace GakuMotion::webpanel
 #include "GkWebPanelFork.inl"
 #include "web/GkBridgeFormationStudio.inl"
 #include "web/GkBridgeClockAudio.inl"
+#include "web/GkBridgeCaptureMedia.inl"
 
 		CmdResult StageToggleNode(const jsonlite::Value& params)
 		{

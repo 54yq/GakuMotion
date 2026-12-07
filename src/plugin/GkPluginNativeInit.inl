@@ -115,6 +115,7 @@ bool InitializeMotion()
 	{
 		GM_INFO("[GakuMotion][MouthSource] track=%s status=%s", directory, status);
 	};
+	g_portraitCache.Configure(selected.configs, WidePathToNarrow(g_hostContext.gameRoot));
 	core.fnActiveAudioEffectId = [] { return g_audioPlugin.Available() ? g_audioPlugin.ActivePresetId() : std::string("off"); };
 	g_audioPlugin.SetConfigRoot(GakuMotion::MotionPathFromUtf8(selected.configs));
 	core.Initialize(localRoot, &selected);

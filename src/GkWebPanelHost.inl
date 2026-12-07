@@ -431,6 +431,11 @@
 				out.presets.push_back({preset.id, preset.name, preset.category, preset.description});
 			return out;
 		};
+		hooks.getScreenshotCapabilities = WebPanelGetScreenshotCapabilities;
+		hooks.captureScreenshot = WebPanelCaptureScreenshot;
+		hooks.getActorPortraitDataUri = [](const std::string& character, std::string& uri, bool& cached) {
+			return g_portraitCache.QueryOrEnqueue(character, uri, cached);
+		};
 		hooks.pluginVersion = kPluginVersion;
 		return hooks;
 	}
