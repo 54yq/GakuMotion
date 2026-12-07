@@ -804,6 +804,9 @@ GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 	const auto clockPublished = PublishClockApi();
 	if (clockPublished != GAKU_OK)
 		MotionLogWarn("[GakuMotion] Clock service unavailable (%d).", clockPublished);
+	const auto equipmentPublished = LiveEquipmentRuntime::Publish();
+	if (equipmentPublished != GAKU_OK)
+		MotionLogWarn("[GakuMotion] Live equipment service unavailable (%d).", equipmentPublished);
 	const auto stagePublished = PublishStageStateApi();
 	if (stagePublished != GAKU_OK)
 		MotionLogWarn("[GakuMotion] Stage state service unavailable (%d).", stagePublished);
@@ -894,6 +897,8 @@ void MotionTick(void*, float)
 			RefreshProtectedContext();
 			auto& core = GakuMotion::Core::Instance();
 			std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
+			phase = "live-equipment";
+			LiveEquipmentRuntime::Tick();
 			phase = "photography-probe";
 			TickPhotographyEnsemble(core, g_faceUnityFrame ? g_faceUnityFrame() : -1);
 			phase = "refresh-actors";

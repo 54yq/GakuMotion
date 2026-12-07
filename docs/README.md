@@ -18,6 +18,7 @@
 | 开发宿主插件 | [GakuLoader 插件指南](https://github.com/Gaku-Mod-Tools/GakuLoader/blob/main/docs/PLUGIN_DEVELOPMENT.md) |
 | 使用实验性多人舞台 | [摄影多人舞台](ENSEMBLE_STAGE_V1.md) |
 | 配置实验性布光与视频 | [Stage Studio](STAGE_STUDIO.md) |
+| 控制 Live 舞台设备并导出 QLC+ 配置 | [Live 原生设备](NATIVE_LIVE_EQUIPMENT.md) |
 | 查看组件许可 | [第三方通知](../THIRD_PARTY_NOTICES.md) |
 
 ## 源码维护

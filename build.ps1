@@ -20,7 +20,7 @@ if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
     $OutputRoot = Join-Path $repo 'build'
 }
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
-$runtimeInputs = @('GakuMotion.vcxproj', 'src/GakuMotionPlugin.cpp',
+$runtimeInputs = @('GakuMotion.vcxproj', 'src/GakuMotionPlugin.cpp', 'src/GkArtNet.cpp',
     'deps/KineTexture/src/KineTexture/Math.hpp')
 if ($LegacyImGui) {
     $runtimeInputs += 'deps/imgui/imgui.cpp'
@@ -90,7 +90,7 @@ if ($Target -eq 'Runtime' -or $Target -eq 'All') {
         $nativeObjects = Join-Path $OutputRoot 'obj\native'
         New-Item -ItemType Directory -Path $nativeOutput,$nativeObjects -Force | Out-Null
         $compiler = Join-Path $msvc.FullName 'bin\Hostx64\x64\cl.exe'
-        $sources = @('src/GakuMotionPlugin.cpp', 'include/minhook/src/buffer.c',
+        $sources = @('src/GakuMotionPlugin.cpp', 'src/GkArtNet.cpp', 'include/minhook/src/buffer.c',
             'include/minhook/src/hook.c', 'include/minhook/src/trampoline.c',
             'include/minhook/src/hde/hde32.c', 'include/minhook/src/hde/hde64.c')
         $imguiArgs = @()
@@ -104,7 +104,7 @@ if ($Target -eq 'Runtime' -or $Target -eq 'All') {
             '/DWIN32', '/DNDEBUG', '/D_WINDOWS', '/D_USRDLL',
             "/I$(Join-Path $repo 'include')", "/I$(Join-Path $repo 'src')",
             "/I$(Join-Path $repo 'deps/KineTexture/src')") + $imguiArgs + @(
-            "/Fo$nativeObjects\") + $sources + @('winmm.lib', 'user32.lib', 'comdlg32.lib', 'windowscodecs.lib', 'ole32.lib', 'bcrypt.lib',
+            "/Fo$nativeObjects\") + $sources + @('winmm.lib', 'user32.lib', 'comdlg32.lib', 'windowscodecs.lib', 'ole32.lib', 'bcrypt.lib', 'ws2_32.lib',
             '/link', "/OUT:$(Join-Path $nativeOutput 'GakuMotion.dll')", '/SUBSYSTEM:WINDOWS', '/OPT:REF', '/OPT:ICF')
         & $compiler @args
         if ($LASTEXITCODE -ne 0) { throw ('Portable runtime build failed: ' + $LASTEXITCODE) }
