@@ -161,6 +161,7 @@ namespace GakuMotion
 	enum class CameraMode : int { Track = 0, Hold = 1, Follow = 2 };
 	enum class FollowBehavior : int { LookAt = 0, FollowMove = 1 };
 	enum class CameraFollowTarget : int { Hips = 0, Chest = 1, Head = 2 };
+	enum class StudioFocusMode : int { Native = 0, Eyes = 1, Head = 2, FixedDistance = 3 };
 
 	inline const char* CameraFollowTargetName(CameraFollowTarget target)
 	{
@@ -221,6 +222,9 @@ namespace GakuMotion
 		CameraMode mode{CameraMode::Track};
 		FollowBehavior followBehavior{FollowBehavior::FollowMove};
 		CameraFollowTarget followTarget{CameraFollowTarget::Hips};
+		int followSlotIndex{-1};
+		StudioFocusMode studioFocusMode{StudioFocusMode::Eyes};
+		float studioFocusDistance{2.0f};
 		bool followActor{false}; // also translate the VMD path with the selected actor
 		bool followPlacementYaw{false}; // rotate the camera with the primary actor placement yaw
 		bool limitToScene{false};
@@ -268,7 +272,9 @@ namespace GakuMotion
 			const int modeValue = static_cast<int>(mode);
 			const int followBehaviorValue = static_cast<int>(followBehavior);
 			return modeValue >= 0 && modeValue <= 2 && followBehaviorValue >= 0 && followBehaviorValue <= 1 &&
-				CameraFollowTargetBoneId(followTarget) >= 0 &&
+				CameraFollowTargetBoneId(followTarget) >= 0 && followSlotIndex >= -1 &&
+				studioFocusMode >= StudioFocusMode::Native && studioFocusMode <= StudioFocusMode::FixedDistance &&
+				std::isfinite(studioFocusDistance) && studioFocusDistance >= 0.05f && studioFocusDistance <= 100.0f &&
 				CameraFinite(boundsMin) && CameraFinite(boundsMax) &&
 				boundsMin.x <= boundsMax.x && boundsMin.y <= boundsMax.y && boundsMin.z <= boundsMax.z &&
 				CameraFinite(followOffset) && CameraFinite(targetOffset) &&
@@ -293,6 +299,8 @@ namespace GakuMotion
 			auto same = [](Vector3 a, Vector3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
 			return enabled == b.enabled && mode == b.mode && followBehavior == b.followBehavior && followTarget == b.followTarget &&
 				followActor == b.followActor && followPlacementYaw == b.followPlacementYaw &&
+				followSlotIndex == b.followSlotIndex && studioFocusMode == b.studioFocusMode &&
+				std::fabs(studioFocusDistance - b.studioFocusDistance) < 1e-4f &&
 				limitToScene == b.limitToScene && same(boundsMin, b.boundsMin) && same(boundsMax, b.boundsMax) &&
 				same(followOffset, b.followOffset) && same(targetOffset, b.targetOffset) &&
 				same(vmdOffset, b.vmdOffset) && vmdRangeScale == b.vmdRangeScale &&

@@ -35,6 +35,8 @@
 #include <fstream>
 #include <sstream>
 #include <filesystem>
+#include <shared_mutex>
+#include <mutex>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -648,6 +650,12 @@ namespace GakuMotion::jsonlite
 	// -----------------------------------------------------------------------------
 	// 3. 便捷入口
 	// -----------------------------------------------------------------------------
+	inline std::shared_mutex& JsonFileCommitMutex()
+	{
+		static std::shared_mutex mutex;
+		return mutex;
+	}
+
 	inline bool ParseText(const std::string& text, Value& out, std::string& error)
 	{
 		Parser parser(text);
@@ -656,6 +664,7 @@ namespace GakuMotion::jsonlite
 
 	inline bool ParseFile(const std::string& path, Value& out, std::string& error)
 	{
+		std::shared_lock commitReadLock(JsonFileCommitMutex());
 		const std::filesystem::path filePath(std::u8string(path.begin(), path.end()));
 #ifdef _WIN32
 		std::string text;

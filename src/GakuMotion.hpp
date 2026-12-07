@@ -22,6 +22,7 @@
 #include "GkDataLayout.hpp"
 #include "GkVisualHandoff.hpp"
 #include "GkCameraHandoff.hpp"
+#include "GkControlRequests.hpp"
 #include "GkLibraryTempo.hpp"
 
 #include <cstdarg>
@@ -38,6 +39,7 @@
 
 namespace GakuMotion
 {
+	namespace control_v0 = control::v0;
 	// -----------------------------------------------------------------------------
 	// 日志格式化小工具（避免在 Core 各处重复写 snprintf 样板）
 	// -----------------------------------------------------------------------------
@@ -582,7 +584,7 @@ namespace GakuMotion
 			MountCustomStage, UnloadCustomStage, RestoreCameraSkybox,
 			SeekFrame, StepFrame, ReloadMotion, DeleteFiles, StageLoadReplacement, SelectTarget, SetActorPropHidden, SetActorModelHidden, InitializeBeforeMotion,
 			AddLibraryFolder, RemoveLibraryFolder, SetEnsembleFollower, ReorderEnsembleFollowers, ClearEnsembleFollower, EnsemblePosition, EnsembleYaw, FollowerArm, SceneArm, AlignEnsemble, AutoAssignEnsemble, SaveEnsemblePreset, ApplyEnsemblePreset,
-			LiveLightingPreference, FaceCamera
+			LiveLightingPreference, FaceCamera, Control
 		};
 
 		std::atomic<int> guiPhysicsBackend{2};
@@ -611,12 +613,50 @@ namespace GakuMotion
 			int64_t frame{0};
 			uint64_t loadedGeneration{0}, sceneSession{0}, libraryRevision{0};
 			uint64_t actorToken{0}, actorEpoch{0};
+			control_v0::Command controlCommand{};
+			uint64_t controlTicket{0};
 			std::vector<uint64_t> formationTokens, formationGenerations;
 		};
 
 		std::mutex guiCommandMutex;
 		std::recursive_mutex stateMutex; // Host LateUpdate and render share this guard.
 		std::deque<GuiCommand> guiCommands;
+		control_v0::Requests controlRequests;
+		bool controlActive{false};
+		uint64_t controlSession{1}, controlObservedInjectionSession{0};
+#include "GkControlCore.inl"
+
+		bool SceneNodesAllowed() const
+		{
+			return controlActive && initialized && currentActor && !captureSuspended &&
+				InjectionAllowed() && !stageStoppedByTransport && player.state != PlaybackState::Stopped;
+		}
+
+		void RefreshSceneNodes()
+		{
+			std::lock_guard<std::recursive_mutex> lock(stateMutex);
+			stageManager.RefreshSceneNodes(SceneNodesAllowed());
+		}
+
+		scene_nodes::v1::Status AcquireSceneNodes(uint64_t revision, uint64_t* lease)
+		{
+			if (lease) *lease = 0;
+			std::lock_guard<std::recursive_mutex> lock(stateMutex);
+			if (!controlActive) return scene_nodes::v1::Status::Unavailable;
+			if (captureSuspended || !InjectionAllowed()) return scene_nodes::v1::Status::Protected;
+			if (!SceneNodesAllowed()) return scene_nodes::v1::Status::NotReady;
+			if (!PrepareInjection()) return scene_nodes::v1::Status::Protected;
+			return stageManager.AcquireSceneNodes(revision, lease);
+		}
+
+		scene_nodes::v1::Status ApplySceneNodes(uint64_t lease, uint64_t revision, uint32_t count, const scene_nodes::v1::Visibility* values)
+		{
+			std::lock_guard<std::recursive_mutex> lock(stateMutex);
+			if (!controlActive) return scene_nodes::v1::Status::Unavailable;
+			if (captureSuspended || !InjectionAllowed()) return scene_nodes::v1::Status::Protected;
+			if (!SceneNodesAllowed()) return scene_nodes::v1::Status::NotReady;
+			return stageManager.ApplySceneNodes(lease, revision, count, values);
+		}
 
 		void QueueGui(GuiCommand cmd)
 		{
@@ -765,6 +805,23 @@ namespace GakuMotion
 			}
 			if (!SetInitialYaw(*yaw)) return false;
 			facingNotice = "已让角色正面朝向当前镜头（朝向修正 " + jsonlite::FormatNumber(player.controller.initialYawDegrees, 1) + "°）";
+			return true;
+		}
+
+		bool ApplyCameraSettings(const GakuMotion::CameraSettings& settings, bool persistMode)
+		{
+			if (!settings.IsValid()) return false;
+			const auto prevMode = camera.settings.mode;
+			const auto prevBehavior = camera.settings.followBehavior;
+			const bool prevEnabled = camera.settings.enabled;
+			if (camera.settings.followGroupCenter != settings.followGroupCenter ||
+				camera.settings.followSlotIndex != settings.followSlotIndex) camera.Release();
+			camera.settings = settings;
+			if (!camera.settings.enabled) camera.Release();
+			camera.Publish();
+			if (persistMode && (prevEnabled != settings.enabled || prevMode != settings.mode || prevBehavior != settings.followBehavior) &&
+				!configRoot.empty() && std::filesystem::exists(MotionPathFromUtf8(configRoot + "/camera.json")))
+				SaveCameraSettings();
 			return true;
 		}
 
@@ -1079,21 +1136,10 @@ namespace GakuMotion
 				case GuiAction::Import: StartImport(cmd.import);
 					break;
 				case GuiAction::CameraSettings:
-					if (cmd.cameraSettings.IsValid())
-					{
-						const auto prevMode = camera.settings.mode;
-						const auto prevBehavior = camera.settings.followBehavior;
-						const bool prevEnabled = camera.settings.enabled;
-						if (camera.settings.followGroupCenter != cmd.cameraSettings.followGroupCenter) camera.Release();
-						camera.settings = cmd.cameraSettings;
-						if (!camera.settings.enabled) camera.Release();
-						camera.Publish();
-						if ((prevEnabled != cmd.cameraSettings.enabled || prevMode != cmd.cameraSettings.mode || prevBehavior != cmd.cameraSettings.followBehavior) &&
-							!configRoot.empty() && std::filesystem::exists(MotionPathFromUtf8(configRoot + "/camera.json")))
-						{
-							SaveCameraSettings();
-						}
-					}
+					ApplyCameraSettings(cmd.cameraSettings, true);
+					break;
+				case GuiAction::Control:
+					CompleteControlCommand(cmd);
 					break;
 				case GuiAction::SaveCameraSettings: SaveCameraSettings();
 					break;

@@ -23,6 +23,7 @@
 #include <limits>
 #include "GkStageCleanup.hpp"
 #include "GkStageLoadPolicy.hpp"
+#include "GakuMotionSceneNodes.h"
 #include "GkStageLighting.hpp"
 
 namespace GakuMotion
@@ -152,6 +153,10 @@ namespace GakuMotion
 		using CameraGetClearFlagsFn = int (*)(void* camera);
 		using CameraSetBgColorFn = void (*)(void* camera, const float* color);
 		using CameraGetBgColorFn = void (*)(void* camera, float* outColor);
+		using CameraGetFarClipFn = float (*)(void* camera);
+		using CameraSetFarClipFn = bool (*)(void* camera, float farClip);
+		using CameraTryGetOcclusionFn = bool (*)(void* camera, bool& occlusion);
+		using CameraSetOcclusionFn = bool (*)(void* camera, bool occlusion);
 		using SetAmbientLightFn = void (*)(const float* color);
 		using GetTransformParentFn = void* (*)(void* transform);
 		using GetTransformChildCountFn = int (*)(void* transform);
@@ -176,6 +181,10 @@ namespace GakuMotion
 		CameraGetClearFlagsFn fnCameraGetClearFlags{nullptr};
 		CameraSetBgColorFn fnCameraSetBgColor{nullptr};
 		CameraGetBgColorFn fnCameraGetBgColor{nullptr};
+		CameraGetFarClipFn fnCameraGetFarClip{nullptr};
+		CameraSetFarClipFn fnCameraSetFarClip{nullptr};
+		CameraTryGetOcclusionFn fnCameraTryGetOcclusion{nullptr};
+		CameraSetOcclusionFn fnCameraSetOcclusion{nullptr};
 		SetAmbientLightFn fnSetAmbientLight{nullptr};
 		GetTransformParentFn fnGetParent{nullptr};
 		GetTransformChildCountFn fnGetChildCount{nullptr};
@@ -241,6 +250,14 @@ namespace GakuMotion
 		bool visibilityRefreshRequested{true};
 		int savedClearFlags{1};
 		float savedBgColor[4]{0.0f, 0.0f, 0.0f, 1.0f};
+		bool cameraRangeSaved{false};
+		bool cameraRangeConfirmed{false};
+		void* rangeCameraToken{nullptr};
+		float savedFarClip{0.0f};
+		float appliedFarClip{0.0f};
+		bool farClipModified{false};
+		bool savedOcclusion{false};
+		bool occlusionModified{false};
 
 		// 官方 / 自定义舞台挂载运行时状态
 		std::string mountedStageKey;
@@ -255,12 +272,59 @@ namespace GakuMotion
 
 		StageManager() = default;
 
+#include "GkSceneNodes.inl"
+
 		std::string GetLoadReplacementKey() const
 		{
 			std::lock_guard<std::mutex> lock(stageMutex);
 			if (settings.liveLighting.mode == stage_light::Mode::SongTimeline)
 				if (auto song = native_live::catalog.Find(settings.liveLighting.songKey)) return song->stage;
 			return settings.loadReplacementKey;
+		}
+
+		struct CameraRangeRequest
+		{
+			bool active{false};
+			float targetDistance{0.0f};
+			bool disableOcclusion{false};
+		};
+
+		static CameraRangeRequest EvaluateCameraRangeRequest(
+			bool hasMountedStage, bool hideBackgroundOrNodes, bool cameraOwned, float anchorDist) noexcept
+		{
+			if (!hasMountedStage && !hideBackgroundOrNodes && !cameraOwned) return {};
+			float targetDistance = 0.0f;
+			if ((hasMountedStage || cameraOwned) && std::isfinite(anchorDist) && anchorDist >= 0.0f)
+			{
+				targetDistance = (hasMountedStage ? 120.0f : 0.0f) + anchorDist + 10.0f;
+			}
+			// Unity's baked Umbra occlusion culling still culls actors/sub-meshes
+			// when background GameObjects are deactivated or when a VMD/Follow
+			// camera moves behind baked room boundaries at close range (<25m).
+			return {true, targetDistance, true};
+		}
+
+		void ReadCameraRangeInputs(bool& hasMountedStage, bool& hideBackgroundOrNodes,
+			float& stagePosX, float& stageFloorY, float& stagePosZ) const
+		{
+			std::lock_guard<std::mutex> lock(stageMutex);
+			hasMountedStage = !mountedStageKey.empty();
+			hideBackgroundOrNodes = hasMountedStage || sceneNodesLease_ != 0 || sceneNodesRestorePending_ ||
+				settings.hideBackground || backgroundCurrentlyHidden;
+			if (!hideBackgroundOrNodes)
+			{
+				for (const auto& c : candidates)
+				{
+					if (c.userMuted || (c.injectionTouched && !c.currentlyActive))
+					{
+						hideBackgroundOrNodes = true;
+						break;
+					}
+				}
+			}
+			stagePosX = settings.stagePosXOffset;
+			stageFloorY = settings.stageFloorYOffset;
+			stagePosZ = settings.stagePosZOffset;
 		}
 
 		float ReadFloorYOffset() const
@@ -272,11 +336,12 @@ namespace GakuMotion
 		bool HasCustomizations() const
 		{
 			std::lock_guard<std::mutex> lock(stageMutex);
-			if (settings.hideBackground || settings.greenScreenActive || settings.overrideCameraClear ||
+			if (sceneNodesLease_ || sceneNodesRestorePending_ || settings.hideBackground || settings.greenScreenActive || settings.overrideCameraClear ||
 				settings.liveLighting.mode != stage_light::Mode::Native ||
 				!settings.lightingEffectsEnabled || settings.customNodeControl ||
 				!settings.customStageKey.empty() || !mountedStageKey.empty() || stageLoadRequested ||
-				stageUnloadRequested || backgroundCurrentlyHidden || !lightingCurrentlyEnabled || cameraStateSaved) return true;
+				stageUnloadRequested || backgroundCurrentlyHidden || !lightingCurrentlyEnabled || cameraStateSaved ||
+				cameraRangeSaved) return true;
 			for (const auto& c : candidates) if (c.injectionTouched || c.userMuted || c.currentlyActive != c.originalActive) return true;
 			return false;
 		}
@@ -293,7 +358,12 @@ namespace GakuMotion
 			}
 			if (enabled && !injectionEnabled) visibilityRefreshRequested = true;
 			injectionEnabled = enabled;
-			if (!enabled) suspensionRestored = RestoreForSuspension(camera);
+			if (!enabled)
+			{
+				sceneNodesAllowed_ = false;
+				sceneNodesReady_ = false;
+				suspensionRestored = RestoreForSuspension(camera);
+			}
 			return enabled || suspensionRestored;
 		}
 
@@ -317,6 +387,7 @@ namespace GakuMotion
 		void ApplySettings(const StageSettings& newSettings)
 		{
 			std::lock_guard<std::mutex> lock(stageMutex);
+			if (newSettings != settings && SceneNodesWriterBusy()) return;
 			StageSettings sanitized = newSettings;
 			sanitized.liveLighting = stage_light::Sanitize(sanitized.liveLighting);
 			const bool invalidReplacement = !sanitized.loadReplacementKey.empty() &&
@@ -414,6 +485,7 @@ namespace GakuMotion
 		void RequestMountStage(const std::string& stageKey)
 		{
 			std::lock_guard<std::mutex> lock(stageMutex);
+			if (SceneNodesWriterBusy()) return;
 			if (stageKey.empty()) return;
 			stageMountFailed = false;
 			settings.hideBackground = true;
@@ -431,6 +503,7 @@ namespace GakuMotion
 		void RequestUnloadStage()
 		{
 			std::lock_guard<std::mutex> lock(stageMutex);
+			if (SceneNodesWriterBusy()) return;
 			stageUnloadRequested = true;
 			stageMountFailed = false;
 			settings.customStageKey.clear();
@@ -448,6 +521,7 @@ namespace GakuMotion
 		void ApplyPreset(int presetIndex)
 		{
 			std::lock_guard<std::mutex> lock(stageMutex);
+			if (SceneNodesWriterBusy()) return;
 			if (presetIndex < 0 || presetIndex >= kStagePresetCount) return;
 			stageMountFailed = false;
 			settings.selectedPresetIndex = presetIndex;
@@ -505,6 +579,7 @@ namespace GakuMotion
 		void ToggleCandidate(int index, bool active)
 		{
 			std::lock_guard<std::mutex> lock(stageMutex);
+			if (SceneNodesWriterBusy()) return;
 			if (index < 0 || index >= static_cast<int>(candidates.size())) return;
 			if (!injectionEnabled && !settings.customNodeControl) return;
 			StageAccessScope access(api);
@@ -545,6 +620,7 @@ namespace GakuMotion
 		void RescanCandidates(void* activeActor)
 		{
 			std::lock_guard<std::mutex> lock(stageMutex);
+			if (SceneNodesWriterBusy()) return;
 			if (!suspensionRestored) return;
 			candidatesDiscovered = false;
 			DiscoverCandidates(activeActor, currentSceneName);
@@ -553,6 +629,8 @@ namespace GakuMotion
 		void AbandonScene()
 		{
 			std::lock_guard<std::mutex> lock(stageMutex);
+			InvalidateSceneNodesLocked();
+			sceneNodesAllowed_ = false;
 			// The bridge restores only fresh matching component identities, including
 			// an old additive scene that remains loaded after its presenter changes.
 			if (api.fnRestoreStageLighting && !api.fnRestoreStageLighting())
@@ -566,6 +644,14 @@ namespace GakuMotion
 			cameraOriginalStateConfirmed = false;
 			savedCameraToken = nullptr;
 			cameraRestoreRequested = false;
+			cameraRangeSaved = false;
+			cameraRangeConfirmed = false;
+			rangeCameraToken = nullptr;
+			savedFarClip = 0.0f;
+			appliedFarClip = 0.0f;
+			farClipModified = false;
+			savedOcclusion = false;
+			occlusionModified = false;
 			currentSceneName.clear();
 			mountedStageKey.clear();
 			pendingStageKey.clear();
@@ -584,6 +670,8 @@ namespace GakuMotion
 		void ReleaseCurrentSceneOverrides()
 		{
 			std::lock_guard<std::mutex> lock(stageMutex);
+			const auto nodeRestore = RestoreSceneNodesLeaseLocked();
+			if (nodeRestore != SceneNodesStatus::Ok && nodeRestore != SceneNodesStatus::StaleCatalog) return;
 			if (api.fnRestoreStageLighting) api.fnRestoreStageLighting();
 			StageAccessScope access(api);
 			if (!access.ready || !api.fnSetActive) return;
@@ -606,6 +694,109 @@ namespace GakuMotion
 			{
 				ApplyCameraClearFlags(camera, false);
 				cameraRestoreRequested = false;
+			}
+		}
+
+		// Unity main thread only. Expands farClipPlane when below targetDistance
+		// and optionally disables occlusion culling for mounted stages or distant
+		// camera positions, restoring both cleanly on stop/capture/exit.
+		void SyncCameraRange(void* camera, bool active, float targetDistance, bool disableOcclusion)
+		{
+			std::lock_guard<std::mutex> lock(stageMutex);
+			if (!active)
+			{
+				if (cameraRangeSaved)
+				{
+					suspensionRestored = RestoreCameraRangeLocked(camera) && suspensionRestored;
+				}
+				return;
+			}
+			if (!camera && api.fnCameraGetMain) camera = api.fnCameraGetMain();
+			if (!camera) return;
+			if (cameraRangeSaved && camera != rangeCameraToken)
+			{
+				if (!RestoreCameraRangeLocked(nullptr)) return;
+			}
+			if (!cameraRangeSaved)
+			{
+				rangeCameraToken = camera;
+				const bool farAvail = api.fnCameraGetFarClip && api.fnCameraSetFarClip;
+				const bool occAvail = api.fnCameraTryGetOcclusion && api.fnCameraSetOcclusion;
+				if (!farAvail && !occAvail)
+				{
+					rangeCameraToken = nullptr;
+					return;
+				}
+				savedFarClip = farAvail ? api.fnCameraGetFarClip(camera) : 0.0f;
+				savedOcclusion = false;
+				const bool occRead = occAvail && api.fnCameraTryGetOcclusion(camera, savedOcclusion);
+				cameraRangeConfirmed = (!farAvail || (std::isfinite(savedFarClip) && savedFarClip > 0.0f)) &&
+					(!occAvail || occRead);
+				if (!cameraRangeConfirmed)
+				{
+					rangeCameraToken = nullptr;
+					savedFarClip = 0.0f;
+					savedOcclusion = false;
+					return;
+				}
+				cameraRangeSaved = true;
+			}
+			if (!cameraRangeConfirmed || camera != rangeCameraToken) return;
+
+			if (api.fnCameraGetFarClip && api.fnCameraSetFarClip &&
+				std::isfinite(targetDistance) && targetDistance > 0.0f)
+			{
+				const float currentFar = api.fnCameraGetFarClip(camera);
+				if (std::isfinite(currentFar) && currentFar > 0.0f && currentFar < targetDistance)
+				{
+					if (!farClipModified || std::fabs(currentFar - appliedFarClip) > 0.01f)
+						savedFarClip = currentFar;
+					const float expanded = std::ceil((targetDistance + 10.0f) / 10.0f) * 10.0f;
+					if (api.fnCameraSetFarClip(camera, expanded))
+					{
+						const float readback = api.fnCameraGetFarClip(camera);
+						if (std::isfinite(readback) && std::fabs(readback - expanded) < 0.01f)
+						{
+							appliedFarClip = expanded;
+							farClipModified = true;
+						}
+					}
+				}
+			}
+			if (disableOcclusion && api.fnCameraTryGetOcclusion && api.fnCameraSetOcclusion)
+			{
+				bool occlusion = false;
+				if (api.fnCameraTryGetOcclusion(camera, occlusion) && occlusion)
+				{
+					if (api.fnCameraSetOcclusion(camera, false))
+					{
+						bool readback = true;
+						if (api.fnCameraTryGetOcclusion(camera, readback) && !readback)
+						{
+							savedOcclusion = true;
+							occlusionModified = true;
+						}
+					}
+				}
+			}
+			else if (!disableOcclusion && occlusionModified)
+			{
+				bool actual = !savedOcclusion;
+				if (api.fnCameraTryGetOcclusion && api.fnCameraSetOcclusion &&
+					api.fnCameraSetOcclusion(camera, savedOcclusion) &&
+					api.fnCameraTryGetOcclusion(camera, actual) && actual == savedOcclusion)
+				{
+					savedOcclusion = false;
+					occlusionModified = false;
+				}
+			}
+			if (!farClipModified && !occlusionModified)
+			{
+				cameraRangeSaved = false;
+				cameraRangeConfirmed = false;
+				rangeCameraToken = nullptr;
+				savedFarClip = 0.0f;
+				savedOcclusion = false;
 			}
 		}
 
@@ -1001,6 +1192,7 @@ namespace GakuMotion
 		{
 			if (settings.customNodeControl) return true;
 			if (!injectionEnabled) return false;
+			if (sceneNodesRestorePending_) return false;
 			StageAccessScope access(api);
 			if (!access.ready || !api.fnSetActive) return false;
 			if (!candidatesDiscovered) DiscoverCandidates(nullptr, currentSceneName);
@@ -1010,6 +1202,7 @@ namespace GakuMotion
 			for (auto& c : candidates)
 			{
 				if (!c.gameObject) continue;
+				if (SceneNodesOwnsCandidate(c)) continue;
 				if (api.fnIsMountedStageObject && api.fnIsMountedStageObject(c.gameObject)) continue;
 				if (c.isColliderLocked || c.isLightingRoot || c.isLightingNode) continue; // 碰撞与光影节点不随背景隐藏被关闭
 				if (IsActorOrProtectedNode(c.name)) continue;
@@ -1104,6 +1297,8 @@ namespace GakuMotion
 	private:
 		bool RestoreForSuspension(void* camera)
 		{
+			const auto nodeRestore = RestoreSceneNodesLeaseLocked();
+			if (nodeRestore != SceneNodesStatus::Ok && nodeRestore != SceneNodesStatus::StaleCatalog) return false;
 			bool complete = !api.fnRestoreStageLighting || api.fnRestoreStageLighting();
 			lightingStatusNotice = complete ? "灯光已释放，保持原生状态" : "灯光恢复待重试";
 			bool hasChangedCandidates = false;
@@ -1147,6 +1342,10 @@ namespace GakuMotion
 					else complete = false;
 				}
 			}
+			if (cameraRangeSaved)
+			{
+				if (!RestoreCameraRangeLocked(camera)) complete = false;
+			}
 			if (!mountedStageKey.empty())
 			{
 				if (!api.fnSetMountedStageActive || !api.fnSetMountedStageActive(false)) complete = false;
@@ -1154,6 +1353,49 @@ namespace GakuMotion
 			if (complete) { backgroundCurrentlyHidden = false; lightingCurrentlyEnabled = true; }
 			visibilityRefreshRequested = true;
 			return complete;
+		}
+
+		bool RestoreCameraRangeLocked(void* camera)
+		{
+			if (!cameraRangeSaved) return true;
+			if (!camera && api.fnCameraGetMain) camera = api.fnCameraGetMain();
+			if (!cameraRangeConfirmed || !camera || camera != rangeCameraToken) return false;
+			bool ok = true;
+			if (farClipModified)
+			{
+				if (!api.fnCameraGetFarClip || !api.fnCameraSetFarClip ||
+					!api.fnCameraSetFarClip(camera, savedFarClip))
+				{
+					ok = false;
+				}
+				else
+				{
+					const float actual = api.fnCameraGetFarClip(camera);
+					if (!std::isfinite(actual) || std::fabs(actual - savedFarClip) > 0.01f) ok = false;
+				}
+			}
+			if (occlusionModified)
+			{
+				bool actual = !savedOcclusion;
+				if (!api.fnCameraTryGetOcclusion || !api.fnCameraSetOcclusion ||
+					!api.fnCameraSetOcclusion(camera, savedOcclusion) ||
+					!api.fnCameraTryGetOcclusion(camera, actual) || actual != savedOcclusion)
+				{
+					ok = false;
+				}
+			}
+			if (ok)
+			{
+				cameraRangeSaved = false;
+				cameraRangeConfirmed = false;
+				rangeCameraToken = nullptr;
+				savedFarClip = 0.0f;
+				appliedFarClip = 0.0f;
+				farClipModified = false;
+				savedOcclusion = false;
+				occlusionModified = false;
+			}
+			return ok;
 		}
 
 		void ApplyCameraClearFlags(void* camera, bool activateChroma)
