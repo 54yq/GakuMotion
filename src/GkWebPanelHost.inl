@@ -447,8 +447,8 @@
 		hooks.probeAudio = WebPanelProbeAudio;
 		hooks.getTrackCoverDataUri = WebPanelGetTrackCoverDataUri;
 		hooks.readImagePreviewDataUri = WebPanelReadImagePreviewDataUri;
-		hooks.setAudioEffectPreset = [](const std::string& id, std::string& error) -> GakuStatus {
-			return g_audioPlugin.SetActivePreset(id, &error) ? GAKU_OK : GAKU_E_INVALID_ARGUMENT;
+		hooks.setAudioEffectPreset = [](const std::string& id, std::string& error) {
+			return g_audioPlugin.SetActivePreset(id, &error);
 		};
 		hooks.getAudioEffectsState = [] {
 			GakuMotion::webpanel::AudioEffectState out;

@@ -35,7 +35,7 @@ namespace GakuMotion
 		beforeQuartzRectMin = ImGui::GetItemRectMin(); beforeQuartzRectMax = ImGui::GetItemRectMax();
 #endif
 		ImGui::EndDisabled();
-		ImGui::TextWrapped("默认关闭。让 Quartz 与 Swing 消费同一份 MMD 身体姿态输入；仅原生注入可启用，切换后端会关闭此实验。");
+		ImGui::TextWrapped("原生后端默认让 Quartz 与 Swing 使用同一份 MMD 身体姿态输入。此处可临时调整，切换后端时恢复默认。");
 		ImGui::PushStyleColor(ImGuiCol_Text, GuiTheme::WarningColor());
 		ImGui::TextWrapped("警告：原生注入存在游戏崩溃风险，运行效果不稳定，依赖官方黑盒物理；游戏更新后可能失效。原生库不可用时会自动回退到内建 SpringBone。");
 		ImGui::PopStyleColor();

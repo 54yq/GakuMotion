@@ -2406,8 +2406,8 @@ static void TestSecondaryPhysicsConfig()
 	core.config.Reload();
 	Check(core.config.preserveAnimatorForSecondaryPhysics == 0, "generated template keeps experiment off");
 	Check(core.config.secondaryPhysicsBackend == 2, "native is the default backend");
-	Check(!core.config.beforeQuartzExperiment && !core.config.sleeveMuscleDiagnostics,
-	      "generated template keeps BeforeQuartz and reader diagnostics off");
+	Check(core.config.beforeQuartzExperiment && !core.config.sleeveMuscleDiagnostics,
+	      "native backend enables BeforeQuartz and keeps reader diagnostics off");
 	WriteTextFile(file, R"({"secondary_physics":{"before_quartz_experiment":true,"sleeve_muscle_diagnostics":true},"command":{"seq":1,"burst_trace":true}})");
 	core.config.Reload();
 	Check(core.config.beforeQuartzExperiment && core.config.sleeveMuscleDiagnostics,
@@ -2421,14 +2421,14 @@ static void TestSecondaryPhysicsConfig()
 	Check(core.burstTraceRequestedSeq == 0, "same trace sequence cannot replay");
 	WriteTextFile(file, R"({"secondary_physics":{"before_quartz_experiment":"true","sleeve_muscle_diagnostics":1}})");
 	core.config.Reload();
-	Check(!core.config.beforeQuartzExperiment && !core.config.sleeveMuscleDiagnostics,
-	      "invalid types fail closed instead of retaining enabled experiment flags");
+	Check(core.config.beforeQuartzExperiment && !core.config.sleeveMuscleDiagnostics,
+	      "invalid legacy BeforeQuartz field cannot change the native default; reader diagnostics fail closed");
 	WriteTextFile(file, R"({"secondary_physics":{"before_quartz_experiment":true,"sleeve_muscle_diagnostics":true}})");
 	core.config.Reload();
 	WriteTextFile(file, R"({"secondary_physics":{"backend":"native"}})");
 	core.config.Reload();
-	Check(!core.config.beforeQuartzExperiment && !core.config.sleeveMuscleDiagnostics,
-	      "removing explicit experiment keys restores the original native path");
+	Check(core.config.beforeQuartzExperiment && !core.config.sleeveMuscleDiagnostics,
+	      "removing the legacy key leaves native BeforeQuartz enabled");
 	core.ApplyDeclarativeConfig();
 	Check(core.config.secondaryPhysicsBackend == 2, "native backend selection is retained");
 	Check(core.player.controller.preserveAnimatorForSecondaryPhysics, "native keeps original solver graph running");
@@ -2450,14 +2450,10 @@ static void TestSecondaryPhysicsConfig()
 	core.ProcessPendingGuiCommands();
 	Check(core.config.secondaryPhysicsBackend == 2 && core.player.controller.preserveAnimatorForSecondaryPhysics &&
 	      core.guiPhysicsBackend.load() == 2, "GUI native selection applies graph policy and published selection");
-	Check(!core.guiBeforeQuartzExperiment.load(), "GUI BeforeQuartz starts disabled");
-	core.QueueBeforeQuartzExperiment(true);
-	Check(!core.config.beforeQuartzExperiment && !core.guiBeforeQuartzExperiment.load(),
-	      "GUI BeforeQuartz callback only queues until Unity main-thread processing");
-	core.ProcessPendingGuiCommands();
-	Check(core.config.beforeQuartzExperiment && core.guiBeforeQuartzExperiment.load(),
-	      "GUI BeforeQuartz opt-in applies and republishes the native experiment");
+	Check(core.guiBeforeQuartzExperiment.load(), "native selection enables BeforeQuartz");
 	core.QueueBeforeQuartzExperiment(false);
+	Check(core.config.beforeQuartzExperiment && core.guiBeforeQuartzExperiment.load(),
+	      "GUI BeforeQuartz callback only queues until Unity main-thread processing");
 	core.ProcessPendingGuiCommands();
 	Check(!core.config.beforeQuartzExperiment && !core.guiBeforeQuartzExperiment.load(),
 	      "GUI BeforeQuartz can return to the original native input path");
@@ -2474,7 +2470,7 @@ static void TestSecondaryPhysicsConfig()
 	Check(!core.config.beforeQuartzExperiment, "queued BeforeQuartz opt-in cannot enable in fallback");
 	core.QueuePhysicsBackend(2);
 	core.ProcessPendingGuiCommands();
-	Check(!core.config.beforeQuartzExperiment, "returning to native does not restore an earlier opt-in");
+	Check(core.config.beforeQuartzExperiment, "returning to native enables BeforeQuartz again");
 	core.QueuePhysicsBackend(1);
 	core.QueueBeforeQuartzExperiment(true);
 	core.ProcessPendingGuiCommands();
@@ -2490,7 +2486,7 @@ static void TestSecondaryPhysicsConfig()
 	WriteTextFile(file, R"({"secondary_physics":{"backend":"native"}})");
 	core.config.Reload();
 	core.ApplyDeclarativeConfig();
-	Check(!core.guiBeforeQuartzExperiment.load(), "omitted experiment key clears the GUI checkbox on reload");
+	Check(core.guiBeforeQuartzExperiment.load(), "omitted legacy key preserves the native default on reload");
 	WriteTextFile(file, R"({"secondary_physics":{"backend":"off","before_quartz_experiment":true}})");
 	core.config.Reload();
 	core.ApplyDeclarativeConfig();

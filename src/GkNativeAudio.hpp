@@ -136,7 +136,7 @@ namespace NativeAudio
 		muteBgm = muteBgm && core.InjectionAllowed() && !core.captureSuspended;
 		const Status bgmStatus = g_bgmLease.Sync(BackendFor(bgm), muteBgm, 1);
 		const Status voiceStatus = g_voiceLease.Sync(BackendFor(voice), active && core.InjectionAllowed(), 1);
-		muteSe = muteSe && g_motionSceneAllowed && core.InjectionAllowed();
+		muteSe = muteSe && active && core.InjectionAllowed() && !core.captureSuspended;
 		const Status seStatus = g_seLease.Sync(BackendFor(se), muteSe, 1);
 		static Status previousSe = Status::Idle;
 		if (previousSe != seStatus) GM_DEBUG("[GakuMotion][NativeAudio] Se=%s switch=%d", StatusName(seStatus), muteSe);

@@ -570,6 +570,7 @@ namespace GakuMotion
 			int overridesEnabled{-1};
 			int auxMode{-1};
 			int experimentalWaistSupport{-1};
+			int muteNativeSoundEffects{-2};
 			std::string globalFile;
 			std::string motionFile;
 			float playbackSpeed{-1.0f};
@@ -1089,6 +1090,8 @@ namespace GakuMotion
 			if (update.hasMuteNativeSoundEffects)
 			{
 				config.muteNativeSoundEffects = update.muteNativeSoundEffects ? 1 : 0;
+				applied.muteNativeSoundEffects = config.muteNativeSoundEffects;
+				std::lock_guard<std::mutex> lock(stageManager.stageMutex);
 				stageManager.settings.muteNativeSoundEffects = update.muteNativeSoundEffects;
 			}
 			return true;
@@ -1418,7 +1421,7 @@ namespace GakuMotion
 					break;
 				case GuiAction::BeforeQuartzExperiment:
 					config.beforeQuartzExperiment = cmd.flag && config.secondaryPhysicsBackend == 2;
-					ApplyDeclarativeConfig();
+					guiBeforeQuartzExperiment.store(config.beforeQuartzExperiment);
 					break;
 				case GuiAction::CostumePhysicsCapture:
 					if (costumeCaptureStatus != CostumeCaptureStatus::Recording)
@@ -3721,9 +3724,15 @@ namespace GakuMotion
 		// =========================================================================
 		void ApplyDeclarativeConfig()
 		{
-			if (config.secondaryPhysicsBackend != 2) config.beforeQuartzExperiment = false;
+			config.beforeQuartzExperiment = (config.secondaryPhysicsBackend == 2);
 			guiPhysicsBackend.store(config.secondaryPhysicsBackend);
 			guiBeforeQuartzExperiment.store(config.beforeQuartzExperiment);
+			if (config.muteNativeSoundEffects != applied.muteNativeSoundEffects)
+			{
+				std::lock_guard<std::mutex> lock(stageManager.stageMutex);
+				stageManager.settings.muteNativeSoundEffects = config.muteNativeSoundEffects != 0;
+				applied.muteNativeSoundEffects = config.muteNativeSoundEffects;
+			}
 			if (config.cameraDeclared && (!cameraConfigApplied || !(config.camera == appliedCamera)))
 			{
 				camera.settings = config.camera;

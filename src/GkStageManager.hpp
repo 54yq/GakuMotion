@@ -63,7 +63,7 @@ namespace GakuMotion
 	struct StageSettings
 	{
 		bool muteNativeBgm{false};
-		bool muteNativeSoundEffects{false};
+		bool muteNativeSoundEffects{true};
 		bool hideBackground{false};
 		bool greenScreenActive{false};
 		float greenScreenColor[4]{0.0f, 1.0f, 0.0f, 1.0f}; // RGBA

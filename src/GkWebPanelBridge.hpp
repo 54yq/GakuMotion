@@ -207,7 +207,7 @@ namespace GakuMotion::webpanel
 		std::function<AudioProbeView(const std::string&, bool)> probeAudio;
 		std::function<std::string(const std::string&)> getTrackCoverDataUri;
 		std::function<std::string(const std::string&)> readImagePreviewDataUri;
-		std::function<GakuStatus(const std::string&, std::string&)> setAudioEffectPreset;
+		std::function<bool(const std::string&, std::string&)> setAudioEffectPreset;
 		std::function<AudioEffectState()> getAudioEffectsState;
 		std::function<bool(const std::string&, std::string&, bool&)> getActorPortraitDataUri;
 		std::function<ScreenshotCapabilitiesView()> getScreenshotCapabilities;
@@ -2078,9 +2078,14 @@ namespace GakuMotion::webpanel
 			{
 				const auto& item = entries[i];
 				const std::string label = FormatSceneActorLabel(item, i + 1);
+				const char* shortName = LookupIdolChineseName(item.character.c_str());
+				const auto displayName = item.displayName.empty() ? FormatIdolDisplayName(item.character.c_str()) : item.displayName;
 				if (i) actors += ",";
 				actors += "{\"token\":" + JNum(static_cast<double>(item.token)) +
 					",\"label\":" + JString(label) +
+					",\"character\":" + JString(item.character) +
+					",\"shortName\":" + JString(shortName ? shortName : item.character) +
+					",\"displayName\":" + JString(displayName) +
 					",\"portraitKey\":" + JString(item.displayName.empty() ? item.character : item.character + ":" + item.displayName) +
 					",\"selected\":" + JBool(item.actor == core_.player.controller.targetActor) +
 					",\"modelHidden\":" + JBool(core_.actorModelHidden.contains(item.token)) + "}";

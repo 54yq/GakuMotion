@@ -163,7 +163,7 @@
 				return CmdResult::Err("invalid_params", "Invalid audio preset");
 			if (!hooks_.setAudioEffectPreset)
 				return CmdResult::Err("not_ready", "Audio preset is unavailable");
-			if (hooks_.setAudioEffectPreset(preset, error) != GAKU_OK)
+			if (!hooks_.setAudioEffectPreset(preset, error))
 				return CmdResult::Err("failed", error);
 			lastAudioEffectRead_ = {};
 			return CmdResult::Ok(CachedAudioEffectJson(true));

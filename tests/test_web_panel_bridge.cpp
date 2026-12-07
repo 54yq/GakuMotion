@@ -493,7 +493,7 @@ static void TestActorsToken()
 	Check(actors->Find("epoch")->numberValue == static_cast<double>(epoch), "actors epoch exposed");
 	Check(actors->Find("actors")->Size() == 1, "actor roster exposed");
 
-	observation.presetName = "自定义演出";
+	observation.displayName = "自定义演出";
 	f.core.sceneActorRegistry.Publish({observation});
 	const auto presetSnapshot = f.ReqJson("state.get");
 	const auto* presetActors = presetSnapshot.Find("result")->Find("actors")->Find("actors");
@@ -1042,8 +1042,10 @@ static void TestSoleStudio()
 	Check(f.Ok(f.Req("studio.setLighting", "{\"lighting\":{\"enabled\":false}}")), "studio.setLighting accepted");
 	const auto* lighting = f.FindCommand(Core::GuiAction::StudioSettings);
 	Check(lighting && !lighting->studioSettings.lighting.enabled, "lighting-only update queued");
+	f.ClearCommands();
 	Check(f.Ok(f.Req("studio.reset")), "studio.reset accepted");
-	Check(f.FindCommand(Core::GuiAction::StudioReset) != nullptr, "studio reset queued");
+	const auto* reset = f.FindCommand(Core::GuiAction::StudioSettings);
+	Check(reset && !reset->studioSettings.lighting.enabled && !reset->studioSettings.video.enabled, "studio reset queues defaults");
 	const auto snapshot = f.ReqJson("studio.get");
 	Check(snapshot.Find("result")->Find("revision")->numberValue >= 1, "studio revision exposed");
 }
@@ -1057,7 +1059,7 @@ static void TestExperimentsTelemetry()
 	Check(f.core.config.facialMikuMouthFit == 0 && f.core.config.facialMikuEyeFit == 1 &&
 		f.core.config.facialMikuFitAllowUnverified == 1, "Miku switches written");
 	const auto* waist = f.FindCommand(Core::GuiAction::ExperimentalWaistSupport);
-	Check(waist && waist->flag && f.core.guiExperimentalWaistSupport.load(), "internalized waist support stays enabled");
+	Check(waist && !waist->flag && !f.core.guiExperimentalWaistSupport.load(), "waist support toggle reaches the existing solver");
 	Check(f.Ok(f.Req("experiments.set", "{\"patch\":{\"beforeQuartz\":true}}")), "BeforeQuartz accepted on native");
 	const auto* bq = f.FindCommand(Core::GuiAction::BeforeQuartzExperiment);
 	Check(bq && bq->flag && f.core.guiBeforeQuartzExperiment.load(), "internalized BeforeQuartz stays enabled on native");
@@ -1078,8 +1080,8 @@ static void TestExperimentsTelemetry()
 	f.ClearCommands();
 	Check(f.Ok(f.Req("experiments.set", "{\"patch\":{\"muteNativeSoundEffects\":false}}")),
 		"muteNativeSoundEffects false accepted");
-	const auto* muteSeCmd = f.FindCommand(Core::GuiAction::MuteNativeSoundEffects);
-	Check(muteSeCmd && !muteSeCmd->flag && !f.core.guiMuteNativeSoundEffects.load(),
+	const auto* muteSeCmd = f.FindCommand(Core::GuiAction::StageSettings);
+	Check(muteSeCmd && !muteSeCmd->stageSettings.muteNativeSoundEffects && !f.core.stageManager.settings.muteNativeSoundEffects,
 		"muteNativeSoundEffects false queued and reflected");
 	const auto updatedExperiments = f.ReqJson("experiments.get");
 	Check(!updatedExperiments.Find("result")->Find("settings")->Find("muteNativeSoundEffects")->boolValue,
@@ -1229,7 +1231,7 @@ static void TestClockAudioEffectsAndCovers()
 		"default autoMode realtime with engine_delta fallback when no audio");
 
 	core.player.currentMotionDir = "C:\\motions\\with_audio";
-	core.player.hasResolvedAudio = true;
+	core.player.audioSourceDuration = 123.5f;
 	const auto withAudioSnap = ParseJson(bridge.HandleMessageForTest(
 		"{\"v\":1,\"id\":10,\"type\":\"request\",\"method\":\"state.get\",\"params\":{}}"));
 	Check(withAudioSnap.Find("result")->Find("clock")->Find("effectiveSource")->stringValue == "audio",
@@ -1252,7 +1254,7 @@ static void TestClockAudioEffectsAndCovers()
 		releasedSnap.Find("result")->Find("clock")->Find("effectiveSource")->stringValue == "audio",
 		"autoMode restores realtime audio clock after lease release");
 	core.player.currentMotionDir.clear();
-	core.player.hasResolvedAudio = false;
+	core.player.audioSourceDuration = 0.0f;
 	Check(snap.Find("result")->Find("audioEffect")->Find("available")->boolValue &&
 		snap.Find("result")->Find("audioEffect")->Find("presets")->Size() == 3,
 		"state.get exposes audioEffect presets");
@@ -1500,7 +1502,7 @@ namespace Bug5TestFixture
 	{
 		if (!importReady) return 0;
 		message = "导入完成";
-		if (progress) { progress->progress = 1.0f; progress->statusText = "导入完成"; }
+		if (progress) { progress->progress = 1.0f; progress->statusText = "导入完成"; progress->importedDirectory = MotionPathToUtf8(motionsRoot / "Gimme_Gimme-70f876a6"); }
 		return 1;
 	}
 }
@@ -1606,7 +1608,7 @@ static void TestCoverEditingScreenshotAndDuplicateTitleImport()
 	bridge.OnUiTick();
 
 	Check(Bug5TestFixture::importStarted && core.motions.size() == 2, "new duplicate-title track added alongside existing entry");
-	Check(core.lastImportedKey == "Gimme_Gimme-70f876a6", "lastImportedKey resolves exact new folder id");
+	Check(core.importProgress.importedKey == "Gimme_Gimme-70f876a6", "lastImportedKey resolves exact new folder id");
 	Check(core.loadedMotionKey == "Gimme_Gimme-70f876a6",
 		"PollImport auto-selects newly imported folder id instead of duplicate-title old entry");
 	const int newIdx = FindPlaylistIndex(core.motions, "Gimme_Gimme-70f876a6");
@@ -1658,8 +1660,8 @@ static void TestM4PortraitsAndFormation()
 	Fixture f;
 	int a1 = 1, a2 = 2;
 	f.core.PublishSceneActors({
-		{&a1, 101, "hski", "花海咲季", "chr_hski_face", ""},
-		{&a2, 102, "ttmr", "月村手毬", "chr_ttmr_face", ""},
+		{&a1, 101, "hski", "花海咲季", "chr_hski_face"},
+		{&a2, 102, "ttmr", "月村手毬", "chr_ttmr_face"},
 	});
 	MotionEntry group;
 	group.name = "grp";
@@ -1674,6 +1676,13 @@ static void TestM4PortraitsAndFormation()
 		{2, 0.5f, 0.0f, -0.25f, 15.0f, true, false},
 	};
 	f.core.motions = {group};
+	f.core.loadedMotionEntry = group;
+	f.core.loadedMotionKey = group.name;
+	f.core.currentMotionIndex = 0;
+	f.core.initialized = true;
+	f.core.SetControlActive(true);
+	f.core.currentActor = &a1;
+	f.core.player.controller.SetTargetActor(&a1);
 
 	const auto snap = f.ReqJson("state.get");
 	Check(f.Ok(f.Req("state.get")), "m4 state.get ok");
