@@ -12,9 +12,9 @@
     "ja": "GakuLoader 向けのカスタム VMD・モーション再生、表情リターゲット、カメラおよびステージスタジオプラグイン。"
   },
   "authors": [
+    "GakuMotion Contributors",
     "crested-ezios"
   ],
-  "maintainers": [],
   "license": "MIT",
   "categories": [
     "animation",
