@@ -220,12 +220,69 @@
 			return true;
 		}
 
+		bool SwapGroupedActors(int from, int to)
+		{
+			const auto& motion = loadedMotionEntry;
+			const auto epoch = formation.actorEpoch;
+			const auto layout = formation.slots;
+			if (!layout[from].occupied || !layout[to].occupied || layout[from].isOverflow || layout[to].isOverflow)
+				return false;
+			const auto actorFrom = [&](int slot) { return slot == from ? to : slot == to ? from : slot; };
+			const auto& nextPrimary = layout[actorFrom(0)];
+			void* primaryActor = sceneActorRegistry.Resolve(nextPrimary.actorToken, epoch);
+			if (!primaryActor) return false;
+
+			std::vector<std::pair<size_t, EnsembleRuntime::Follower>> prepared;
+			for (int index = 1; index < formation.slotCount; ++index)
+			{
+				const int originSlot = actorFrom(index);
+				const auto& origin = layout[originSlot];
+				if (!origin.occupied) continue;
+				const auto& destination = layout[index];
+				const auto followerIndex = static_cast<size_t>(index - 1);
+				const auto& existing = ensemble.Followers()[followerIndex];
+				const auto source = GroupSource(motion, destination.sourceSlotIndex);
+				void* actor = sceneActorRegistry.Resolve(origin.actorToken, epoch);
+				EnsembleRuntime::Follower follower;
+				if (!ensemble.PrepareFollower(follower, origin.actorToken, actor, source,
+					existing.offsetSeconds, player, globalOverrides, masterOverridesEnabled, primaryActor))
+					return false;
+				follower.sourceSlotIndex = destination.sourceSlotIndex;
+				follower.player->controller.SetInitialPositionOffset(destination.offset);
+				follower.player->controller.SetInitialYawDegrees(destination.yawDegrees);
+				follower.player->controller.facialWeights = origin.facialWeights;
+				prepared.emplace_back(followerIndex, std::move(follower));
+			}
+			if (player.controller.targetActor != primaryActor)
+			{
+				SetTargetActor(primaryActor);
+				if (player.controller.targetActor != primaryActor) return false;
+			}
+			else if (!ensemble.ClearAll(sceneActorRegistry))
+			{
+				ensembleRestoreUnconfirmed = true;
+				return false;
+			}
+			player.controller.facialWeights = nextPrimary.facialWeights;
+			player.controller.SetInitialPositionOffset(layout.front().offset);
+			SetInitialYaw(layout.front().yawDegrees);
+			for (auto& [index, follower] : prepared)
+			{
+				ensemble.EnsureSlots(index + 1);
+				ensemble.InstallFollower(index, std::move(follower));
+			}
+			groupedPrimaryToken = nextPrimary.actorToken;
+			++injectionSession;
+			RefreshFormationView();
+			return true;
+		}
+
 		bool SwapSlots(int from, int to)
 		{
 			if (!HasSlot(from) || !HasSlot(to) || from == to || ensembleRestoreUnconfirmed ||
 				player.state == PlaybackState::Playing || player.state == PlaybackState::Paused) return false;
-			// The primary is the native audio and camera anchor. Followers may
-			// move or exchange their independent bindings while transport is idle.
+			if (loadedMotionEntry.isGroup && formation.slots[from].occupied && formation.slots[to].occupied)
+				return SwapGroupedActors(from, to);
 			if (from == 0 || to == 0) return false;
 			if (!formation.slots[from].occupied) std::swap(from, to);
 			if (!formation.slots[from].occupied) return false;

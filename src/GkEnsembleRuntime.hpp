@@ -231,9 +231,11 @@ namespace GakuMotion
 		}
 
 		bool PrepareFollower(Follower& follower, uint64_t actorToken, void* actor, const MotionEntry& motion,
-		                     float offset, const MotionPlayer& primary, const BoneOverrideSet& global, bool overridesEnabled)
+		                     float offset, const MotionPlayer& primary, const BoneOverrideSet& global, bool overridesEnabled,
+		                     void* prospectivePrimary = nullptr)
 		{
-			if (!actor || actor == primary.controller.targetActor || !std::isfinite(offset) || motion.name.empty()) return false;
+			const auto* reserved = prospectivePrimary ? prospectivePrimary : primary.controller.targetActor;
+			if (!actor || actor == reserved || !std::isfinite(offset) || motion.name.empty()) return false;
 			auto next = std::make_unique<MotionPlayer>();
 			next->initializeBeforeMotion = primary.initializeBeforeMotion;
 			// Copy service callbacks and settings, then discard copied ownership.
