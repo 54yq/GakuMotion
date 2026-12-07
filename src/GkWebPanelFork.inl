@@ -1,3 +1,43 @@
+		std::string NativeLightingJsonLocked(const GuiContext& ctx)
+		{
+			const auto& lights = ctx.stageSettings.liveLighting;
+			std::string palettes = "[";
+			for (const auto& palette : stage_light::palettes)
+			{
+				if (palettes.size() > 1) palettes += ",";
+				palettes += JString(palette.name);
+			}
+			palettes += "," + JString("自定义") + "]";
+			std::string songs = "[";
+			for (const auto& song : native_live::catalog.Snapshot())
+			{
+				if (songs.size() > 1) songs += ",";
+				const auto version = song.variant.empty() ? std::to_string(song.grade) : song.variant;
+				songs += "{\"key\":" + JString(song.key) +
+					",\"title\":" + JString(song.title + " / " + version) + ",\"stage\":" + JString(song.stage) + "}";
+			}
+			songs += "]";
+			std::string colors = "[";
+			for (const auto& color : lights.custom)
+			{
+				if (colors.size() > 1) colors += ",";
+				colors += JColor3(color);
+			}
+			colors += "]";
+			return "{\"settings\":{\"mode\":" + JNum(static_cast<int>(lights.mode)) +
+				",\"palette\":" + JNum(lights.palette) + ",\"strength\":" + JNum(lights.strength) +
+				",\"bpm\":" + JNum(lights.bpm) + ",\"speed\":" + JNum(lights.speed) +
+				",\"song_key\":" + JString(lights.songKey) + ",\"native_offset\":" + JNum(lights.nativeOffset) +
+				",\"environment\":" + JBool(lights.environment) + ",\"monitor\":" + JBool(lights.monitor) +
+				",\"audience\":" + JBool(lights.audience) + ",\"custom_count\":" + JNum(lights.customCount) +
+				",\"custom_colors\":" + colors + "},\"palettes\":" + palettes + ",\"songs\":" + songs +
+				",\"notice\":" + JString(ctx.stageLightingNotice) +
+				",\"catalogNotice\":" + JString(ctx.nativeLiveCatalogNotice) +
+				",\"tempo\":{\"analyzing\":" + JBool(ctx.tempoAnalyzing) +
+				",\"bpm\":" + JNum(ctx.libraryTempo.Ready() ? ctx.libraryTempo.bpm : 0) +
+				",\"source\":" + JString(ctx.libraryTempo.source) + ",\"notice\":" + JString(ctx.libraryTempo.error) + "}}";
+		}
+
 		// Translate Web controls to the fork's existing GUI command paths.
 		std::string ForkStateLocked()
 		{
@@ -78,6 +118,7 @@
             }
             sourceTrialCues += "]";
 			return "{\"session\":" + JNum(core_.injectionSession) + ",\"owner\":" + JNum(core_.liveOwnerToken) +
+				",\"nativeLighting\":" + NativeLightingJsonLocked(ctx) +
                 ",\"externalStageCues\":" + stageCues +
                 ",\"sourcePropTrial\":{\"active\":" + JBool(sourceTrial) + ",\"frame\":" + JNum(sourceFrame) +
                     ",\"cues\":" + sourceTrialCues + "}" +
@@ -182,6 +223,28 @@
 			if (!IntParam(params, "session", session) || session < 0 ||
 				static_cast<uint64_t>(session) != core_.injectionSession)
 				return CmdResult::Err("stale_revision", "场景已切换，请重新操作");
+			if (action == "stage.nativeLighting")
+			{
+				stage_light::Settings lighting;
+				std::string error;
+				if (!stage_load::ReadLightingSettings(Param(params, "settings"), lighting, error))
+					return CmdResult::Err("invalid_params", error);
+				core_.QueueLiveLightingPreference(lighting);
+				return CmdResult::Ok();
+			}
+			if (action == "stage.nativeLighting.refresh" || action == "stage.nativeLighting.retry")
+			{
+				if (action == "stage.nativeLighting.refresh") native_live::refreshRequested.store(true);
+				else native_live::retryRequested.store(true);
+				return CmdResult::Ok();
+			}
+			if (action == "motion.faceCamera")
+			{
+				if (const auto guard = MutationGuardLocked(); !guard.ok) return guard;
+				if (!core_.currentActor) return CmdResult::Err("not_ready", "尚未绑定演员");
+				core_.QueueFaceCamera();
+				return CmdResult::Ok();
+			}
 			const auto ctx = core_.BuildGuiContext();
             if (action == "externalStage.openFolder" || action == "externalStage.importBundle" ||
                 action == "externalStage.select")

@@ -11,7 +11,32 @@ export interface ForkFollower {
   physics: string
 }
 
+export interface NativeLightingSettings {
+  mode: number
+  palette: number
+  strength: number
+  bpm: number
+  speed: number
+  song_key: string
+  native_offset: number
+  environment: boolean
+  monitor: boolean
+  audience: boolean
+  custom_count: number
+  custom_colors: [number, number, number][]
+}
+
+export interface NativeLightingState {
+  settings: NativeLightingSettings
+  palettes: string[]
+  songs: { key: string; title: string; stage: string }[]
+  notice: string
+  catalogNotice: string
+  tempo: { analyzing: boolean; bpm: number; source: string; notice: string }
+}
+
 export interface ForkState {
+  nativeLighting?: NativeLightingState
   externalStageEnabled?: boolean
   externalStageStatus?: number
   externalStageTime?: number

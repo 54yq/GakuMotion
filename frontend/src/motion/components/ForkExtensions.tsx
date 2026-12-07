@@ -21,6 +21,10 @@ export function ForkAdvancedMotion({ state, command }: { state: ForkState; comma
   }
   return (
     <PropertySection divided>
+      <PropertyRow label="演员朝向">
+        <Button size="sm" variant="outline" disabled={actors.length === 0}
+          onClick={() => void command('motion.faceCamera')}>面向当前镜头</Button>
+      </PropertyRow>
       <PropertyRow label="站位调整后重置动态骨（实验）">
         <Checkbox aria-label="站位调整后重置动态骨" checked={state.placementReset}
           onCheckedChange={value => void command('motion.resetPhysics', { value: value === true })} />

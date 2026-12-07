@@ -18,6 +18,77 @@
 
 namespace GakuMotion::stage_load
 {
+    inline bool ReadLightingSettings(const jsonlite::Value* saved, stage_light::Settings& output, std::string& error)
+    {
+        if (!saved || !saved->IsObject()) { error = "Invalid live lighting settings"; return false; }
+        stage_light::Settings loadedLighting;
+        const char* names[]{"mode", "palette", "strength", "bpm", "speed"};
+        for (const char* name : names)
+        {
+            const auto* value = saved->Find(name);
+            if (!saved->IsObject() || !value || !value->IsNumber() || !std::isfinite(value->numberValue))
+            { error = "Invalid live lighting settings"; return false; }
+        }
+        const double mode = saved->Find("mode")->numberValue, palette = saved->Find("palette")->numberValue;
+        if (mode < 0 || mode > 5 || std::floor(mode) != mode || palette < 0 ||
+            palette > stage_light::kCustomPalette || std::floor(palette) != palette)
+        { error = "Invalid live lighting mode/palette"; return false; }
+        loadedLighting = {static_cast<stage_light::Mode>(mode), static_cast<int>(palette),
+            saved->Find("strength")->AsFloat(1), saved->Find("bpm")->AsFloat(120), saved->Find("speed")->AsFloat(1)};
+        if (const auto* song = saved->Find("song_key"))
+        {
+            if (!song->IsString() || (!song->stringValue.empty() && !native_live::SongKey(song->stringValue)))
+            { error = "Invalid native live song key"; return false; }
+            loadedLighting.songKey = song->stringValue;
+        }
+        if (const auto* offset = saved->Find("native_offset"))
+        {
+            if (!offset->IsNumber() || !std::isfinite(offset->numberValue))
+            { error = "Invalid native live timeline offset"; return false; }
+            loadedLighting.nativeOffset = offset->AsFloat(0);
+        }
+        const std::pair<const char*, bool*> layers[]{
+            {"environment", &loadedLighting.environment}, {"monitor", &loadedLighting.monitor},
+            {"audience", &loadedLighting.audience}};
+        for (const auto& [name, enabled] : layers)
+            if (const auto* value = saved->Find(name))
+            {
+                if (!value->IsBool()) { error = "Invalid native live layer setting"; return false; }
+                *enabled = value->boolValue;
+            }
+        // Optional custom palette; older files keep the built-in defaults.
+        if (const auto* count = saved->Find("custom_count"))
+        {
+            if (!count->IsNumber() || std::floor(count->numberValue) != count->numberValue ||
+                count->numberValue < 2 || count->numberValue > stage_light::kMaxCustomColors)
+            { error = "Invalid custom lighting color count"; return false; }
+            loadedLighting.customCount = static_cast<int>(count->numberValue);
+        }
+        if (const auto* colors = saved->Find("custom_colors"))
+        {
+            if (!colors->IsArray() || colors->Size() < 1 || colors->Size() > stage_light::kMaxCustomColors)
+            { error = "Invalid custom lighting colors"; return false; }
+            for (size_t i = 0; i < colors->Size(); ++i)
+            {
+                const auto* color = colors->At(i);
+                if (!color->IsArray() || color->Size() != 3) { error = "Invalid custom lighting colors"; return false; }
+                for (size_t channel = 0; channel < 3; ++channel)
+                {
+                    const auto* value = color->At(channel);
+                    if (!value->IsNumber() || !std::isfinite(value->numberValue) ||
+                        value->numberValue < 0 || value->numberValue > 1)
+                    { error = "Invalid custom lighting colors"; return false; }
+                    loadedLighting.custom[i][channel] = static_cast<float>(value->numberValue);
+                }
+            }
+        }
+        if (stage_light::Sanitize(loadedLighting) != loadedLighting)
+        { error = "Live lighting settings out of range"; return false; }
+        output = std::move(loadedLighting);
+        error.clear();
+        return true;
+    }
+
     // Persist Photography preferences. Receipts and live scene
     // identities belong to this process and must never survive a restart.
     struct Settings
@@ -46,70 +117,7 @@ namespace GakuMotion::stage_load
             }
             stage_light::Settings loadedLighting;
             if (const auto* saved = root.Find("live_lighting"))
-            {
-                const char* names[]{"mode", "palette", "strength", "bpm", "speed"};
-                for (const char* name : names)
-                {
-                    const auto* value = saved->Find(name);
-                    if (!saved->IsObject() || !value || !value->IsNumber() || !std::isfinite(value->numberValue))
-                    { error = "Invalid live lighting settings"; return false; }
-                }
-                const double mode = saved->Find("mode")->numberValue, palette = saved->Find("palette")->numberValue;
-                if (mode < 0 || mode > 5 || std::floor(mode) != mode || palette < 0 ||
-                    palette > stage_light::kCustomPalette || std::floor(palette) != palette)
-                { error = "Invalid live lighting mode/palette"; return false; }
-                loadedLighting = {static_cast<stage_light::Mode>(mode), static_cast<int>(palette),
-                    saved->Find("strength")->AsFloat(1), saved->Find("bpm")->AsFloat(120), saved->Find("speed")->AsFloat(1)};
-                if (const auto* song = saved->Find("song_key"))
-                {
-                    if (!song->IsString() || (!song->stringValue.empty() && !native_live::SongKey(song->stringValue)))
-                    { error = "Invalid native live song key"; return false; }
-                    loadedLighting.songKey = song->stringValue;
-                }
-                if (const auto* offset = saved->Find("native_offset"))
-                {
-                    if (!offset->IsNumber() || !std::isfinite(offset->numberValue))
-                    { error = "Invalid native live timeline offset"; return false; }
-                    loadedLighting.nativeOffset = offset->AsFloat(0);
-                }
-                const std::pair<const char*, bool*> layers[]{
-                    {"environment", &loadedLighting.environment}, {"monitor", &loadedLighting.monitor},
-                    {"audience", &loadedLighting.audience}};
-                for (const auto& [name, enabled] : layers)
-                    if (const auto* value = saved->Find(name))
-                    {
-                        if (!value->IsBool()) { error = "Invalid native live layer setting"; return false; }
-                        *enabled = value->boolValue;
-                    }
-                // Optional custom palette; older files keep the built-in defaults.
-                if (const auto* count = saved->Find("custom_count"))
-                {
-                    if (!count->IsNumber() || std::floor(count->numberValue) != count->numberValue ||
-                        count->numberValue < 2 || count->numberValue > stage_light::kMaxCustomColors)
-                    { error = "Invalid custom lighting color count"; return false; }
-                    loadedLighting.customCount = static_cast<int>(count->numberValue);
-                }
-                if (const auto* colors = saved->Find("custom_colors"))
-                {
-                    if (!colors->IsArray() || colors->Size() < 1 || colors->Size() > stage_light::kMaxCustomColors)
-                    { error = "Invalid custom lighting colors"; return false; }
-                    for (size_t i = 0; i < colors->Size(); ++i)
-                    {
-                        const auto* color = colors->At(i);
-                        if (!color->IsArray() || color->Size() != 3) { error = "Invalid custom lighting colors"; return false; }
-                        for (size_t channel = 0; channel < 3; ++channel)
-                        {
-                            const auto* value = color->At(channel);
-                            if (!value->IsNumber() || !std::isfinite(value->numberValue) ||
-                                value->numberValue < 0 || value->numberValue > 1)
-                            { error = "Invalid custom lighting colors"; return false; }
-                            loadedLighting.custom[i][channel] = static_cast<float>(value->numberValue);
-                        }
-                    }
-                }
-                if (stage_light::Sanitize(loadedLighting) != loadedLighting)
-                { error = "Live lighting settings out of range"; return false; }
-            }
+                if (!ReadLightingSettings(saved, loadedLighting, error)) return false;
             key = target->stringValue;
             lighting = loadedLighting;
             muteSceneMusic = mute ? std::optional<bool>{mute->AsBool(false)} : std::nullopt;

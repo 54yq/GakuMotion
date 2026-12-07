@@ -1,5 +1,6 @@
 import { NumberField } from '../components/NumberField'
 import { ForkPropNodes } from '../components/ForkExtensions'
+import { NativeLightingSettingsPanel } from '../components/NativeLightingSettingsPanel'
 import type { ForkCommand } from '../components/ForkWorkspace'
 import type { ForkState } from '../protocol'
 import * as React from 'react'
@@ -111,6 +112,7 @@ export function StagePage({ fork, forkCommand }: { fork?: ForkState | null; fork
         )}
       </PropertySection>
 
+      {fork?.nativeLighting && forkCommand && <NativeLightingSettingsPanel key={fork.session} state={fork.nativeLighting} command={forkCommand} />}
       {fork && forkCommand && <ForkPropNodes state={fork} command={forkCommand} />}
 
       {/* Stage Visual Controls */}
