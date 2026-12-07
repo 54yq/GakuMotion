@@ -1,6 +1,7 @@
 #pragma once
 #include "GakuBurstBridge.h"
 #include "GkIdolController.hpp"
+#include "GkNativeQuartz.hpp"
 #include <deque>
 #include <chrono>
 #include <string>
@@ -19,6 +20,7 @@ public:
         int minimumFrame{-1};
         std::chrono::steady_clock::time_point matched{};
         GbbStatus status{}; GbbPerf perf{};
+        NativeQuartzSubmission quartz{};
         std::string reason{"not_requested"};
     };
 private:
@@ -64,6 +66,7 @@ private:
     bool Fail(size_t index,std::string why) {
         auto& slot=slots_[index];
         if (slot.token && api_.clear_context) ClearApi(api_,slot.token,0);
+        slot.quartz = {};
         slot.faulted=true; slot.reason=std::move(why); slot.status.state=GBB_STATE_FAULTED;
         slot.status.injection_fault=1; return false;
     }
@@ -74,6 +77,15 @@ public:
     {
         static const Slot empty{};
         return index < slots_.size() ? slots_[index] : empty;
+    }
+    bool HasNativeQuartzOutput(size_t index, const IdolBoneBinding& binding, int frame) const {
+        const auto& slot = State(index);
+        if (!api_.get_context_status || !slot.token || slot.faulted ||
+            !slot.quartz.IsPreviousFrame(binding.actor, binding.cachedAnimator, binding.rootTransform, frame)) return false;
+        GbbStatus observed{};
+        observed.size = sizeof(observed);
+        observed.version = GBB_API_VERSION;
+        return Status(api_, slot.token, &observed) == GBB_OK && slot.quartz.Acknowledged(observed);
     }
     void Configure(const wchar_t* root,GbbLogFn log,void* context) {
         if (root && *root) path_=std::wstring(root)+L"/GakuBurstBridge.dll";
@@ -122,12 +134,13 @@ public:
             slot.generation=initial.generation; slot.minimumFrame=frame;
         }
         if (!binding.cachedAnimator || !ctrl.fnGetLocalRotation || !ctrl.fnGetLocalPosition) {
+            slot.quartz.frame = -1;
             ClearApi(api_,slot.token,0); slot.reason="body_binding_pending"; return false;
         }
         GbbFrame packet{}; packet.size=sizeof(packet); packet.version=GBB_API_VERSION;
         packet.actor=binding.actor; packet.animator=binding.cachedAnimator;
         packet.clip_time=time; packet.unity_frame=frame; packet.flags=GBB_FRAME_INJECT;
-        if (quartz) packet.flags|=GBB_FRAME_BEFORE_QUARTZ;
+        if (quartz && !slot.quartz.unavailable) packet.flags|=GBB_FRAME_BEFORE_QUARTZ;
         if (diagnostics) packet.flags|=GBB_FRAME_SLEEVE_DIAGNOSTICS;
         if (filterSceneForces && supportsSceneForceFilter_) packet.flags|=GBB_FRAME_NO_SCENE_FORCES;
         for (size_t i=0;i<binding.boneTransforms.size() && packet.bone_count<GBB_MAX_BONES;++i) {
@@ -138,7 +151,12 @@ public:
             ctrl.fnGetLocalPosition(pose.transform,&pose.local_position.x);
         }
         slot.outstanding=true;
-        const auto result=PublishApi(api_,slot.token,&packet);
+        auto result=PublishApi(api_,slot.token,&packet);
+        if (result == GBB_E_UNAVAILABLE && (packet.flags & GBB_FRAME_BEFORE_QUARTZ)) {
+            slot.quartz.unavailable = true;
+            packet.flags &= ~GBB_FRAME_BEFORE_QUARTZ;
+            result = PublishApi(api_, slot.token, &packet);
+        }
         slot.status={}; slot.status.size=sizeof(slot.status); slot.status.version=GBB_API_VERSION;
         slot.perf={}; slot.perf.size=sizeof(slot.perf); slot.perf.version=GBB_API_VERSION;
         if (Status(api_,slot.token,&slot.status)!=GBB_OK || Perf(api_,slot.token,&slot.perf)!=GBB_OK ||
@@ -154,6 +172,7 @@ public:
         }
         if (slot.status.injection_fault || slot.status.state==GBB_STATE_FAULTED) return Fail(index,"context_faulted");
         if (slot.status.generation<slot.generation) return Fail(index,"context_generation_regressed");
+        slot.quartz.Record(packet, slot.status, binding.rootTransform);
         if (slot.status.generation!=slot.generation) {
             slot.generation=slot.status.generation; slot.minimumFrame=frame;
             slot.sequence=0; slot.matched={};
@@ -184,6 +203,7 @@ public:
             after.state>GBB_STATE_SHUTDOWN || after.generation<=before.generation || after.actor || after.injected ||
             after.writes || after.sequence || after.injection_fault || after.state==GBB_STATE_FAULTED || after.state==GBB_STATE_SHUTDOWN) return false;
         slot.outstanding=false; slot.sequence=0; slot.matched={}; slot.generation=after.generation;
+        slot.quartz = {};
         slot.minimumFrame=-1; slot.status=after; slot.reason="capture_cleared"; return true;
     }
     bool ClearForCapture() { bool clean=true; for (size_t i=0;i<slots_.size();++i) clean=ClearForCapture(i)&&clean; return clean; }

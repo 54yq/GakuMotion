@@ -212,7 +212,7 @@ static void RunActorPhysicsAndProbes(
 	{
 		if (ClearSoloPhysicsForEnsemble(core))
 			DispatchEnsemblePhysics(core, activeActor, unityFrame >= 0 ? unityFrame : fallbackFrame, realDeltaTime, bodyBegin,
-				filterSceneForces);
+				filterSceneForces, unityFrame);
 		else if (const int slotIndex = core.SlotIndexForActor(activeActor);
 			slotIndex >= 0 && static_cast<size_t>(slotIndex) < core.formation.slots.size())
 			core.formation.slots[static_cast<size_t>(slotIndex)].physicsBackend = "capture_destroy_unconfirmed";
@@ -258,7 +258,6 @@ static void RunActorPhysicsAndProbes(
 				ClearSecondaryPhysics();
 				g_burstBridge.RetryUnavailable();
 				g_physicsBackend = requested;
-				g_physicsBeforeQuartz = requested == 2;
 				g_physicsSleeveDiagnostics = core.config.sleeveMuscleDiagnostics;
 				g_physicsMotion = core.currentMotionIndex;
 				g_physicsActor = activeActor;
@@ -277,10 +276,10 @@ static void RunActorPhysicsAndProbes(
 			const auto dispatchBegin = bodyEnd;
 			const float physicalDt = core.EffectiveSimulationDelta(realDeltaTime);
 			g_physicsLastTick = dispatchBegin;
-			// PreQuartz sync is internalized unconditionally inside GakuBurstBridge for native injection.
+			const bool beforeQuartz = WantsNativeQuartzHelpers(core, player.controller, unityFrame);
 			bool native = requested == 2 && g_burstBridge.Publish(binding->second, player.controller,
 			                                                      player.currentTime, frame,
-			                                                      false,
+			                                                      beforeQuartz,
 			                                                      core.config.sleeveMuscleDiagnostics, filterSceneForces);
 			const std::string reason = requested == 2 ? g_burstBridge.reason : requested == 1 ? "fallback" : "off";
 			const bool pending = IsNativePhysicsPending(requested, reason);

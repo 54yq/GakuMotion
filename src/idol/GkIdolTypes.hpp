@@ -142,6 +142,7 @@ namespace GakuMotion
 		ArmAuxiliaryChain rightArmAux;
 		std::array<WaistSupportChain, 2> waistSupport;
 		bool waistSupportDiagnosticLogged{false};
+		bool nativeQuartzOutput{false};
 
 		// UpperChest (Spine2, hid=54) 防破坑保护
 		void* upperChestTransform{nullptr};
@@ -189,6 +190,7 @@ namespace GakuMotion
 			rightArmAux.Reset();
 			waistSupport = {};
 			waistSupportDiagnosticLogged = false;
+			nativeQuartzOutput = false;
 			upperChestTransform = nullptr;
 			upperChestRestRel = Quaternion::Identity();
 			upperChestInClip = false;
