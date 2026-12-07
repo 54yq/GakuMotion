@@ -11,7 +11,7 @@
 GakuMotion 将运行时控制平面划分为三层，保证进程内 ABI 稳定、Web 面板语义一致与外部自动化可观测：
 
 1. **进程内 C++ POD ABI 契约层：`gakumotion.control/v1`（`include/GakuMotionControlV1.h`）**
-   - 面向同进程 C++ 消费者（适配器、VR/Director 插件等），通过 `GakuHostApi::queryService` 按 `ServiceName`（`"gakumotion.control/v1"`）与 `Version`（`1`）获取 `GakuMotion::control::v1::Api` 函数表（发布入口见 [`src/plugin/GkPluginServiceApis.inl`](../src/plugin/GkPluginServiceApis.inl) `PublishControlV1Api`）。
+   - 面向同进程 C++ 消费者（适配器、VR/Director 插件等），通过 `GakuHostApi::queryService` 按 `ServiceName`（`"gakumotion.control/v1"`）与 `Version`（`1`）获取 `GakuMotion::control::v1::Api` 函数表（发布入口见 [`src/plugin/GkPluginControlServices.inl`](../src/plugin/GkPluginControlServices.inl) `PublishControlV1Api`）。
    - **零 Unity / STL / 内存所有权 / 回调跨界**：所有结构体均为 `std::is_standard_layout_v` 且 `std::is_trivially_copyable_v` 的固定宽度 POD（如 `sizeof(Api) == 136`、`sizeof(State) == 824`、`sizeof(Command) == 1936`、`sizeof(Result) == 184`，x64 布局由 `static_assert` 锁定），字符串使用定长 UTF-8 `char[]` 数组，输入输出均以 `apiVersion` 与 `structSize` 校验版本和大小。
    - 互补只读/专用服务：
      - `gakumotion.diagnostics/v1`（[`include/GakuMotionDiagnostics.h`](../include/GakuMotionDiagnostics.h)）：相机输出/投影/景深采样、物理诊断、表情通道诊断与 `GakuBurstBridge` 追踪导出。
@@ -58,8 +58,8 @@ flowchart LR
   - `submit(&cmd, &ticket)` 在预检通过后分配未释放容量上限为 `MaxOutstanding`（`128`）的票据，将 `GuiCommand{GuiAction::ControlV1}` 推入 `guiCommands` 队列并返回 `Error::Pending`。
   - `poll(ticket, sizeof(res), &res)` 查询状态；当 `res.status != Error::Pending` 时必须调用 `release(ticket)` 归还槽位（处于 `Pending` 状态的票据不可释放，调用 `release` 会返回 `Error::Busy`）。
 - **主线程 Drain 路径**：
-  - **Actorless 命令**（`IsActorlessControlV1Command`：`RefreshLibrary`、`SetStageLoadReplacement`、`SetStudio`、`ResetStudio`、`SetExperiments`、`SetFootGrounding`、`SetGaze`、`SetBoneMaster`、`SetBoneOverride`、`ResetBoneOverride`、`ResetAllBoneOverrides`、`ReloadBoneOverrides`、`SaveBoneOverrides`）：在 `MotionTick` 中由 `Core::ProcessPendingActorlessControlV1Commands()`（[`src/plugin/GkPluginServiceApis.inl`](../src/plugin/GkPluginServiceApis.inl)）直接于 Unity 主线程消费，无需活跃舞者角色。
-  - **其余命令**（Load/Transport/Formation/Facial/Camera/Stage）：进入 `Core::ProcessPendingGuiCommands()` → `CompleteControlV1Command()`（[`src/core/GkCoreGuiDispatch.inl`](../src/core/GkCoreGuiDispatch.inl)），在 Unity 主线程 actor/LateUpdate tick 消费。
+  - **Actorless 命令**（`IsActorlessControlV1Command`：`RefreshLibrary`、`SetStageLoadReplacement`、`SetStudio`、`ResetStudio`、`SetExperiments`、`SetFootGrounding`、`SetGaze`、`SetBoneMaster`、`SetBoneOverride`、`ResetBoneOverride`、`ResetAllBoneOverrides`、`ReloadBoneOverrides`、`SaveBoneOverrides`）：在 `MotionTick` 中由 `Core::ProcessPendingActorlessControlV1Commands()`（[`src/GkControlV1Core.inl`](../src/GkControlV1Core.inl)）直接于 Unity 主线程消费，无需活跃舞者角色。
+  - **其余命令**（Load/Transport/Formation/Facial/Camera/Stage）：进入 `Core::ProcessPendingGuiCommands()` → `CompleteControlV1Command()`（[`src/GakuMotion.hpp`](../src/GakuMotion.hpp)、[`src/GkControlV1Core.inl`](../src/GkControlV1Core.inl)），在 Unity 主线程 actor/LateUpdate tick 消费。
 - **Session / Revision / Protection 校验**：
   - `CheckControlV1` 强制校对 `session`；对受动作生命周期影响的命令（`ControlV1NeedsMotionGeneration`，含 `Load`、Transport、Formation、Facial 及 `ExperimentField_SelectedMouthWeight`）校对 `motionGeneration`；对编排命令（`ControlV1NeedsFormationRevision`）同时校对 `formationRevision` 与 `actorEpoch`。
   - `CommandKind::Offset` 在 `formation.active == true` 时返回 `Error::Unsupported`（多人编排请改用 `FormationSetSlotOffset`）。
