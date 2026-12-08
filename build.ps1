@@ -174,6 +174,11 @@ $env:LIB = @((Join-Path $msvc.FullName 'lib\x64'), (Join-Path $sdk "Lib\$($sdkVe
     (Join-Path $sdk "Lib\$($sdkVersion.Name)\um\x64")) -join ';'
 $env:PATH = (Join-Path $msvc.FullName 'bin\Hostx64\x64') + ';' + (Join-Path $sdk "bin\$($sdkVersion.Name)\x64") + ';' + $env:PATH
 $compiler = Join-Path $msvc.FullName 'bin\Hostx64\x64\cl.exe'
+$exe = Join-Path $OutputRoot 'stage_runtime_contracts.exe'
+$obj = Join-Path $OutputRoot 'stage_runtime_contracts.obj'
+$argsForCompiler = @('/nologo', '/std:c++20', '/utf-8', '/EHsc', '/MT', '/W4',
+    "/I$(Join-Path $repo 'src')", "/I$(Join-Path $repo 'include')", "/I$(Join-Path $repo 'deps\KineTexture\src')",
+    (Join-Path $repo 'tests\test_stage_load_runtime.cpp'), "/Fe:$exe", "/Fo:$obj")
 Push-Location -LiteralPath $OutputRoot
 try {
     & $compiler @argsForCompiler
