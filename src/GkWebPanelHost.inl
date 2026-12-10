@@ -20,18 +20,21 @@
 		const DWORD length = GetModuleFileNameW(module, buffer, static_cast<DWORD>(std::size(buffer)));
 		if (!length || length >= std::size(buffer)) return {};
 		const std::filesystem::path modulePath(buffer, buffer + length);
-		cached = (modulePath.parent_path() / L"GakuMotion.UI").wstring();
+		cached = modulePath.parent_path().wstring();
 		return cached;
 	}
 
-	// GakuMotion owns its React/WebView2 UI bundle and ships GakuMotion.UI beside
-	// GakuMotion.dll in the plugin directory (for example GakuLoader/plugins/GakuMotion.UI).
-	// Never read a host-global UI folder outside the plugin's own directory.
+	// Prefer the packaged UI, with the previous layout available for in-place upgrades.
 	std::vector<std::wstring> WebPanelAssetsDirs()
 	{
 		std::vector<std::wstring> candidates;
 		const std::wstring moduleDir = WebPanelModuleAssetsDir();
-		if (!moduleDir.empty()) candidates.push_back(moduleDir);
+		if (!moduleDir.empty())
+		{
+			const std::filesystem::path root(moduleDir);
+			candidates.push_back((root / L"GakuMotion" / L"UI").wstring());
+			candidates.push_back((root / L"GakuMotion.UI").wstring());
+		}
 		return candidates;
 	}
 

@@ -1,3 +1,4 @@
+import * as React from 'react'
 import {
   RiAlertFill,
   RiCameraFill,
@@ -24,6 +25,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { IMPORT_SLOT, isSlotPlaceholder, vmdBadgeText } from '../protocol'
 import { motionStore, useMotionStore, type ImportSlotKey } from '../store'
 import { DragFloat } from '../components/DragFloat'
+import { CoverEditorModal } from '../components/CoverEditorModal'
 import { PendingBadge } from '../components/Unsupported'
 
 const SLOT_ORDER: ImportSlotKey[] = ['motion', 'facial', 'camera', 'audio']
@@ -56,6 +58,11 @@ export function ImportDialog() {
   const picks = motionStore.importFormPicks()
   const formError = motionStore.importFormError()
   const editing = form.mode === 'edit'
+  const [coverModalOpen, setCoverModalOpen] = React.useState(false)
+  const [coverDraft, setCoverDraft] = React.useState<string | null>(null)
+  React.useEffect(() => {
+    if (!open) setCoverDraft(null)
+  }, [open])
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) motionStore.closeImportForm() }}>
@@ -102,7 +109,34 @@ export function ImportDialog() {
                 onChange={(event) => motionStore.setImportSubtitle(event.target.value)}
               />
             </div>}
+            <div className="space-y-1.5">
+              <Label>专辑封面</Label>
+              <div className="flex items-center gap-2.5">
+                <div className="size-9 shrink-0 overflow-hidden rounded border border-border bg-muted/40">
+                  {coverDraft ? (
+                    <img src={coverDraft} alt="封面" className="size-full object-cover" />
+                  ) : (
+                    <div className="flex size-full items-center justify-center text-[10px] text-muted-foreground">默认</div>
+                  )}
+                </div>
+                <Button type="button" variant="outline" size="sm" className="h-8 px-2.5 text-xs" onClick={() => setCoverModalOpen(true)}>
+                  更换 / 裁剪封面…
+                </Button>
+                {coverDraft && (
+                  <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-xs text-muted-foreground" onClick={() => setCoverDraft(null)}>
+                    清除
+                  </Button>
+                )}
+              </div>
+            </div>
           </div>
+
+          <CoverEditorModal
+            open={coverModalOpen}
+            initialDataUrl={coverDraft}
+            onOpenChange={setCoverModalOpen}
+            onSave={(dataUrl) => setCoverDraft(dataUrl)}
+          />
 
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">

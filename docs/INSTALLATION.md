@@ -12,6 +12,10 @@ GakuMotion 在 Windows x64 的 PC DMM 版中由 GakuLoader 加载。
     plugins/
       GakuMotion.dll
       GakuMotion.VmdImporter.Native.dll
+      GakuMotion/
+        UI/index.html
+        UI/assets/
+        ExternalStage/                  # 按需存放外部舞台包
       GakuBurstBridge.dll               # 可选伴生库
     Configs/gakumotion/
       control.json
@@ -32,6 +36,8 @@ GakuMotion 在 Windows x64 的 PC DMM 版中由 GakuLoader 加载。
 
 两个 Motion DLL 应来自同一配套包。
 
+首次安装还需要单独安装 GakuLoader 和 WebView2 Evergreen Runtime。Motion 包提供插件、VMD 导入器和网页界面。
+
 ## 首次使用
 
 1. 正常退出游戏后将配套包解压到游戏根目录。
@@ -42,5 +48,7 @@ GakuMotion 在 Windows x64 的 PC DMM 版中由 GakuLoader 加载。
 ## 更新与恢复
 
 更新前退出游戏，备份当前程序、配置和完整曲库，再同时替换配套 DLL。
+
+新版可读取旧的 `plugins/GakuMotion.UI/` 和 `plugins/GakuMotion.ExternalStage/`。确认新版界面可用后，可归档旧界面。迁移外部舞台时，将旧目录整体移到 `plugins/GakuMotion/ExternalStage/` 并保留文件名，便于原有舞台选择继续使用。
 
 [使用指南](USAGE.md) · [排错指南](TROUBLESHOOTING.md)
