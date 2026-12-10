@@ -40,7 +40,13 @@ namespace ExternalStage
         wchar_t executable[32768];
         const DWORD length = GetModuleFileNameW(nullptr, executable, static_cast<DWORD>(std::size(executable)));
         if (!length || length >= std::size(executable)) return {};
-        return std::filesystem::path(executable).parent_path() / "GakuLoader/plugins/GakuMotion.ExternalStage";
+        const auto plugins = std::filesystem::path(executable).parent_path() / "GakuLoader/plugins";
+        const auto current = plugins / "GakuMotion/ExternalStage";
+        const auto legacy = plugins / "GakuMotion.ExternalStage";
+        std::error_code error;
+        if (std::filesystem::is_directory(current, error)) return current;
+        if (std::filesystem::is_directory(legacy, error)) return legacy;
+        return current;
     }
     inline Pending pending{};
     inline int mountedScene{}, hiddenScene{};

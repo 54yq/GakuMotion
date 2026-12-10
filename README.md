@@ -8,7 +8,7 @@
 
 GakuMotion 是《学园偶像大师》的 GakuLoader 演出插件，用游戏原有角色、服装和渲染环境播放外部 MMD 动作、表情、镜头与音乐。此分支由[野生的空白（54yq）](https://github.com/54yq)维护，基于 [crested-ezios/GakuMotion](https://github.com/crested-ezios/GakuMotion)。
 
-**本地测试版为 v4.6.21-web。** 外部摄影舞台仍是实验功能，完整演出和多人操作尚未完成游戏内验证，暂缓发布对应的预编译实例。[分支更新记录](docs/CHANGELOG.md) · [Web 看板说明](docs/WEB_PANEL_BRIDGE.md)
+**本地测试版为 v4.6.27-web。** 外部摄影舞台仍是实验功能，完整演出和多人操作尚未完成游戏内验证，暂缓发布对应的预编译实例。[分支更新记录](docs/CHANGELOG.md) · [Web 看板说明](docs/WEB_PANEL_BRIDGE.md)
 
 [上游安装指南](https://github.com/crested-ezios/GakuMotion/blob/main/docs/INSTALLATION.md) · [上游使用指南](https://github.com/crested-ezios/GakuMotion/blob/main/docs/USAGE.md) · [上游常见问题](https://github.com/crested-ezios/GakuMotion/blob/main/docs/TROUBLESHOOTING.md)
 
@@ -17,7 +17,7 @@ GakuMotion 是《学园偶像大师》的 GakuLoader 演出插件，用游戏原
 | 项目 | 版本与范围 |
 | --- | --- |
 | 当前源码 | `main` 上的 v4.5.4-web 包含录制、截图和音频服务接入，以及摄影多人编排和外部舞台的后续开发。Meni 舞台支持按原动作分两段控制 07、08、10 号位显隐。摄影多人支持清理离场演员残留槽位，以及播放中按名称重新分配后从原进度续播。 |
-| 本地构建 | v4.6.21-web 改进 Live 16:9 预览及原生镜头恢复，并记住摄影场景音乐默认设置。 |
+| 本地构建 | v4.6.27-web 将网页界面和外部舞台归入 Motion 专用目录，并兼容旧路径。 |
 | 已有发布记录 | GitHub 上最近的记录是 [v4.3.88-web](https://github.com/54yq/GakuMotion/releases/tag/fork-v4.3.88-web)，该记录未附带二进制资产。查阅该版本时，以对应标签下的源码和更新记录为准。 |
 | 已有演示 | 下方视频展示各自录制时的多人演出和舞台接管。外部摄影舞台和多人重绑等近期改动的验证进度以本页及更新记录为准。 |
 
@@ -81,7 +81,7 @@ Live 接管、原生物理和风场也属于实验功能，实际表现取决于
 ### 镜头、音效与骨骼校正
 
 - **外部摄影舞台**支持独立场景、演员起点对齐、灯光和接触阴影，以及逐道具时间轴。Web 看板支持实时预览、保存和取消道具位置调整。Meni 舞台提供前、后两段角色显隐开关，按原动作控制 07、08、10 号位。舞台调色板提供颜色预设、自定义取色与强度调整，应用于支持 `_StageGrade` 的舞台材质，调色强度最高 200%，新刻度 50% 对应原来的 100%。角色跟随调光沿用 Meni 环境光轨，并随播放、跳转和调色板变化更新。跟随强度可在 0% 到 200% 调节，默认 100%，0% 保留原生角色打光。 摄影光照初始化失败时保留原生打光并自动重试，日志会记录失败步骤。摄影也可使用角色固定打光（单独高光）。Meni 外部舞台启用跟随调光时会关闭并禁用摄影固定打光，解除跟随后可手动重新开启。
-  看板可打开 `GakuLoader/plugins/GakuMotion.ExternalStage/`，导入并切换 UnityFS 舞台包。外部包须与游戏的 Unity Windows 运行时兼容，并包含一个可加载场景。导入的舞台使用包内坐标和灯光，目录中的同名包会被保留。
+  看板可打开 `GakuLoader/plugins/GakuMotion/ExternalStage/`，导入并切换 UnityFS 舞台包，旧版外部舞台目录也可继续使用。外部包须与游戏的 Unity Windows 运行时兼容，并包含一个可加载场景。导入的舞台使用包内坐标和灯光，目录中的同名包会被保留。
 - **原生物理**在摄影和 Live 接管时过滤插件驱动角色的场景外力，同时保留原生 Swing 求解、碰撞与骨链限制。
 - **镜头与舞台**支持镜头随主角朝向、Live VMD 相机对齐及自由视角交接。景深和风场调整为实验选项。
 - **游戏音效**可单独屏蔽 Se（含界面音效）。开关默认关闭，离开支持场景或进入受保护的拍照流程时尝试恢复原状。来源为 huvz04 的上游 [PR #13](https://github.com/crested-ezios/GakuMotion/pull/13)，该 PR 已关闭，本分支保留实现。
