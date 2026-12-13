@@ -72,6 +72,7 @@ namespace GakuMotion
 					if (existing.boneTransforms[i]) ++existing.boundBoneCount;
 					if (hid == 54) existing.upperChestInClip = true;
 				}
+				existing.wristTracks.reset();
 				UpdateClipGroundAnchor(existing, clip);
 				existing.clipBindingDirty = false;
 				existing.lastGeometryProbeTime = -99.0f;

@@ -335,6 +335,106 @@ static void TestWristTwistContinuityRegression()
 		}
 	}
 
+	// Exercise the actual sampled-pose path, not just two isolated rotations.
+	// The left and right hands move through opposite branches. Alternate q/-q.
+	MotionClip sweep;
+	sweep.version = 4;
+	sweep.format = MotionClip::Format::kGkClip;
+	sweep.fps = 30.f;
+	sweep.total_frames = 361;
+	sweep.bones = {{15, "LeftLowerArm"}, {16, "RightLowerArm"}, {17, "LeftHand"}, {18, "RightHand"}};
+	sweep.bone_count = 4;
+	sweep.bone_parent_hids = BuildBoneParentHids(sweep.bones);
+	sweep.root_positions.resize(sweep.total_frames);
+	const auto elbow = Quaternion::FromEulerDegreesXYZ(0, 60, 0);
+	for (int i = 0; i <= 360; ++i)
+	{
+		sweep.bone_rotations.insert(sweep.bone_rotations.end(), {elbow, elbow});
+		for (int sign : {-1, 1})
+		{
+			auto q = Quaternion::FromEulerDegreesXYZ(float(sign * i), 0, 0);
+			if (i % 2) q = Quaternion(-q.x, -q.y, -q.z, -q.w);
+			sweep.bone_rotations.push_back(q);
+		}
+	}
+	binding.actor = &binding;
+	binding.bindPoseCaptured = true;
+	binding.boneTransforms = {&arms[0].forearm, &arms[1].forearm, &arms[0].hand, &arms[1].hand};
+	const auto sampleFrame = [&](float f)
+	{
+		controller.ApplyMotionToBinding(binding, sweep, f / sweep.fps);
+		for (int side = 0; side < 2; ++side)
+		{
+			const float angle = side ? f : -f;
+			const auto& arm = arms[side];
+			if (!QuatNear(arm.hand, Quaternion::FromEulerDegreesXYZ(angle, 0, 0)) ||
+			    std::fabs(degY(arm.support) + 24.f) > .002f) return false;
+			if (f <= 240.f && (std::fabs(degX(arm.roll) - angle * .36666667f) > .002f ||
+			                   std::fabs(degX(arm.handSupport) - angle * .66f) > .002f)) return false;
+		}
+		return true;
+	};
+	Check(sampleFrame(180.1f) && sampleFrame(179.9f) && sampleFrame(0.f) && sampleFrame(180.f),
+	      "first sample beyond seam, reverse seek and exact half turn retain calibrated twist");
+	bool valid = true;
+	float previous = 0.f;
+	for (int i = 0; i <= 360; ++i)
+	{
+		valid &= sampleFrame(float(i));
+		const float current = degX(arms[1].handSupport);
+		valid &= std::isfinite(current) && std::fabs(current - previous) < 1.51f;
+		previous = current;
+	}
+	Check(valid && std::fabs(previous) < .002f, "no snap through a full revolution or on returning to neutral");
+	for (int i = 480; i >= 0; --i) valid &= sampleFrame(.5f * i);
+	Check(valid, "reverse fractional samples use source keys, not previous helper outputs");
+
+	BoneOverrideSet wristEdits;
+	BoneRotationOffset pitch;
+	pitch.humanoidId = 18;
+	controller.SetBoneOverrides(&wristEdits);
+	for (float x : {179.9f, 180.1f, 179.9f})
+	{
+		pitch.eulerDeg = {x, 0, 0};
+		wristEdits.SetDynamic({pitch});
+		controller.ApplyMotionToBinding(binding, sweep, 0.f);
+		Check(std::fabs(degX(arms[1].handSupport) - .66f * x) < .002f,
+		      "paused local X edits keep the authored turn across the seam");
+	}
+	// A second turn crosses the original zero at 360, but a -60 degree
+	// local adjustment puts the actual neutral crossing at 420.
+	auto twice = sweep;
+	twice.total_frames = 721;
+	twice.root_positions.resize(721);
+	twice.bone_rotations.insert(twice.bone_rotations.end(), sweep.bone_rotations.begin() + 4,
+	                           sweep.bone_rotations.end());
+	pitch.eulerDeg = {-60, 0, 0};
+	wristEdits.SetDynamic({pitch});
+	previous = -.66f * 60.f;
+	bool bounded = true;
+	for (int i = 0; i <= 720; ++i)
+	{
+		controller.ApplyMotionToBinding(binding, twice, float(i) / twice.fps);
+		const float current = degX(arms[1].handSupport);
+		bounded &= std::isfinite(current) && std::fabs(current - previous) < 1.51f;
+		previous = current;
+	}
+	Check(bounded, "local pitch is included before resolving turns, including the authored neutral crossing");
+	controller.SetBoneOverrides(nullptr);
+
+	auto world = sweep;
+	world.format = MotionClip::Format::kGkWorldDump;
+	for (size_t i = 0; i < world.bone_rotations.size(); i += 4)
+		for (size_t side : {2u, 3u}) world.bone_rotations[i + side] = elbow * world.bone_rotations[i + side];
+	aux_model::WristTwistTrack track;
+	track.Build(world, 18, Quaternion::Identity());
+	Check(std::fabs(track.Reference(190.5f) - 190.5f) < .002f,
+	      "actor-relative hand is expressed in the moving forearm frame");
+	world.bone_rotations[180 * 4 + 3] = elbow * Quaternion{0, 1, 0, 0};
+	track.Build(world, 18, Quaternion::Identity());
+	Check(!std::isfinite(track.Reference(180.f)) && track.Reference(181.f) < 0.f,
+	      "undefined X projection breaks the turn instead of propagating a stale branch");
+
 	// Diagnostic opt-out confirms the legacy >120 deg jump is reproduced without continuity.
 	controller.forearmHContinuity = false;
 	const auto legacyBefore = evalWrist(q179, q179);
