@@ -179,7 +179,172 @@ static void TestForearmGetchaAuxRegression()
 	verify(samples[1], false, true);
 	Check(QuatNear(leftRoll, arms[0].roll) && QuatNear(rightRoll, arms[1].roll) &&
 	      QuatNear(leftHand, arms[0].handSupport) && QuatNear(rightHand, arms[1].handSupport),
-	      "the ForeArm_H option does not affect either wrist-driven helper");
+	      "continuity keeps ordinary +-35 degree wrist calibration identical when disabled");
+}
+
+static void TestWristTwistContinuityRegression()
+{
+	BeginTest("Wrist ForeArm_Roll_H and Hand_H continuity across +-180 deg twist");
+
+	struct Arm
+	{
+		Quaternion forearm, hand, support, roll, handSupport;
+	};
+	Arm arms[2];
+	const auto configure = [](auto& binding, Arm& arm)
+	{
+		binding.foreArm = &arm.forearm;
+		binding.hand = &arm.hand;
+		binding.foreArmH = &arm.support;
+		binding.foreArmRollH = &arm.roll;
+		binding.handH = &arm.handSupport;
+	};
+
+	IdolController controller;
+	controller.fnGetLocalRotation = [](void* transform, float* out)
+	{
+		const auto& rotation = *static_cast<Quaternion*>(transform);
+		out[0] = rotation.x; out[1] = rotation.y; out[2] = rotation.z; out[3] = rotation.w;
+	};
+	controller.fnSetLocalRotation = [](void* transform, float x, float y, float z, float w)
+	{
+		*static_cast<Quaternion*>(transform) = {x, y, z, w};
+	};
+	IdolBoneBinding binding;
+	configure(binding.leftArmAux, arms[0]);
+	configure(binding.rightArmAux, arms[1]);
+
+	const auto degX = [](Quaternion q)
+	{
+		return 114.591559f * std::atan2(q.x, q.w);
+	};
+	const auto degY = [](Quaternion q)
+	{
+		return 114.591559f * std::atan2(q.y, q.w);
+	};
+	const auto shortestAngleDeg = [](Quaternion a, Quaternion b)
+	{
+		const float dot = std::clamp(std::fabs(Quaternion::Dot(a, b)), 0.0f, 1.0f);
+		return 114.591559f * std::acos(dot);
+	};
+
+	struct SampleOut
+	{
+		std::array<float, 2> forearmH{};
+		std::array<float, 2> rollAngle{};
+		std::array<float, 2> handAngle{};
+		std::array<Quaternion, 2> rollQ{};
+		std::array<Quaternion, 2> handQ{};
+	};
+
+	const auto evalWrist = [&](const Quaternion& leftHand, const Quaternion& rightHand, bool negate = false)
+	{
+		arms[0].forearm = Quaternion::FromEulerDegreesXYZ(0.0f, 60.0f, 0.0f);
+		arms[1].forearm = Quaternion::FromEulerDegreesXYZ(0.0f, 60.0f, 0.0f);
+		arms[0].hand = negate ? Quaternion(-leftHand.x, -leftHand.y, -leftHand.z, -leftHand.w) : leftHand;
+		arms[1].hand = negate ? Quaternion(-rightHand.x, -rightHand.y, -rightHand.z, -rightHand.w) : rightHand;
+		controller.ApplyAuxModelToBinding(binding);
+
+		SampleOut out{};
+		for (std::size_t side = 0; side < 2; ++side)
+		{
+			out.forearmH[side] = degY(arms[side].support);
+			out.rollAngle[side] = degX(arms[side].roll);
+			out.handAngle[side] = degX(arms[side].handSupport);
+			out.rollQ[side] = arms[side].roll;
+			out.handQ[side] = arms[side].handSupport;
+			Check(std::fabs(arms[side].roll.y) < 1.0e-6f && std::fabs(arms[side].roll.z) < 1.0e-6f &&
+			      std::fabs(arms[side].handSupport.y) < 1.0e-6f && std::fabs(arms[side].handSupport.z) < 1.0e-6f,
+			      "wrist helpers remain pure local X rotations");
+			Check(std::fabs(out.forearmH[side] + 24.0f) <= 0.002f,
+			      "bent forearm helper stays steady at -24 deg during wrist twist");
+		}
+		return out;
+	};
+
+	Check(controller.forearmHContinuity, "continuity mode enabled by default for wrist channels");
+
+	// Issue #25 minimal repro across +180 and -180 on both sides.
+	for (const float center : {180.0f, -180.0f})
+	{
+		const float xBefore = center - 0.1f;
+		const float xAfter = center + 0.1f;
+		const auto before = evalWrist(Quaternion::FromEulerDegreesXYZ(xBefore, 0.0f, 0.0f),
+		                              Quaternion::FromEulerDegreesXYZ(xBefore, 0.0f, 0.0f));
+		const auto after = evalWrist(Quaternion::FromEulerDegreesXYZ(xAfter, 0.0f, 0.0f),
+		                             Quaternion::FromEulerDegreesXYZ(xAfter, 0.0f, 0.0f));
+		for (std::size_t side = 0; side < 2; ++side)
+		{
+			const float rollStep = shortestAngleDeg(before.rollQ[side], after.rollQ[side]);
+			const float handStep = shortestAngleDeg(before.handQ[side], after.handQ[side]);
+			Check(rollStep < 0.01f && handStep < 0.01f,
+			      std::string(side == 0 ? "left" : "right") + " seam crossing near " + std::to_string(center) +
+			      " stays continuous within 0.01 deg");
+		}
+	}
+
+	// Preserve existing calibration identically through +-150 deg and verify sign & reverse-seek invariance.
+	for (const float angle : {-150.0f, -90.0f, -35.0f, 35.0f, 90.0f, 150.0f})
+	{
+		const auto q = Quaternion::FromEulerDegreesXYZ(angle, 0.0f, 0.0f);
+		const auto direct = evalWrist(q, q, false);
+		const auto negated = evalWrist(q, q, true);
+		for (std::size_t side = 0; side < 2; ++side)
+		{
+			Check(std::fabs(direct.rollAngle[side] - 0.36666667f * angle) <= 0.002f &&
+			      std::fabs(direct.handAngle[side] - 0.66f * angle) <= 0.002f,
+			      "both sides retain exact calibrated wrist twist at " + std::to_string(angle));
+			Check(QuatNear(direct.rollQ[side], negated.rollQ[side]) &&
+			      QuatNear(direct.handQ[side], negated.handQ[side]),
+			      "wrist output is invariant to quaternion sign at " + std::to_string(angle));
+		}
+	}
+
+	// Reverse / out-of-order sampling at the seam gives identical results regardless of prior pose.
+	const auto q179 = Quaternion::FromEulerDegreesXYZ(179.9f, 0.0f, 0.0f);
+	const auto q180 = Quaternion::FromEulerDegreesXYZ(180.1f, 0.0f, 0.0f);
+	const auto q90 = Quaternion::FromEulerDegreesXYZ(90.0f, 0.0f, 0.0f);
+	const auto forward180 = evalWrist(q180, q180);
+	evalWrist(q90, q90);
+	const auto reverse179 = evalWrist(q179, q179);
+	const auto forward179 = evalWrist(q179, q179);
+	evalWrist(q180, q180);
+	const auto back179 = evalWrist(q179, q179);
+	const auto reseek180 = evalWrist(q180, q180);
+	for (std::size_t side = 0; side < 2; ++side)
+	{
+		Check(QuatNear(forward180.rollQ[side], reseek180.rollQ[side]) &&
+		      QuatNear(forward180.handQ[side], reseek180.handQ[side]) &&
+		      QuatNear(reverse179.rollQ[side], forward179.rollQ[side]) &&
+		      QuatNear(forward179.handQ[side], back179.handQ[side]),
+		      "wrist continuity is stateless across reverse and out-of-order seeks");
+	}
+
+	// Exact half turn (1, 0, 0, 0) and undefined X projection half turns (0, 1, 0, 0) / (0, 0, 1, 0) settle at 0 deg.
+	for (const Quaternion& singularity : {Quaternion{1.0f, 0.0f, 0.0f, 0.0f},
+	                                      Quaternion{0.0f, 1.0f, 0.0f, 0.0f},
+	                                      Quaternion{0.0f, 0.0f, 1.0f, 0.0f}})
+	{
+		const auto s = evalWrist(singularity, singularity, false);
+		const auto sNeg = evalWrist(singularity, singularity, true);
+		for (std::size_t side = 0; side < 2; ++side)
+		{
+			Check(std::fabs(s.rollAngle[side]) <= 0.002f && std::fabs(s.handAngle[side]) <= 0.002f &&
+			      QuatNear(s.rollQ[side], sNeg.rollQ[side]) && QuatNear(s.handQ[side], sNeg.handQ[side]),
+			      "exact X half-turn and undefined X projection agree at 0 deg on both sides");
+		}
+	}
+
+	// Diagnostic opt-out confirms the legacy >120 deg jump is reproduced without continuity.
+	controller.forearmHContinuity = false;
+	const auto legacyBefore = evalWrist(q179, q179);
+	const auto legacyAfter = evalWrist(q180, q180);
+	for (std::size_t side = 0; side < 2; ++side)
+	{
+		Check(shortestAngleDeg(legacyBefore.rollQ[side], legacyAfter.rollQ[side]) > 120.0f &&
+		      shortestAngleDeg(legacyBefore.handQ[side], legacyAfter.handQ[side]) > 120.0f,
+		      "disabling continuity reproduces Issue #25 >120 deg jump across 180 deg");
+	}
 }
 
 static void TestForearmAuxContinuityConfig()

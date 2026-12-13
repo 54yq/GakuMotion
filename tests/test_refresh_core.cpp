@@ -2514,6 +2514,18 @@ static void TestSecondaryPhysicsConfig()
 	core.ApplyDeclarativeConfig();
 	Check(!core.config.beforeQuartzExperiment && !core.guiBeforeQuartzExperiment.load(),
 	      "declarative physics off cannot retain BeforeQuartz");
+	Check(core.config.photographyNativeOnly, "photography native-only stays enabled by default");
+	Check(RuntimeConfig::DefaultTemplate().find("\"photography_native_only\": true") != std::string::npos,
+	      "generated template enables photography_native_only by default");
+	WriteTextFile(file, R"({"secondary_physics":{"backend":"native","photography_native_only":false}})");
+	Check(core.config.Reload() && !core.config.photographyNativeOnly,
+	      "explicit false opts photography into built-in physics fallback");
+	WriteTextFile(file, R"({"secondary_physics":{"backend":"native"}})");
+	Check(core.config.Reload() && core.config.photographyNativeOnly,
+	      "omitting photography_native_only restores native-only default");
+	WriteTextFile(file, R"({"secondary_physics":{"backend":"native","photography_native_only":"false"}})");
+	Check(core.config.Reload() && core.config.photographyNativeOnly,
+	      "invalid photography_native_only type keeps native-only default");
 	fs::remove(file);
 }
 
@@ -3472,6 +3484,7 @@ int main(int argc, char** argv)
  TestGkClipWristOverrideSpaces();
  TestAuxQuaternionSignInvariance();
  TestForearmGetchaAuxRegression();
+ TestWristTwistContinuityRegression();
  TestForearmAuxContinuityConfig();
  TestPlayerSeekSync();
  TestPlaybackSpeedAndClock();

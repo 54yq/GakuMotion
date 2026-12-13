@@ -216,13 +216,28 @@ namespace EnsemblePhysicsRuntimeFixture {
         Check(g_ensemblePhysics[0].actual == 1 && g_ensemblePhysics[0].fallback.GetStats().frames == 1 &&
             !core.TrackForSlot(0)->controller.fallbackMuteAnimator,
             "pending native jobs outside Photography retain their existing fallback behavior");
+        Check(SelectSecondaryPhysicsBackend(0, false, false, true, true) == 0 &&
+            SelectSecondaryPhysicsBackend(0, true, false, false, false) == 0 &&
+            SelectSecondaryPhysicsBackend(1, false, false, true, true) == 1 &&
+            SelectSecondaryPhysicsBackend(2, true, false, true, true) == 2 &&
+            SelectSecondaryPhysicsBackend(2, false, false, true, true) == 0 &&
+            SelectSecondaryPhysicsBackend(2, false, true, true, false) == 0 &&
+            SelectSecondaryPhysicsBackend(2, false, false, true, false) == 1 &&
+            SelectSecondaryPhysicsBackend(2, false, false, false, true) == 1,
+            "secondary physics selection keeps Photography native-only by default while preserving explicit fallback");
         stale = -1;
         publish(0, 78);
         fail = 0;
         publish(0, 79, true);
+        Check(g_ensemblePhysics[0].actual == 0 && g_ensemblePhysics[0].fallback.GetStats().frames == 1 &&
+            !core.TrackForSlot(0)->controller.fallbackMuteAnimator &&
+            core.formation.slots[0].physicsBackend.rfind("native unavailable:", 0) == 0,
+            "a rejected native job in Photography stays off under default photographyNativeOnly");
+        core.config.photographyNativeOnly = false;
+        publish(0, 80, true);
         Check(g_ensemblePhysics[0].actual == 1 && g_ensemblePhysics[0].fallback.GetStats().frames == 2 &&
             core.TrackForSlot(0)->controller.fallbackMuteAnimator,
-            "a rejected native job in Photography activates the existing muted fallback");
+            "explicitly disabling photographyNativeOnly allows muted fallback when native fails");
         ClearSecondaryPhysics(true);
     }
 

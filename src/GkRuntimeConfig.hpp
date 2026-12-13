@@ -90,9 +90,9 @@ namespace GakuMotion
 		// Opt-in experiment: preserve the Animator graph for native hair/cloth jobs.
 		// Missing keeps the existing runtime setting; default remains legacy mute.
 		int preserveAnimatorForSecondaryPhysics{-1};
-		// Native is preferred by default. It requires the optional
-		// companion DLL and otherwise uses fallback; no private ABI lives here.
-		bool photographyNativeOnly{false};
+		// Native is preferred by default. It requires GakuBurstBridge and in
+		// Photography stays off when unavailable unless photography_native_only is false.
+		bool photographyNativeOnly{true};
 		int secondaryPhysicsBackend{2}; // 0=off, 1=fallback, 2=native
 		bool beforeQuartzExperiment{true}; // Internalized always-on for native injection.
 		bool sleeveMuscleDiagnostics{false}; // Bounded read-only native-reader samples.

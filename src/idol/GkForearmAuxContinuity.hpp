@@ -12,12 +12,25 @@ namespace GakuMotion::aux_model
 			(channel.sourceHid == 15 || channel.sourceHid == 16);
 	}
 
-	inline float EvaluateForearmBendSupport(const AuxChannelModel& channel, Quaternion rotation) noexcept
+	inline bool IsWristTwistSupport(const AuxChannelModel& channel) noexcept
+	{
+		return channel.kind == AuxModelKind::kTwistExact && channel.sourceAxis == 0 &&
+			(channel.sourceHid == 17 || channel.sourceHid == 18);
+	}
+
+	inline bool IsAuxTwistContinuityChannel(const AuxChannelModel& channel) noexcept
+	{
+		return IsForearmBendSupport(channel) || IsWristTwistSupport(channel);
+	}
+
+	inline float EvaluateAuxTwistContinuity(const AuxChannelModel& channel, Quaternion rotation) noexcept
 	{
 		const float normSquared = Quaternion::Dot(rotation, rotation);
 		if (!std::isfinite(normSquared) || normSquared < 1e-8f) return channel.twistOffset;
 
-		const float axial = rotation.y;
+		const float axial = (channel.sourceAxis == 0)
+			                    ? rotation.x
+			                    : ((channel.sourceAxis == 1) ? rotation.y : rotation.z);
 		const float projected = std::hypot(axial, rotation.w);
 		const float confidence = projected / std::sqrt(normSquared);
 		const auto smooth = [](float x)
@@ -25,8 +38,8 @@ namespace GakuMotion::aux_model
 			x = std::clamp(x, 0.0f, 1.0f);
 			return x * x * (3.0f - 2.0f * x);
 		};
-		// A pure half turn away from the hinge axis has no well-defined twist.
-		// Avoid amplifying the tiny projection into a large auxiliary bend.
+		// A pure half turn away from the calibrated twist axis has no well-defined twist.
+		// Avoid amplifying the tiny projection into a large auxiliary rotation.
 		const float axisWeight = smooth((confidence - 0.10f) / 0.25f);
 		if (axisWeight == 0.0f) return channel.twistOffset;
 
@@ -38,5 +51,10 @@ namespace GakuMotion::aux_model
 		const float edgeWeight = smooth((180.0f - magnitude) / 30.0f);
 		const float signedAngle = std::signbit(axial) == std::signbit(rotation.w) ? magnitude : -magnitude;
 		return channel.twistOffset + channel.coefficient * signedAngle * edgeWeight * axisWeight;
+	}
+
+	inline float EvaluateForearmBendSupport(const AuxChannelModel& channel, Quaternion rotation) noexcept
+	{
+		return EvaluateAuxTwistContinuity(channel, rotation);
 	}
 }

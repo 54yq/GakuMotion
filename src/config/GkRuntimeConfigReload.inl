@@ -270,7 +270,7 @@ namespace GakuMotion
 			}
 		}
 		const auto* photographyNative = root.FindPath("secondary_physics.photography_native_only");
-		photographyNativeOnly = photographyNative && photographyNative->IsBool() && photographyNative->boolValue;
+		photographyNativeOnly = (photographyNative && photographyNative->IsBool()) ? photographyNative->boolValue : true;
 		// Pre-Quartz sync is internalized as always-on whenever native backend is active.
 		beforeQuartzExperiment = (secondaryPhysicsBackend == 2);
 		sleeveMuscleDiagnostics = false;
