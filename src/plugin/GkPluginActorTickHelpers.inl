@@ -284,8 +284,7 @@ static void RunActorPhysicsAndProbes(
 			                                                      core.config.sleeveMuscleDiagnostics, filterSceneForces);
 			const std::string reason = requested == 2 ? g_burstBridge.reason : requested == 1 ? "fallback" : "off";
 			const bool pending = IsNativePhysicsPending(requested, reason);
-			const int actual = SelectSecondaryPhysicsBackend(requested, native, pending, filterSceneForces,
-			                                                 core.config.photographyNativeOnly);
+			const int actual = SelectSecondaryPhysicsBackend(requested, native, filterSceneForces);
 			if (g_physicsActual == 1 && actual != 1) g_fallbackPhysics.Restore(player.controller);
 			g_physicsActual = actual;
 			SyncFallbackAnimatorMute(player.controller, activeActor, binding->second, actual == 1 && !pending);
