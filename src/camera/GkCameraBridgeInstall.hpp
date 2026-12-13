@@ -21,6 +21,17 @@ namespace CameraBridge
 		sharedWrites = {};
 		for (auto& target : sharedWriteTargets) target = nullptr;
 		Controller().Release(OnUnityThread());
+		shadowPassEnabled.store(false, std::memory_order_release);
+		if (shadowPassRegistered && GakuMotion::host::shadowPass.unregisterObserver)
+		{
+			const auto status = GakuMotion::host::shadowPass.unregisterObserver(
+				GakuMotion::host::shadowPass.context);
+			if (status != GAKU_OK && g_hostContext.logWarn)
+				g_hostContext.logWarn("[GakuMotion][Camera] gakuloader.shadow-pass unregisterObserver failed: status=%d",
+					static_cast<int>(status));
+		}
+		shadowPassRegistered = false;
+		activeShadowAnchors.clear();
 		if (authorityMode && GakuMotion::host::cameraAuthority.unregisterProvider)
 		{
 			GakuMotion::host::cameraAuthority.unregisterProvider(GakuMotion::host::cameraAuthority.context);
@@ -293,21 +304,50 @@ namespace CameraBridge
 				(void*)AfterFrameRenderingManager, (void**)&managerEndFrameRender);
 		}
 
-		// Hook DrawActorShadowPass.AddRenderPasses for actor shadow experiments (anchor / bypass)
-		void* drawShadowPassKlass = FindClass("vl-unity.Runtime.dll", "VL.Rendering", "DrawActorShadowPass");
-		if (drawShadowPassKlass)
+		// Observe / bypass DrawActorShadowPass.AddRenderPasses via GakuLoader shadow-pass
+		// service when available; fall back to AcquireHook only on older GakuLoader hosts.
+		if (GakuMotion::host::active && GakuMotion::host::shadowPass.registerObserver)
 		{
-			const auto metadata = GroundShadowProbeBootstrap::Resolve(g_gameAssembly).method;
-			void* rendererClass = FindClass("Unity.RenderPipelines.Universal.Runtime.dll", "UnityEngine.Rendering.Universal", "ScriptableRenderer");
-			void* dataClass = FindClass("Unity.RenderPipelines.Universal.Runtime.dll", "UnityEngine.Rendering.Universal", "RenderingData");
-			const void* method = rendererClass && dataClass ? metadata.Find(drawShadowPassKlass, "AddRenderPasses", false,
-				{0x01}, {{0x12, rendererClass}, {0x11, dataClass, true}}) : nullptr;
-			void* pAddPasses = GroundShadowProbeBootstrap::MethodPointer(method);
-			if (pAddPasses)
+			GakuShadowPassCallbacksV1 shadowCallbacks{};
+			shadowCallbacks.abiVersion = GAKU_SHADOW_PASS_VERSION;
+			shadowCallbacks.structSize = sizeof(shadowCallbacks);
+			shadowCallbacks.userData = nullptr;
+			shadowCallbacks.onBeforeAddRenderPasses = OnBeforeAddRenderPasses;
+			shadowCallbacks.onAfterAddRenderPasses = OnAfterAddRenderPasses;
+			shadowPassEnabled.store(true, std::memory_order_release);
+			const auto status = GakuMotion::host::shadowPass.registerObserver(
+				GakuMotion::host::shadowPass.context, &shadowCallbacks);
+			if (status == GAKU_OK)
 			{
-				InstallHook("DrawActorShadowPass.AddRenderPasses", pAddPasses,
-					 reinterpret_cast<void*>(Detour_AddRenderPasses),
-					 reinterpret_cast<void**>(&orig_AddRenderPasses));
+				shadowPassRegistered = true;
+				if (g_hostContext.logInfo)
+					g_hostContext.logInfo("[GakuMotion][Camera] connected to gakuloader.shadow-pass observer");
+			}
+			else
+			{
+				shadowPassEnabled.store(false, std::memory_order_release);
+				if (g_hostContext.logWarn)
+					g_hostContext.logWarn("[GakuMotion][Camera] gakuloader.shadow-pass registerObserver failed: status=%d",
+						static_cast<int>(status));
+			}
+		}
+		else
+		{
+			void* drawShadowPassKlass = FindClass("vl-unity.Runtime.dll", "VL.Rendering", "DrawActorShadowPass");
+			if (drawShadowPassKlass)
+			{
+				const auto metadata = GroundShadowProbeBootstrap::Resolve(g_gameAssembly).method;
+				void* rendererClass = FindClass("Unity.RenderPipelines.Universal.Runtime.dll", "UnityEngine.Rendering.Universal", "ScriptableRenderer");
+				void* dataClass = FindClass("Unity.RenderPipelines.Universal.Runtime.dll", "UnityEngine.Rendering.Universal", "RenderingData");
+				const void* method = rendererClass && dataClass ? metadata.Find(drawShadowPassKlass, "AddRenderPasses", false,
+					{0x01}, {{0x12, rendererClass}, {0x11, dataClass, true}}) : nullptr;
+				void* pAddPasses = GroundShadowProbeBootstrap::MethodPointer(method);
+				if (pAddPasses)
+				{
+					InstallHook("DrawActorShadowPass.AddRenderPasses", pAddPasses,
+						 reinterpret_cast<void*>(Detour_AddRenderPasses),
+						 reinterpret_cast<void**>(&orig_AddRenderPasses));
+				}
 			}
 		}
 
