@@ -2431,6 +2431,13 @@ static void TestSecondaryPhysicsConfig()
 	core.config.Reload();
 	Check(core.config.preserveAnimatorForSecondaryPhysics == 0, "generated template keeps experiment off");
 	Check(core.config.secondaryPhysicsBackend == 2, "native is the default backend");
+    Check(!core.config.photographySwingRenderAlignment, "photography alignment is opt-in");
+    WriteTextFile(file, R"({"secondary_physics":{"photography_swing_render_alignment":true}})");
+    core.config.Reload();
+    Check(core.config.photographySwingRenderAlignment, "explicit alignment opt-in");
+    WriteTextFile(file, R"({"secondary_physics":{"photography_swing_render_alignment":1}})");
+    core.config.Reload();
+    Check(!core.config.photographySwingRenderAlignment, "invalid alignment option resets to off");
 	Check(core.config.beforeQuartzExperiment && !core.config.sleeveMuscleDiagnostics,
 	      "generated template internalizes BeforeQuartz on native while keeping reader diagnostics off");
 	Check(RuntimeConfig::DefaultTemplate().find("before_quartz_experiment") == std::string::npos,

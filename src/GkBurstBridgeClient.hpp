@@ -1,6 +1,7 @@
 #pragma once
 #include "GakuBurstBridge.h"
 #include "GkIdolController.hpp"
+#include "GkNativeSwingRenderPose.hpp"
 #include <windows.h>
 #include <string>
 
@@ -22,6 +23,7 @@ namespace GakuMotion
 		uint64_t lastSequence_{};
 		std::chrono::steady_clock::time_point lastMatch_{};
 		GbbConfig config_{};
+		NativeSwingRenderHistory renderHistory_;
 
 		static HMODULE LoadGuarded(const wchar_t* path)
 		{
@@ -114,6 +116,7 @@ namespace GakuMotion
 
 		bool ClearForCapture()
 		{
+			renderHistory_.Clear();
 			if (!captureInputOutstanding_) return true;
 			if (!api_.publish) return !captureInputOutstanding_;
 			GbbStatus observed{};
@@ -210,8 +213,9 @@ namespace GakuMotion
 		}
 
 		bool Publish(const IdolBoneBinding& b, const IdolController& ctrl, float time, int frame,
-		             bool beforeQuartz = false, bool sleeveDiagnostics = false, bool filterSceneForces = false)
+		             bool beforeQuartz = false, bool sleeveDiagnostics = false, bool filterSceneForces = false, bool alignPose = false)
 		{
+			if (!alignPose) renderHistory_.Clear();
 			if (!Ensure()) return false;
 			if (faulted_) return false;
 			if (!b.cachedAnimator || !ctrl.fnGetLocalRotation || !ctrl.fnGetLocalPosition)
@@ -279,7 +283,9 @@ namespace GakuMotion
 					reason = "native_pending_stale";
 					return false;
 				}
-				reason = "native";
+				if (alignPose && result == GBB_OK) renderHistory_.Present(packet, status, ctrl);
+                else renderHistory_.Clear();
+                reason = "native";
 				return true;
 			}
 			reason = "native_pending";
@@ -293,6 +299,7 @@ namespace GakuMotion
 
 		void Clear()
 		{
+			renderHistory_.Clear();
 			if (api_.clear && ClearGuarded(api_, GBB_CLEAR_RESET_FAULT) == GBB_OK)
 				captureInputOutstanding_ = false;
 			status = {};
