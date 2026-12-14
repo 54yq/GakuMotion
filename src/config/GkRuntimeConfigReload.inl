@@ -270,6 +270,8 @@ namespace GakuMotion
 		}
 		// Pre-Quartz sync is internalized as always-on whenever native backend is active.
 		beforeQuartzExperiment = (secondaryPhysicsBackend == 2);
+		const auto* independentActorGraphOption = root.FindPath("secondary_physics.independent_actor_graph");
+		independentActorGraph = independentActorGraphOption && independentActorGraphOption->IsBool() && independentActorGraphOption->boolValue;
 		sleeveMuscleDiagnostics = false;
 		if (const auto* v = root.FindPath("secondary_physics.sleeve_muscle_diagnostics"); v && v->IsBool())
 			sleeveMuscleDiagnostics = v->boolValue;

@@ -1,5 +1,6 @@
 #pragma once
 #include "GakuBurstBridge.h"
+#include "GkNativeGraphInput.hpp"
 #include "GkIdolController.hpp"
 #include <deque>
 #include <chrono>
@@ -158,6 +159,7 @@ public:
             slot.generation=slot.status.generation; slot.minimumFrame=frame;
             slot.sequence=0; slot.matched={};
         }
+        if (result==GBB_OK && nativeGraphInput) nativeGraphInput(packet,slot.status);
         if (slot.status.state==GBB_STATE_INJECTING && slot.status.injected && slot.status.writes && slot.status.actor==binding.actor) {
             const auto now=std::chrono::steady_clock::now();
             if (slot.status.sequence<slot.sequence) return Fail(index,"context_sequence_regressed");

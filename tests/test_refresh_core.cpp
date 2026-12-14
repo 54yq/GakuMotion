@@ -21,6 +21,7 @@
 #include "GkMotionData.hpp"
 #include "GkJsonLite.hpp"
 #include "GkBoneOverride.hpp"
+#include "GkActorGraphPolicy.hpp"
 #include "GkRuntimeConfig.hpp"
 #include "GkIdolController.hpp"
 #include "GkMotionPlayer.hpp"
@@ -3498,6 +3499,16 @@ int main(int argc, char** argv)
  StageInteropHarness::Test();
  TestEnsembleRuntime(repoRoot);
 #ifdef _WIN32
+ {
+    using namespace GakuMotion::live_physics_clock;
+    BeginTest("independent graph ownership");
+    Check(ValidEmptyTrack(1,true,true,1.f) && !ValidEmptyTrack(1,true,false,1.f) && !ValidEmptyTrack(1,true,true,0.f),"empty mixer requires a verified connection");
+    int state=1; bool destroyed=false;
+    Check(!StopBeforeDestroy([&]{return state;},[]{return false;},[&]{return destroyed=true;}) && !destroyed,"never destroy a running graph");
+    Check(StopBeforeDestroy([&]{return state;},[&]{state=0;return true;},[&]{return destroyed=true;}),"stop then destroy");
+    int mode=3; unsigned char running=0;
+    Check(RestoreRunningGraph([&](int& m,unsigned char& p){m=mode;p=running;return true;},[&]{mode=1;return true;},[&]{running=1;return true;}),"restore borrowed clock");
+ }
  TestBurstBridgeMultiClient();
  EnsemblePhysicsRuntimeFixture::TestSwappingNativeSlots();
  EnsemblePhysicsRuntimeFixture::TestSoloToEnsembleClearsLegacyBridge();
