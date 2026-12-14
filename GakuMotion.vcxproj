@@ -98,9 +98,9 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <!-- /utf-8 is MANDATORY: sources are UTF-8 w/o BOM and contain CJK comments -->
-      <AdditionalOptions>/utf-8 /std:c++20 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /bigobj /std:c++20 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)src;$(KineTextureIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)deps\ozz-animation\include;$(ProjectDir)include;$(ProjectDir)src;$(KineTextureIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ExceptionHandling>Sync</ExceptionHandling>
     </ClCompile>
@@ -118,9 +118,9 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
-      <AdditionalOptions>/utf-8 /std:c++20 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /bigobj /std:c++20 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
-      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)src;$(KineTextureIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)deps\ozz-animation\include;$(ProjectDir)include;$(ProjectDir)src;$(KineTextureIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ExceptionHandling>Sync</ExceptionHandling>
     </ClCompile>
@@ -139,9 +139,9 @@
       <Optimization>MaxSpeed</Optimization>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
-      <AdditionalOptions>/utf-8 /std:c++20 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /bigobj /std:c++20 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)src;$(KineTextureIncludeDir);$(ImGuiIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)deps\ozz-animation\include;$(ProjectDir)include;$(ProjectDir)src;$(KineTextureIncludeDir);$(ImGuiIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;GKMOTION_ENABLE_IMGUI;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ExceptionHandling>Sync</ExceptionHandling>
     </ClCompile>
@@ -159,9 +159,9 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
-      <AdditionalOptions>/utf-8 /std:c++20 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /bigobj /std:c++20 %(AdditionalOptions)</AdditionalOptions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
-      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)src;$(KineTextureIncludeDir);$(ImGuiIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)deps\ozz-animation\include;$(ProjectDir)include;$(ProjectDir)src;$(KineTextureIncludeDir);$(ImGuiIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;GKMOTION_ENABLE_IMGUI;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ExceptionHandling>Sync</ExceptionHandling>
     </ClCompile>
@@ -182,6 +182,8 @@
   <ItemGroup>
     <!-- Primary translation unit (single .cpp, all headers included from it) -->
     <ClCompile Include="src\GakuMotionPlugin.cpp" />
+    <ClCompile Include="src\GkOzzTwoBoneIk.cpp" />
+    <ClCompile Include="deps\ozz-animation\src\animation\runtime\ik_two_bone_job.cc"><CompileAs>CompileAsCpp</CompileAs></ClCompile>
     <!-- ImGui translation units: compiled only for the ImGui configurations -->
     <ClCompile Include="$(ImGuiIncludeDir)\imgui.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)'=='Release' Or '$(Configuration)'=='Debug'">true</ExcludedFromBuild>
@@ -214,7 +216,7 @@
     <ClInclude Include="src\GkCsharpImport.hpp" />
     <ClInclude Include="src\GkExperimentalSolePitch.hpp" />
     <ClInclude Include="src\GkFaceRuntime.hpp" />
-    <ClInclude Include="src\GkFallbackPhysics.hpp" />
+    <ClInclude Include="src\GkSecondaryBoneSampler.hpp" />
     <ClInclude Include="src\GkGroundAnchor.hpp" />
     <ClInclude Include="src\GkGuiOverlay.hpp" />
     <ClInclude Include="src\gui\GkGuiStatusBar.hpp" />
@@ -262,6 +264,8 @@
     <ClInclude Include="include\GakuBurstBridge.h" />
     <ClInclude Include="include\GakuFaceDiagnostics.h" />
     <ClInclude Include="include\GakuPlugin.h" />
+    <ClInclude Include="include\GakuRenderCoordination.h" />
+    <ClInclude Include="src\GkRenderEvents.hpp" />
     <ClInclude Include="include\GakuPaths.h" />
     <ClInclude Include="include\GakuPaths.hpp" />
     <ClInclude Include="include\GakuPhysicsDiagnostics.h" />

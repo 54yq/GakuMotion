@@ -1,4 +1,5 @@
 #pragma once
+#include "GkSoleIk.hpp"
 
 #include "GkCamera.hpp"
 #include "GkTrackTiming.hpp"
@@ -448,12 +449,14 @@ namespace GakuMotion
 		// Opt-in experiment: preserve the Animator graph for native hair/cloth jobs.
 		// Missing keeps the existing runtime setting; default remains legacy mute.
 		int preserveAnimatorForSecondaryPhysics{-1};
-		// Native is preferred by default. It requires the optional
-		// companion DLL and otherwise uses fallback; no private ABI lives here.
-		int secondaryPhysicsBackend{2}; // 0=off, 1=fallback, 2=native
-		bool beforeQuartzExperiment{false}; // Explicit opt-in; omission returns to OFF.
-		bool sleeveMuscleDiagnostics{false}; // Bounded read-only native-reader samples.
+		// Native injection requires the companion. Missing or pending means no secondary writes.
+		int secondaryPhysicsBackend{2}; // 0=off, 2=native
+		bool nativeRenderSmoothing{false}; // Optional three-actor preview of confirmed native output.
 		int overridesEnabled{-1}; // 三态
+		bool forearmHContinuity{true};
+		bool wristHelperContinuity{true};
+		bool sourceMatchedGrounding{false};
+		foot_ik::Settings soleIk;
 		int auxMode{-1}; // 三态：辅助骨驱动模式 0=normal 1=silence 2=identity 3=replay
 		int experimentalWaistSupport{1}; // default-on Waist_H geometry; missing preserves session state
 		std::string overrideGlobalFile; // 可选自定义全局覆盖文件
@@ -483,7 +486,6 @@ namespace GakuMotion
 		} cmdSolePitchSettings;
 
 		bool cmdSolePitchCheck{false}, cmdSolePitchSnapshot{false};
-		bool cmdBurstTrace{false};
 
 		// ---- 状态与诊断 ----
 		bool fileFound{false};
@@ -498,7 +500,7 @@ namespace GakuMotion
 		bool HasPendingCommands() const noexcept
 		{
 			return cmdPlay || cmdPause || cmdStop || cmdSeek ||
-				cmdReloadOverrides || cmdToggleOverrides || cmdSolePitchCheck || cmdSolePitchSnapshot || cmdBurstTrace;
+				cmdReloadOverrides || cmdToggleOverrides || cmdSolePitchCheck || cmdSolePitchSnapshot;
 		}
 
 		// 命令消费后必须调用：一次性命令只允许执行一次
@@ -507,7 +509,6 @@ namespace GakuMotion
 			cmdPlay = cmdPause = cmdStop = cmdSeek = false;
 			cmdReloadOverrides = cmdToggleOverrides = false;
 			cmdSolePitchCheck = cmdSolePitchSnapshot = false;
-			cmdBurstTrace = false;
 			cmdSeekSeconds = 0.0f;
 		}
 
@@ -554,7 +555,7 @@ namespace GakuMotion
 				"  // gkclip 眼骨：按角色实测眼区响应比缩放（#150 §8）；false = raw 1:1 对照\n"
 				"  \"eye_pose_relative_gain\": true,\n"
 				"  // Experimental: keep the native animation graph for hair/cloth; needs device acceptance.\n"
-				"  \"secondary_physics\": { \"backend\": \"native\", \"preserve_animator\": false, \"before_quartz_experiment\": false, \"sleeve_muscle_diagnostics\": false },\n"
+				"  \"secondary_physics\": { \"backend\": \"native\", \"preserve_animator\": false, \"native_render_smoothing\": false },\n"
 				"  \"experimental_waist_support\": { \"enabled\": true },\n"
 				"\n"
 				"  // 面部默认表情基线与动态让位（Ducking）：\n"
@@ -688,11 +689,12 @@ namespace GakuMotion
 			const int prevEyePoseGain = eyePoseRelativeGain;
 			const int prevPreserveAnimator = preserveAnimatorForSecondaryPhysics;
 			const int prevPhysicsBackend = secondaryPhysicsBackend;
-			const bool prevBeforeQuartz = beforeQuartzExperiment;
-			const bool prevSleeveDiagnostics = sleeveMuscleDiagnostics;
 			const int prevRest = useRestRotations;
 			const int prevOverrides = overridesEnabled;
 			const int prevAuxMode = auxMode;
+			const bool prevForearm = forearmHContinuity;
+			const bool prevWrist = wristHelperContinuity;
+			const bool prevGrounding = sourceMatchedGrounding;
 			const std::string prevGlobalFile = overrideGlobalFile;
 			const std::string prevMotionFile = overrideMotionFile;
 			const float prevPlaybackSpeed = playbackSpeedMultiplier;
@@ -893,16 +895,15 @@ namespace GakuMotion
 				if (v->IsString())
 				{
 					if (v->stringValue == "off") secondaryPhysicsBackend = 0;
-					else if (v->stringValue == "fallback") secondaryPhysicsBackend = 1;
-					else if (v->stringValue == "native") secondaryPhysicsBackend = 2;
+					else if (v->stringValue == "native" || v->stringValue == "fallback") secondaryPhysicsBackend = 2;
 				}
+                else if (v->IsNumber())
+                {
+                    if (v->numberValue == 0) secondaryPhysicsBackend = 0;
+                    else if (v->numberValue == 1 || v->numberValue == 2) secondaryPhysicsBackend = 2;
+                }
 			}
-			beforeQuartzExperiment = false;
-			sleeveMuscleDiagnostics = false;
-			if (const auto* v = root.FindPath("secondary_physics.before_quartz_experiment"); v && v->IsBool())
-				beforeQuartzExperiment = v->boolValue;
-			if (const auto* v = root.FindPath("secondary_physics.sleeve_muscle_diagnostics"); v && v->IsBool())
-				sleeveMuscleDiagnostics = v->boolValue;
+			nativeRenderSmoothing = root.BoolPath("secondary_physics.native_render_smoothing", false);
 			if (const jsonlite::Value* ov = root.Find("overrides"))
 			{
 				if (const jsonlite::Value* e = ov->Find("enabled")) overridesEnabled = e->AsBool(true) ? 1 : 0;
@@ -936,9 +937,24 @@ namespace GakuMotion
 			//   1/silence  = 硬锁初始绑定局部姿态（绝对静默）
 			//   2/identity = 局部旋转强制归零
 			//   3/replay   = 直灌官方录制真值（读 <曲目>/aux_replay.json）
+			soleIk = {};
+			if (const auto* ik = root.Find("sole_ik"); ik && ik->IsObject())
+			{
+				soleIk.enabled = ik->BoolPath("enabled", false);
+				soleIk.allowHorizontal = ik->BoolPath("horizontal", true);
+				soleIk.allowFloorLift = ik->BoolPath("floor_lift", false);
+				soleIk.enabled &= soleIk.allowHorizontal || soleIk.allowFloorLift;
+			}
+			forearmHContinuity = true;
+			wristHelperContinuity = true;
+			const auto* matched = root.Find("source_matched_grounding");
+			sourceMatchedGrounding = matched && matched->IsBool() && matched->AsBool(false);
 			if (const jsonlite::Value* v = root.Find("aux"))
 			{
 				if (const jsonlite::Value* m = v->Find("mode")) auxMode = ParseAuxMode(m);
+				if (const auto* continuity = v->Find("forearm_h_continuity"); continuity && continuity->IsBool())
+					forearmHContinuity = continuity->AsBool(true);
+				wristHelperContinuity = v->BoolPath("wrist_helper_continuity", true);
 			}
 			if (const jsonlite::Value* v = root.Find("aux_mode")) auxMode = ParseAuxMode(v);
 
@@ -1045,7 +1061,6 @@ namespace GakuMotion
 						cmdStop = cmd->BoolPath("stop", false);
 						cmdReloadOverrides = cmd->BoolPath("reload_overrides", false);
 						cmdToggleOverrides = cmd->BoolPath("toggle_overrides", false);
-						cmdBurstTrace = cmd->BoolPath("burst_trace", false);
 
 						float seek = cmd->FloatPath("seek_seconds", -1.0f);
 						cmdSeek = (seek >= 0.0f);
@@ -1067,10 +1082,11 @@ namespace GakuMotion
 			AppendChange(log, "secondary_physics.preserve_animator", prevPreserveAnimator,
 			             preserveAnimatorForSecondaryPhysics);
 			AppendChange(log, "secondary_physics.backend", prevPhysicsBackend, secondaryPhysicsBackend);
-			AppendChange(log, "secondary_physics.before_quartz_experiment", prevBeforeQuartz, beforeQuartzExperiment);
-			AppendChange(log, "secondary_physics.sleeve_muscle_diagnostics", prevSleeveDiagnostics, sleeveMuscleDiagnostics);
 			AppendChange(log, "use_rest_rotations", prevRest, useRestRotations);
 			AppendChange(log, "aux.mode", prevAuxMode, auxMode);
+			AppendChange(log, "aux.forearm_h_continuity", prevForearm, forearmHContinuity);
+			AppendChange(log, "aux.wrist_helper_continuity", prevWrist, wristHelperContinuity);
+			AppendChange(log, "source_matched_grounding", prevGrounding, sourceMatchedGrounding);
 			AppendChange(log, "overrides.enabled", prevOverrides, overridesEnabled);
 			AppendChange(log, "overrides.global_file", prevGlobalFile, overrideGlobalFile);
 			AppendChange(log, "overrides.motion_file", prevMotionFile, overrideMotionFile);

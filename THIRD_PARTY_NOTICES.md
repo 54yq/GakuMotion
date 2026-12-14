@@ -68,3 +68,41 @@ Build-time CSS/tooling (`tailwindcss`, `tailwindcss-animate`, `postcss`,
 `autoprefixer`, `vite`, `vitest`, `playwright`, `typescript`) are listed in
 `frontend/package.json` / `frontend/package-lock.json`; `node_modules` and source
 maps are excluded from `GakuMotion.UI` and release packages.
+
+## ozz-animation two-bone IK
+
+The fork runtime with optional sole IK compiles the `IKTwoBoneJob` implementation and its header
+dependency closure from ozz-animation 0.16.0, revision
+`6cbdc790123aa4731d82e255df187b3a8a808256`.
+The imported files match the pinned upstream bytes recorded in
+`deps/ozz-animation/UPSTREAM.json`.
+Retain `deps/ozz-animation/LICENSE.md` (MIT, Guillaume Blanc) and the original
+source copyright and license headers.
+
+Upstream release
+[ozz-animation 0.16.0](https://github.com/guillaumeblanc/ozz-animation/releases/tag/0.16.0).
+
+## GakuLoader public plugin SDK
+
+GakuLoader contributors, MIT License. Public C ABI declarations from
+[GakuLoader v1.2.1](https://github.com/Gaku-Mod-Tools/GakuLoader/tree/v1.2.1/include)
+include GakuRenderCoordination.h and the render-frame service in GakuPlugin.h.
+The MIT terms are reproduced below.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

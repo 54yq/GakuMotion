@@ -4,8 +4,6 @@
 #include <fstream>
 #include <thread>
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#expr); std::exit(1); } } while (0)
-extern "C" int GbbRunSwingStepFixture(void*,const float*,float*,int);
-extern "C" void GbbResumeSwingStepFixture();
 namespace gbb {
 struct TestStream {
     uint32_t version{2}, padding{}; uintptr_t pointers[6]{1,1,1,1,0,1};
@@ -50,46 +48,6 @@ static void* MetadataType(void*) { return reinterpret_cast<void*>(1); }
 static int MetadataTypeCode(void*) { return 8; }
 struct BridgeTestAccess {
     static void Run() {
-        {
-            alignas(16) unsigned char rows[2*956]{};
-            const int childIndex=1, childType=2;
-            const GbbVector3 childSpeed{.1f,.2f,.3f};
-            std::memcpy(rows+136,&childIndex,sizeof(childIndex));
-            std::memcpy(rows+956+8,&childType,sizeof(childType));
-            std::memcpy(rows+284,&childSpeed,sizeof(childSpeed));
-            Bridge::StateWork work{};
-            work.layout.stride=956;
-            work.stepsList={reinterpret_cast<uintptr_t>(rows),2,2,0,0};
-            work.samples[0].before_count=1;
-            work.samples[0].before[0].index=0;
-            work.samples[1].before_count=1;
-            work.samples[1].before[0].index=1;
-            const float xyz[8]{1,2,3,4,5,6,7,8};
-            GbbSwingStepTrampolines[GBB_SWING_VELOCITY_STORED]=reinterpret_cast<void*>(&GbbResumeSwingStepFixture);
-            Bridge::propertyCapture_=&work;
-            int cpu[4]{};
-            __cpuid(cpu,1);
-            const bool avx=(cpu[2]&0x1c000000)==0x1c000000 && (_xgetbv(0)&7)==7;
-            for (unsigned i=0;i<(avx ? 2u : 1u);++i) {
-                GbbSwingStepAvx=i;
-                work.stepsProfile=&profile::SwingStepVariants[i];
-                float after[16]{};
-                CHECK(GbbRunSwingStepFixture(rows,xyz,after,i)==1);
-                CHECK(work.steps[0].count==i);
-                GbbSwingStepActive=1;
-                CHECK(GbbRunSwingStepFixture(rows,xyz,after,i)==1);
-                CHECK(std::memcmp(xyz,after,(i ? 8u : 4u)*sizeof(float))==0);
-                CHECK(std::memcmp(xyz,after+8,(i ? 8u : 4u)*sizeof(float))==0);
-                CHECK(work.steps[0].count==i+1 && work.steps[1].count==0);
-                const auto& step=work.steps[0].steps[i];
-                CHECK(step.site_rva==work.stepsProfile->sites[GBB_SWING_VELOCITY_STORED]);
-                CHECK(step.child_index==1 && step.child_type==2 && step.child_speed.y==.2f && step.predicted_position.z==3.f);
-                GbbSwingStepActive=0;
-            }
-            Bridge::propertyCapture_=nullptr;
-            GbbSwingStepTrampolines[GBB_SWING_VELOCITY_STORED]=nullptr;
-            GbbSwingStepAvx=0;
-        }
         Bridge b; b.Clock(); b.originalDelta_ = &Delta; b.resolve_ = &Resolve;
         b.readRotation_ = &Read; b.writeRotation_ = &Write; b.writePosition_ = &Position;
         Snapshot s; s.count=2; s.generation=b.generation_.load(); s.inject=true; s.ticks=Ticks();
@@ -355,58 +313,209 @@ static void TestProfile() {
 }
 // This path reads an exact local PE as data. The copied game instructions are
 // inspected and used to build trampolines, but are never executed.
-static void TestSwingStepBytes(const std::filesystem::path& path) {
+static void TestCampusMetadata() {
     using namespace gbb;
-    std::ifstream input(path,std::ios::binary);
-    const std::vector<unsigned char> file((std::istreambuf_iterator<char>(input)),{});
-    CHECK(file.size()>sizeof(IMAGE_DOS_HEADER));
-    IMAGE_DOS_HEADER dos{};
-    std::memcpy(&dos,file.data(),sizeof(dos));
-    CHECK(dos.e_magic==IMAGE_DOS_SIGNATURE && dos.e_lfanew>=0 &&
-          static_cast<size_t>(dos.e_lfanew)+sizeof(IMAGE_NT_HEADERS64)<=file.size());
-    IMAGE_NT_HEADERS64 nt{};
-    std::memcpy(&nt,file.data()+dos.e_lfanew,sizeof(nt));
-    CHECK(nt.Signature==IMAGE_NT_SIGNATURE && nt.OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR64_MAGIC);
-    const auto start=dos.e_lfanew+sizeof(DWORD)+sizeof(IMAGE_FILE_HEADER)+nt.FileHeader.SizeOfOptionalHeader;
-    CHECK(start+nt.FileHeader.NumberOfSections*sizeof(IMAGE_SECTION_HEADER)<=file.size());
-    const auto size=nt.OptionalHeader.SizeOfImage;
-    auto* mapped=static_cast<unsigned char*>(VirtualAlloc(nullptr,size,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE));
-    CHECK(mapped && static_cast<unsigned>(dos.e_lfanew)+sizeof(nt)<size);
-    std::memcpy(mapped,file.data(),dos.e_lfanew+sizeof(nt));
-    for (unsigned i=0;i<nt.FileHeader.NumberOfSections;++i) {
-        IMAGE_SECTION_HEADER sec{};
-        std::memcpy(&sec,file.data()+start+i*sizeof(sec),sizeof(sec));
-        if (!sec.SizeOfRawData) continue;
-        CHECK(static_cast<size_t>(sec.PointerToRawData)+sec.SizeOfRawData<=file.size());
-        CHECK(static_cast<size_t>(sec.VirtualAddress)+sec.SizeOfRawData<=size);
-        std::memcpy(mapped+sec.VirtualAddress,file.data()+sec.PointerToRawData,sec.SizeOfRawData);
+    struct Klass { int bytes; };
+    struct Field { Klass* owner; const char* name; int code, offset; Klass* type; };
+    static Klass job{896}, swing{640}, array{16};
+    static Field fields[] = {
+        {&job,"_quartzDriverHairJobBones",0x15,80,&array},
+        {&job,"_quartzDriverHumanoidArmJobBones",0x15,144,&array},
+        {&job,"_swingJobSkeleton",0x11,240,&swing},
+        {&swing,"_time",0x0c,556,nullptr},
+        {&array,"m_Buffer",0x0f,0,nullptr},
+        {&array,"m_Length",0x08,8,nullptr},
+    };
+    Il2CppAccess meta{};
+    meta.classParent=[](void*) -> void* { return nullptr; };
+    meta.fieldFind=[](void* owner,const char* name) -> void* {
+        for (auto& f : fields) if (f.owner==owner && !std::strcmp(f.name,name)) return &f;
+        return nullptr;
+    };
+    meta.fieldFlags=[](void*) -> uint32_t { return 0; };
+    meta.fieldType=[](void* field) { return field; };
+    meta.typeCode=[](void* field) { return static_cast<Field*>(field)->code; };
+    meta.classFromType=[](const void* type) -> void* { return static_cast<const Field*>(type)->type; };
+    meta.valueSize=[](void* klass,uint32_t*) { return static_cast<Klass*>(klass)->bytes; };
+    meta.fieldOffset=[](void* field) { return static_cast<Field*>(field)->offset + profile::BoxHeader; };
+    meta.className=[](void*) { return "NativeArray`1"; };
+    meta.classNamespace=[](void*) { return "Unity.Collections"; };
+    profile::JobLayout result;
+    CHECK(meta.JobLayout(&job,&swing,result) && !result.Legacy());
+    CHECK(result.swing==240 && result.time==556 && result.hair==80 && result.arm==144);
+    fields[2].offset=208;
+    CHECK(meta.JobLayout(&job,&swing,result) && result.Legacy());
+    fields[2].offset=240;
+    for (auto& f : fields) {
+        const int saved=f.offset;
+        f.offset=900;
+        CHECK(!meta.JobLayout(&job,&swing,result));
+        f.offset=saved;
     }
-    const auto& exceptions=nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-    CHECK(exceptions.Size && static_cast<size_t>(exceptions.VirtualAddress)+exceptions.Size<=size);
-    auto* entries=reinterpret_cast<RUNTIME_FUNCTION*>(mapped+exceptions.VirtualAddress);
-    CHECK(RtlAddFunctionTable(entries,exceptions.Size/sizeof(RUNTIME_FUNCTION),reinterpret_cast<DWORD64>(mapped)));
-    CHECK(MH_Initialize()==MH_OK);
-    for (const auto& variant:profile::SwingStepVariants) {
-        const auto swing=reinterpret_cast<uintptr_t>(mapped+variant.swing);
-        CHECK(profile::VerifySwingSteps(reinterpret_cast<HMODULE>(mapped),swing)==&variant);
-        for (auto pc:variant.sites) {
-            void* trampoline{};
-            CHECK(MH_CreateHook(mapped+pc,reinterpret_cast<void*>(&GbbSwingVelocityStored),&trampoline)==MH_OK);
-            CHECK(trampoline && MH_RemoveHook(mapped+pc)==MH_OK);
-        }
-        mapped[variant.dynamic]^=1;
-        CHECK(!profile::VerifySwingSteps(reinterpret_cast<HMODULE>(mapped),swing));
-        mapped[variant.dynamic]^=1;
-    }
-    CHECK(MH_Uninitialize()==MH_OK);
-    CHECK(RtlDeleteFunctionTable(entries));
-    CHECK(VirtualFree(mapped,0,MEM_RELEASE));
-    std::puts("Installed Burst bytes: 10 exact SSE/AVX checkpoint addresses accept MinHook trampolines.");
+    fields[1].offset=80; CHECK(!meta.JobLayout(&job,&swing,result)); fields[1].offset=144;
+    fields[4].offset=8; CHECK(!meta.JobLayout(&job,&swing,result)); fields[4].offset=0;
+    fields[2].type=&array; CHECK(!meta.JobLayout(&job,&swing,result)); fields[2].type=&swing;
+    fields[3].code=0x08; CHECK(!meta.JobLayout(&job,&swing,result)); fields[3].code=0x0c;
+    CHECK(meta.JobLayout(&job,&swing,result));
 }
+static void TestSwingDiscovery() {
+    using namespace gbb;
+    constexpr uint32_t imageSize = 0x4000, unwind = 0x3000, slot = 0x3020;
+    constexpr uint32_t swing = 0x1100, quartz = 0x1400, wrapper = 0x1500, duplicate = 0x1700;
+    constexpr uint32_t deltaCall = swing + 0x64;
+    constexpr int32_t swingOffset = 0xf0, timeOffset = 0x238;
+    auto* bytes = static_cast<unsigned char*>(VirtualAlloc(nullptr, imageSize, MEM_RESERVE|MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    CHECK(bytes);
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(bytes);
+    dos->e_magic = IMAGE_DOS_SIGNATURE; dos->e_lfanew = 0x80;
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(bytes + dos->e_lfanew);
+    nt->Signature = IMAGE_NT_SIGNATURE;
+    nt->FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
+    nt->FileHeader.NumberOfSections = 2;
+    nt->FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64);
+    nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    nt->OptionalHeader.SizeOfImage = imageSize;
+    nt->OptionalHeader.SizeOfHeaders = 0x400;
+    auto* sections = IMAGE_FIRST_SECTION(nt);
+    sections[0].VirtualAddress = 0x1000; sections[0].Misc.VirtualSize = 0x1000;
+    sections[0].Characteristics = IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE;
+    sections[1].VirtualAddress = 0x3000; sections[1].Misc.VirtualSize = 0x1000;
+    sections[1].Characteristics = IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE;
 
-int wmain(int argc,wchar_t* argv[]) {
-    gbb::BridgeTestAccess::Run(); TestProfile();
-    if (argc==2) TestSwingStepBytes(argv[1]);
+    bytes[unwind] = 1;
+    RUNTIME_FUNCTION functions[] = {
+        {swing, swing + 0x200, unwind}, {quartz, quartz + 0x50, unwind},
+        {wrapper, wrapper + 0x100, unwind}, {duplicate, duplicate + 0x100, unwind}
+    };
+    const auto base = reinterpret_cast<DWORD64>(bytes);
+    CHECK(RtlAddFunctionTable(functions, static_cast<DWORD>(std::size(functions)), base));
+    const auto module = reinterpret_cast<HMODULE>(bytes);
+    const auto delta = reinterpret_cast<void*>(&gbb::Delta);
+    std::memcpy(bytes + slot, &delta, sizeof(delta));
+    auto copy = [&](uint32_t at, std::initializer_list<unsigned char> op) {
+        std::memcpy(bytes + at, op.begin(), op.size());
+    };
+    auto relativeTarget = [&](uint32_t returned, uint32_t target) {
+        const int32_t displacement = static_cast<int32_t>(target) - static_cast<int32_t>(returned);
+        std::memcpy(bytes + returned - 4, &displacement, sizeof(displacement));
+    };
+    auto writeWrapper = [&](uint32_t entry, const profile::QuartzVariant& form) {
+        const auto quartzArgs = entry + 0x30;
+        std::memcpy(bytes + quartzArgs, form.quartzArgs, form.quartzArgsSize);
+        bytes[quartzArgs + form.quartzArgsSize] = 0xe8;
+        relativeTarget(quartzArgs + form.quartzArgsSize + 5, quartz);
+        const auto swingArgs = entry + 0x68;
+        std::memcpy(bytes + swingArgs, form.swingArgs, form.swingArgsSize);
+        std::memcpy(bytes + swingArgs + 3, &swingOffset, sizeof(swingOffset));
+        bytes[swingArgs + form.swingArgsSize] = 0xe8;
+        const auto returned = swingArgs + form.swingArgsSize + 5;
+        relativeTarget(returned, swing);
+        return returned;
+    };
+
+    for (unsigned cpu = 0; cpu < 2; ++cpu) {
+        const auto& form = profile::QuartzVariants[cpu];
+        std::memset(bytes + 0x1000, 0x90, 0x1000);
+        std::memcpy(bytes + swing, profile::Entry, sizeof(profile::Entry));
+        bytes[swing + 11] = 0x58; // A different stack reservation.
+        std::memcpy(bytes + quartz, form.prefix, 12);
+        const auto wrapperReturn = writeWrapper(wrapper, form);
+        copy(swing + 0x20, {0x48, 0x89, 0xcf}); // mov rdi, rcx
+        copy(deltaCall, {0xff, 0x15});
+        relativeTarget(deltaCall + 6, slot);
+        const auto load = swing + 0x40;
+        const auto add = deltaCall + 6;
+        const auto store = add + 0x20;
+        if (cpu == 0) {
+            copy(load, {0xf3, 0x0f, 0x10, 0xb7}); // movss xmm6, [rdi+clock]
+            copy(add, {0xf3, 0x0f, 0x58, 0xc6}); // addss xmm0, xmm6
+            copy(store, {0xf3, 0x0f, 0x11, 0x87}); // movss [rdi+clock], xmm0
+        } else {
+            copy(load, {0xc5, 0xfa, 0x10, 0xb7}); // vmovss xmm6, [rdi+clock]
+            copy(add, {0xc5, 0xca, 0x58, 0xc0}); // vaddss xmm0, xmm6, xmm0
+            copy(store, {0xc5, 0xfa, 0x11, 0x87}); // vmovss [rdi+clock], xmm0
+        }
+        std::memcpy(bytes + load + 4, &timeOffset, sizeof(timeOffset));
+        std::memcpy(bytes + store + 4, &timeOffset, sizeof(timeOffset));
+        const auto found = profile::ScanSwing(module, swingOffset, timeOffset);
+        CHECK(found.count == 1);
+        const auto& candidate = found.values[0];
+        CHECK(candidate.entry == swing && candidate.wrapperReturn == wrapperReturn && candidate.deltaSlot == slot);
+        CHECK(profile::ObservedDelta(module, candidate, base + deltaCall + 6, delta));
+        CHECK(!profile::ObservedDelta(module, candidate, base + deltaCall + 7, delta));
+        CHECK(!profile::ObservedDelta(module, candidate, base + deltaCall + 6, bytes));
+        CHECK(!profile::ScanSwing(module, swingOffset, profile::SwingTime).count);
+        CHECK(!profile::ScanSwing(module, profile::Swing, timeOffset).count);
+        // December Campus build moves the subjob by 32 bytes but retains the old clock.
+        constexpr int32_t retainedClock = 556;
+        std::memcpy(bytes + load + 4, &retainedClock, sizeof(retainedClock));
+        std::memcpy(bytes + store + 4, &retainedClock, sizeof(retainedClock));
+        const auto current = profile::ScanSwing(module, 240, retainedClock);
+        CHECK(current.count == 1 && current.AllowsWrapper(swing, base, base + wrapperReturn));
+        CHECK(!current.AllowsWrapper(swing, base, base + wrapperReturn + 1));
+        CHECK(!profile::ScanSwing(module, 208, retainedClock).count);
+        std::memcpy(bytes + load + 4, &timeOffset, sizeof(timeOffset));
+        std::memcpy(bytes + store + 4, &timeOffset, sizeof(timeOffset));
+
+        bytes[add + 2] ^= 1;
+        CHECK(!profile::ScanSwing(module, swingOffset, timeOffset).count);
+        bytes[add + 2] ^= 1;
+        sections[1].Characteristics |= IMAGE_SCN_MEM_EXECUTE;
+        CHECK(!profile::ScanSwing(module, swingOffset, timeOffset).count);
+        sections[1].Characteristics &= ~IMAGE_SCN_MEM_EXECUTE;
+        if (cpu == 1) {
+            const auto duplicateReturn = writeWrapper(duplicate, form);
+            const auto shared = profile::ScanSwing(module, swingOffset, timeOffset);
+            CHECK(shared.count == 2);
+            CHECK(shared.values[0].wrapperReturn == wrapperReturn && shared.values[1].wrapperReturn == duplicateReturn);
+            for (unsigned i = 0; i < shared.count; ++i) {
+                const auto& site = shared.values[i];
+                CHECK(site.entry == swing && site.deltaReturn == deltaCall + 6 && site.deltaSlot == slot);
+                CHECK(profile::ObservedDelta(module, site, base + deltaCall + 6, delta));
+            }
+            CHECK(!profile::VerifyCaller(base + deltaCall + 6, module, delta));
+            CHECK(shared.AllowsWrapper(swing, base, base + wrapperReturn));
+            CHECK(shared.AllowsWrapper(swing, base, base + duplicateReturn));
+            CHECK(!shared.AllowsWrapper(swing, base, base + duplicateReturn + 1));
+            CHECK(!shared.AllowsWrapper(swing + 1, base, base + duplicateReturn));
+
+            auto conflicts = shared;
+            CHECK(!conflicts.Add(shared.values[1]));
+            CHECK(!conflicts.Add({swing, deltaCall + 7, slot, duplicateReturn + 1}));
+            CHECK(!conflicts.Add({swing, deltaCall + 6, slot + 8, duplicateReturn + 1}));
+            CHECK(!conflicts.Add({swing + 1, deltaCall + 6, slot, duplicateReturn + 1}));
+        }
+    }
+    CHECK(RtlDeleteFunctionTable(functions)); CHECK(VirtualFree(bytes, 0, MEM_RELEASE));
+}
+static void TestSceneForceReaderProfile() {
+    using namespace gbb;
+    auto* bytes=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1000,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE));
+    CHECK(bytes);
+    const auto base=reinterpret_cast<uintptr_t>(bytes);
+    bytes[0x800]=1; // valid minimal UNWIND_INFO
+    auto v=profile::SwingPropertyReaders[0];
+    v.reader=0x100; v.end=0x110; v.callReturn=0x220;
+    RUNTIME_FUNCTION function{v.reader,v.end,0x800};
+    CHECK(RtlAddFunctionTable(&function,1,base));
+    std::memset(bytes+v.reader,0x90,v.end-v.reader);
+    v.fingerprint=14695981039346656037ull;
+    for (uint32_t i=v.reader; i<v.end; ++i) v.fingerprint=(v.fingerprint^bytes[i])*1099511628211ull;
+    const auto args=v.callReturn-5-sizeof(v.callArguments);
+    std::memcpy(bytes+args,v.callArguments,sizeof(v.callArguments));
+    bytes[v.callReturn-5]=0xe8;
+    const int32_t displacement=static_cast<int32_t>(v.reader)-static_cast<int32_t>(v.callReturn);
+    std::memcpy(bytes+v.callReturn-4,&displacement,sizeof(displacement));
+    CHECK(profile::MatchesSwingPropertyReader(base,0x1000,v));
+    CHECK(!profile::MatchesSwingPropertyReader(base,0x200,v));
+    bytes[args]^=1; CHECK(!profile::MatchesSwingPropertyReader(base,0x1000,v)); bytes[args]^=1;
+    bytes[v.callReturn-4]^=1; CHECK(!profile::MatchesSwingPropertyReader(base,0x1000,v)); bytes[v.callReturn-4]^=1;
+    bytes[v.end-1]^=1; CHECK(!profile::MatchesSwingPropertyReader(base,0x1000,v)); bytes[v.end-1]^=1;
+    ++v.end; CHECK(!profile::MatchesSwingPropertyReader(base,0x1000,v));
+    CHECK(RtlDeleteFunctionTable(&function)); CHECK(VirtualFree(bytes,0,MEM_RELEASE));
+}
+int wmain() {
+    gbb::BridgeTestAccess::Run(); TestProfile(); TestCampusMetadata(); TestSwingDiscovery(); TestSceneForceReaderProfile();
     std::puts("Core tests: stream/write gates, bounded traces, SSE/AVX PE/unwind guards and forwarding-only any-thread shutdown passed.");
     return 0;
 }

@@ -1,5 +1,9 @@
 GakuBurstBridge local source staging
 
+Local 0.1.0.17 combines the Stage-enabled 0.1.0.15 source with structural Swing
+discovery and tests from crested-ezios/GakuBurstBridge f6bac026cfd3be2fdac0da15ca6e3ed892f4ed13
+(MIT), plus local scene-force reader profiles for the 2026-12-11 game build.
+
 Project source and maintained contracts were selected from GakuBurstBridge
 commit 39427552c030c631a0ddf10edbc12d705b057e3d.
 The staging README, governance, audit manifest and portable maintainer guide

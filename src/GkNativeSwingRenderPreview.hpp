@@ -12,7 +12,7 @@ namespace NativeSwingRenderPreview
         bool ready{}, written{}, detailed{};
     };
     inline std::vector<Joint> joints;
-    inline GakuMotion::FallbackPhysics boneLookup;
+    inline GakuMotion::SecondaryBoneSampler boneLookup;
     inline GakuMotion::IdolController::GetRotationFn read{};
     inline GakuMotion::IdolController::SetRotationFn write{};
     inline void* actor{};
@@ -96,6 +96,12 @@ namespace NativeSwingRenderPreview
 
     inline bool ConnectEnd()
     {
+        const auto route = LiveAspectPreview::ConnectRenderEvents();
+        if (route == GakuMotion::render_events::Route::Shared) {
+            LiveAspectPreview::secondaryEnd = End;
+            return true;
+        }
+        if (route != GakuMotion::render_events::Route::Legacy) return false;
         void* pipeline = FindClass("UnityEngine.CoreModule.dll","UnityEngine.Rendering","RenderPipeline");
         void* target = pipeline ? FindMethodPointer(pipeline,"EndCameraRendering",2) : nullptr;
         if (!target) return false;
@@ -134,6 +140,7 @@ namespace NativeSwingRenderPreview
         if (activeCamera) Restore(activeCamera,"shutdown");
         cameraPair = {};
         CameraBridge::secondaryPoseBegin = nullptr;
+        LiveAspectPreview::secondaryEnd = nullptr;
         if (renderService.unsubscribe) renderService.unsubscribe(renderService.context,&observerToken);
         renderService = {};
     }
@@ -141,7 +148,7 @@ namespace NativeSwingRenderPreview
     inline void Apply(void* camera)
     {
         auto& core = GakuMotion::Core::Instance();
-        if (!armed || activeCamera || !camera || !CameraBridge::getMain || camera != CameraBridge::getMain(nullptr) ||
+        if (!core.config.nativeRenderSmoothing || GakuMotion::camera_handoff::Requested() || !armed || activeCamera || !camera || !CameraBridge::getMain || camera != CameraBridge::getMain(nullptr) ||
             !g_faceUnityFrame || g_faceUnityFrame() != frame || !core.liveTakeoverActive || core.captureSuspended ||
             core.sceneActorRegistry.Epoch() != epoch || core.player.controller.targetActor != actor ||
             core.player.state != GakuMotion::PlaybackState::Playing) return;
@@ -172,7 +179,7 @@ namespace NativeSwingRenderPreview
         const auto currentEpoch = core.sceneActorRegistry.Epoch();
         const float time = player.currentTime;
         const int seekCount = player.SeekCount();
-        const bool eligible = native && ThreeActorNativePlayback(core) && currentFrame > 0 && std::isfinite(time) && binding != controller.bindings.end() &&
+        const bool eligible = core.config.nativeRenderSmoothing && native && ThreeActorNativePlayback(core) && currentFrame > 0 && std::isfinite(time) && binding != controller.bindings.end() &&
             binding->second.bindPoseCaptured && controller.fnGetLocalRotation && controller.fnSetLocalRotation;
         if (currentFrame == frame && target == actor && currentEpoch == epoch && seekCount == seeks) return;
         if (cameraPair.pending) {
@@ -190,7 +197,7 @@ namespace NativeSwingRenderPreview
             if (actor != target || currentEpoch != epoch) boneLookup.Clear();
         }
         if (!eligible || !CameraBridge::ready) {
-            if (ThreeActorNativePlayback(core))
+            if (core.config.nativeRenderSmoothing && ThreeActorNativePlayback(core))
                 Report(!native ? "awaiting_native_source_frame" : !eligible ? "binding_unavailable" : "camera_bridge_unavailable");
             frame = -1;
             return;

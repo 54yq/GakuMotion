@@ -2,7 +2,107 @@
 #include <algorithm>
 #include <vector>
 #include <type_traits>
-#include "GkLiveActorClipEnd.hpp"
+#include "GkActorInputIsolation.hpp"
+// Enumerate every output before borrowing any clip. No graph state changes here.
+template<class RejectFn>
+inline unsigned VerifiedActorOutputs(void* value, void* klass, void* actorValue, RejectFn reject) {
+        if (!value || !klass || !actorValue) return 0;
+        using ValueSize=int(*)(void*,uint32_t*);
+        const auto size=reinterpret_cast<ValueSize>(GetProcAddress(g_gameAssembly,"il2cpp_class_value_size"));
+        uint32_t align{};if(!size){reject("图值类型大小查询接口缺失");return 0;}
+        const int graphSize=size(klass,&align);if(graphSize!=16){reject("图句柄大小不符："+std::to_string(graphSize));return 0;}
+        const auto metadata=GroundShadowProbeBootstrap::Resolve(g_gameAssembly).method;
+        void* outputHandle=FindClass("UnityEngine.DirectorModule.dll","UnityEngine.Playables","PlayableOutputHandle");
+        if(!outputHandle)outputHandle=FindClass("UnityEngine.CoreModule.dll","UnityEngine.Playables","PlayableOutputHandle");
+        void* outputClass=FindClass("UnityEngine.DirectorModule.dll","UnityEngine.Playables","PlayableOutput");
+        if(!outputClass)outputClass=FindClass("UnityEngine.CoreModule.dll","UnityEngine.Playables","PlayableOutput");
+        void* animationClass=FindClass("UnityEngine.AnimationModule.dll","UnityEngine.Animations","AnimationPlayableOutput");
+        const void* publicGet=outputClass?metadata.Find(klass,"GetOutput",false,{0x11,outputClass},{{0x08}}):nullptr;
+        const void* internalGet=outputHandle?metadata.Find(klass,"GetOutputInternal",false,{0x02},{{0x08},{0x11,outputHandle,true}}):nullptr;
+        const void* getHandle=outputClass&&outputHandle?metadata.Find(outputClass,"GetHandle",false,{0x11,outputHandle},{}):nullptr;
+        const void* isNull=outputHandle?metadata.Find(outputHandle,"IsNull",false,{0x02},{}):nullptr;
+        const void* outputValid=outputHandle?metadata.Find(outputHandle,"IsValid",false,{0x02},{}):nullptr;
+        const void* cast=outputClass&&animationClass?metadata.Find(animationClass,"op_Explicit",true,{0x11,animationClass},{{0x11,outputClass}}):nullptr;
+        const void* target=animationClass&&g_animatorKlass?metadata.Find(animationClass,"GetTarget",false,{0x12,g_animatorKlass},{}):nullptr;
+        if(!publicGet||!getHandle||!isNull||!outputValid||!cast||!target){reject("输出类型或目标枚举接口未解析");return 0;}
+        uint32_t a{};
+        if(size(outputClass,&a)!=16||size(outputHandle,&a)!=16||size(animationClass,&a)!=16){reject("输出值类型大小不符");return 0;}
+        void* expected=HelperGetActorAnimator(actorValue);
+        if(!expected){reject("当前角色 Animator 不可用");return 0;}
+        unsigned checked=0;bool ended=false;
+        // Multiple animation outputs are allowed only when EVERY output is
+        // valid and targets this actor. Count alone is not a sharing test.
+        for(int index=0;index<32;++index){
+            void* args[]{&index};void* ex=nullptr;
+            void* boxed=g_faceRuntime.invoke(publicGet,value,args,&ex);void* raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
+            if(!raw){
+                // Some Unity builds throw at the first out-of-range index.
+                // Only a successful internal false result establishes the end.
+                if(internalGet){
+                    alignas(16) std::array<unsigned char,16> unused{};void* fallbackArgs[]{&index,unused.data()};ex=nullptr;
+                    boxed=g_faceRuntime.invoke(internalGet,value,fallbackArgs,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
+                    if(raw&&*static_cast<unsigned char*>(raw)==0){ended=true;break;}
+                }
+                reject("输出 "+std::to_string(index)+" 查询失败，无法确认完整输出列表");return 0;
+            }
+            alignas(16) std::array<unsigned char,16> output{};std::memcpy(output.data(),raw,16);
+            boxed=g_faceRuntime.invoke(getHandle,output.data(),nullptr,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
+            if(!raw){reject("输出句柄读取失败");return 0;}
+            alignas(16) std::array<unsigned char,16> handle{};std::memcpy(handle.data(),raw,16);
+            boxed=g_faceRuntime.invoke(isNull,handle.data(),nullptr,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
+            if(!raw){reject("无法确认输出是否为空");return 0;}
+            if(*static_cast<unsigned char*>(raw)!=0){ended=true;break;}
+            boxed=g_faceRuntime.invoke(outputValid,handle.data(),nullptr,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
+            if(!raw||*static_cast<unsigned char*>(raw)==0){reject("输出 "+std::to_string(index)+" 句柄无效");return 0;}
+            void* castArgs[]{output.data()};boxed=g_faceRuntime.invoke(cast,nullptr,castArgs,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
+            if(!raw){reject("输出 "+std::to_string(index)+" 不是可确认的动画输出");return 0;}
+            alignas(16) std::array<unsigned char,16> animation{};std::memcpy(animation.data(),raw,16);
+            void* animator=g_faceRuntime.invoke(target,animation.data(),nullptr,&ex);
+            if(ex||animator!=expected){reject("输出 "+std::to_string(index)+" 指向其他对象或目标未知");return 0;}
+            ++checked;
+        }
+        if(!ended||!checked){reject("输出为空或超过 32 项检查上限，未确认角色专用图");return 0;}
+        return checked;
+}
+
+// Photography already has a running clock. Borrow only the clips, never
+// change the graph time mode, evaluate jobs or replace its Animator.
+struct PhotographyClips {
+    bool capture{};
+    void *sourceClass{}, *sourcePlayer{};
+    alignas(16) std::array<unsigned char,16> source{};
+    ActorInputIsolation clips;
+    alignas(16) std::array<unsigned char,16> identity{};
+    unsigned outputs{};
+    double next{};
+    bool restoring{};
+
+    bool Release() {
+        restoring = !clips.Restore();
+        return !restoring;
+    }
+    bool Update(void* value, void* klass, void* actorValue, double now) {
+        const unsigned count = VerifiedActorOutputs(value, klass, actorValue, [](const std::string& reason) {
+            if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][PhotoInputs] rejected=%s", reason.c_str());
+        });
+        if (!count) { Release(); return false; }
+        if (clips.ClipCount()) {
+            if (!restoring && count == outputs && !std::memcmp(identity.data(),value,12) && clips.Check(value, now))
+                return true;
+            Release();
+            return false;
+        }
+        if (!clips.Prepare(klass, value, count)) { clips = {}; return false; }
+        outputs = count;
+        std::memcpy(identity.data(),value,identity.size());
+        if (!clips.Detach(now)) { Release(); return false; }
+        if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][PhotoInputs] actor=%p outputs=%u detached_edges=%zu",actorValue,count,clips.ClipCount());
+        return true;
+    }
+};
+
+inline bool CanAttemptRoleClock(bool mmd, bool recent) { return !mmd || recent; }
+
 // Engine-owned graph clock trial. Never copies job payloads, calls Evaluate,
 // modifies streams, or claims to provide a Swing checkpoint.
 template <int Slot> struct LiveActorClockState {
@@ -15,7 +115,7 @@ template <int Slot> struct LiveActorClockState {
     static inline void* graphClass{};
     static inline unsigned verifiedOutputs{};
     static inline bool mmdSession{}, borrowedRunningGraph{};
-    static inline LiveActorClipEnd clipEnd;
+    static inline ActorInputIsolation inputIsolation;
     struct Node { alignas(16) std::array<unsigned char,16> handle{}; double time{}; };
     static inline std::vector<Node> nodes;
     static inline const void *nodeValid{},*nodeTime{},*nodeSetTime{},*nodeSetDone{},*nodeInputs{},*nodeInput{},*rootCount{},*rootGet{};
@@ -66,9 +166,9 @@ template <int Slot> struct LiveActorClockState {
         if(!active||!SameOwner()||Read(valid,true)!=1)return false;
         if (mmdSession) {
             if (Read(mode) != 1 || Read(playing, true) != 1) return false;
-            if (!clipEnd.ClipCount() || clipEnd.Check(graph.data(), now)) return true;
-            loopError = "clip_end_lost_native_clock_continues";
-            return clipEnd.Restore();
+            if (!inputIsolation.ClipCount() || inputIsolation.Check(graph.data(), now)) return true;
+            loopError = "input_isolation_lost_native_clock_continues";
+            return inputIsolation.Restore();
         }
         if(now-loopStarted<loopWindow)return true;
         // Reset only this actor's graph. Never seek the paused stage Director.
@@ -122,64 +222,11 @@ template <int Slot> struct LiveActorClockState {
         if(c.liveActorClockFault){Reject("上次恢复未确认，请重新进入 Live");return;}
         if(!value||!klass||!actorValue||!playerValue||!c.liveViewingConfirmed||!c.liveOwnerToken){Reject("场景或角色图未确认");return;}
         if(!targetMatches){Reject("首个输出尚未匹配当前角色");return;}
-        using ValueSize=int(*)(void*,uint32_t*);
-        const auto size=reinterpret_cast<ValueSize>(GetProcAddress(g_gameAssembly,"il2cpp_class_value_size"));
-        uint32_t align{};if(!size){Reject("图值类型大小查询接口缺失");return;}
-        const int graphSize=size(klass,&align);if(graphSize!=16){Reject("图句柄大小不符："+std::to_string(graphSize));return;}
+        verifiedOutputs=VerifiedActorOutputs(value,klass,actorValue,[&](const std::string& reason){ Reject(reason); });
+        if(!verifiedOutputs)return;
         const auto metadata=GroundShadowProbeBootstrap::Resolve(g_gameAssembly).method;
         void* modeClass=FindClass("UnityEngine.DirectorModule.dll","UnityEngine.Playables","DirectorUpdateMode");
         if(!modeClass)modeClass=FindClass("UnityEngine.CoreModule.dll","UnityEngine.Playables","DirectorUpdateMode");
-        void* outputHandle=FindClass("UnityEngine.DirectorModule.dll","UnityEngine.Playables","PlayableOutputHandle");
-        if(!outputHandle)outputHandle=FindClass("UnityEngine.CoreModule.dll","UnityEngine.Playables","PlayableOutputHandle");
-        void* outputClass=FindClass("UnityEngine.DirectorModule.dll","UnityEngine.Playables","PlayableOutput");
-        if(!outputClass)outputClass=FindClass("UnityEngine.CoreModule.dll","UnityEngine.Playables","PlayableOutput");
-        void* animationClass=FindClass("UnityEngine.AnimationModule.dll","UnityEngine.Animations","AnimationPlayableOutput");
-        const void* publicGet=outputClass?metadata.Find(klass,"GetOutput",false,{0x11,outputClass},{{0x08}}):nullptr;
-        const void* internalGet=outputHandle?metadata.Find(klass,"GetOutputInternal",false,{0x02},{{0x08},{0x11,outputHandle,true}}):nullptr;
-        const void* getHandle=outputClass&&outputHandle?metadata.Find(outputClass,"GetHandle",false,{0x11,outputHandle},{}):nullptr;
-        const void* isNull=outputHandle?metadata.Find(outputHandle,"IsNull",false,{0x02},{}):nullptr;
-        const void* outputValid=outputHandle?metadata.Find(outputHandle,"IsValid",false,{0x02},{}):nullptr;
-        const void* cast=outputClass&&animationClass?metadata.Find(animationClass,"op_Explicit",true,{0x11,animationClass},{{0x11,outputClass}}):nullptr;
-        const void* target=animationClass&&g_animatorKlass?metadata.Find(animationClass,"GetTarget",false,{0x12,g_animatorKlass},{}):nullptr;
-        if(!publicGet||!getHandle||!isNull||!outputValid||!cast||!target){Reject("输出类型或目标枚举接口未解析");return;}
-        uint32_t a{};
-        if(size(outputClass,&a)!=16||size(outputHandle,&a)!=16||size(animationClass,&a)!=16){Reject("输出值类型大小不符");return;}
-        void* expected=HelperGetActorAnimator(actorValue);
-        if(!expected){Reject("当前角色 Animator 不可用");return;}
-        unsigned checked=0;bool ended=false;
-        // Multiple animation outputs are allowed only when EVERY output is
-        // valid and targets this actor. Count alone is not a sharing test.
-        for(int index=0;index<32;++index){
-            void* args[]{&index};void* ex=nullptr;
-            void* boxed=g_faceRuntime.invoke(publicGet,value,args,&ex);void* raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
-            if(!raw){
-                // Some Unity builds throw at the first out-of-range index.
-                // Only a successful internal false result establishes the end.
-                if(internalGet){
-                    alignas(16) std::array<unsigned char,16> unused{};void* fallbackArgs[]{&index,unused.data()};ex=nullptr;
-                    boxed=g_faceRuntime.invoke(internalGet,value,fallbackArgs,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
-                    if(raw&&*static_cast<unsigned char*>(raw)==0){ended=true;break;}
-                }
-                Reject("输出 "+std::to_string(index)+" 查询失败，无法确认完整输出列表");return;
-            }
-            alignas(16) std::array<unsigned char,16> output{};std::memcpy(output.data(),raw,16);
-            boxed=g_faceRuntime.invoke(getHandle,output.data(),nullptr,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
-            if(!raw){Reject("输出句柄读取失败");return;}
-            alignas(16) std::array<unsigned char,16> handle{};std::memcpy(handle.data(),raw,16);
-            boxed=g_faceRuntime.invoke(isNull,handle.data(),nullptr,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
-            if(!raw){Reject("无法确认输出是否为空");return;}
-            if(*static_cast<unsigned char*>(raw)!=0){ended=true;break;}
-            boxed=g_faceRuntime.invoke(outputValid,handle.data(),nullptr,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
-            if(!raw||*static_cast<unsigned char*>(raw)==0){Reject("输出 "+std::to_string(index)+" 句柄无效");return;}
-            void* castArgs[]{output.data()};boxed=g_faceRuntime.invoke(cast,nullptr,castArgs,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
-            if(!raw){Reject("输出 "+std::to_string(index)+" 不是可确认的动画输出");return;}
-            alignas(16) std::array<unsigned char,16> animation{};std::memcpy(animation.data(),raw,16);
-            void* animator=g_faceRuntime.invoke(target,animation.data(),nullptr,&ex);
-            if(ex||animator!=expected){Reject("输出 "+std::to_string(index)+" 指向其他对象或目标未知");return;}
-            ++checked;
-        }
-        if(!ended||!checked){Reject("输出为空或超过 32 项检查上限，未确认角色专用图");return;}
-        verifiedOutputs=checked;
         valid=metadata.Find(klass,"IsValid",false,{0x02},{});
         playing=metadata.Find(klass,"IsPlaying",false,{0x02},{});
         mode=modeClass?metadata.Find(klass,"GetTimeUpdateMode",false,{0x11,modeClass},{}):nullptr;
@@ -207,30 +254,30 @@ template <int Slot> struct LiveActorClockState {
         const bool alreadyRunning = Slot==0 && forMmd && currentMode==1 && currentPlaying==1;
         if(!alreadyRunning && (currentMode!=3 || currentPlaying!=0))return false;
         if(forMmd){loops=0;nodes.clear();loopError=nullptr;}
-        if(forMmd && !clipEnd.Prepare(graphClass, graph.data(), verifiedOutputs)) {
-            clipEnd = {};
-            loopError = "native_clock_without_clip_end";
+        if(forMmd && !inputIsolation.Prepare(graphClass, graph.data(), verifiedOutputs)) {
+            inputIsolation = {};
+            loopError = "native_clock_without_input_isolation";
         }
         originalMode=currentMode;originalPlaying=currentPlaying;
         borrowedRunningGraph=alreadyRunning;
         rootSampled=RootTime(rootStart);rootAdvancedKnown=false;rootDelta=0;
         // Mark before writes so every partial start takes the restoration path.
         active=true;mmdSession=forMmd;started=now;
-        if(forMmd && clipEnd.ClipCount() && !clipEnd.Park(now)) {
-            loopError = "original_animation_clip_end_failed";
-            if (!clipEnd.Restore()) return false;
-            loopError = "native_clock_without_clip_end";
+        if(forMmd && inputIsolation.ClipCount() && !inputIsolation.Detach(now)) {
+            loopError = "original_animation_input_isolation_failed";
+            if (!inputIsolation.Restore()) return false;
+            loopError = "native_clock_without_input_isolation";
         }
-        if(alreadyRunning)return true; // Only the animation clip clocks are leased.
+        if(alreadyRunning)return true; // Only verified clip connections are leased.
         int gameTime=1;void* args[]{&gameTime};
         return InvokeVoid(setMode,args)&&InvokeVoid(play)&&Read(mode)==1&&Read(playing,true)==1;
     }
     static inline bool RestoreGraph() {
         if(!active)return true;
-        if(!SameOwner()||Read(valid,true)!=1){clipEnd={};active=false;offered=false;return false;}
+        if(!SameOwner()||Read(valid,true)!=1){inputIsolation={};active=false;offered=false;return false;}
         double rootEnd{};rootAdvancedKnown=rootSampled&&RootTime(rootEnd);rootDelta=rootAdvancedKnown?rootEnd-rootStart:0;
         bool ok=borrowedRunningGraph || InvokeVoid(stop);
-        ok=clipEnd.Restore() && ok;
+        ok=inputIsolation.Restore() && ok;
         if(!borrowedRunningGraph) {
             void* args[]{&originalMode};ok=InvokeVoid(setMode,args)&&ok;
             if(originalPlaying)ok=InvokeVoid(play)&&ok;
@@ -249,7 +296,7 @@ struct LiveDynamicFollowerClock {
     void* graphClass{};
     unsigned verifiedOutputs{};
     bool mmdSession{};
-    LiveActorClipEnd clipEnd;
+    ActorInputIsolation inputIsolation;
     struct Node { alignas(16) std::array<unsigned char,16> handle{}; double time{}; };
     std::vector<Node> nodes;
     const void *nodeValid{},*nodeTime{},*nodeSetTime{},*nodeSetDone{},*nodeInputs{},*nodeInput{},*rootCount{},*rootGet{};
@@ -300,9 +347,9 @@ struct LiveDynamicFollowerClock {
         if(!active||!SameOwner()||Read(valid,true)!=1)return false;
         if (mmdSession) {
             if (Read(mode) != 1 || Read(playing, true) != 1) return false;
-            if (!clipEnd.ClipCount() || clipEnd.Check(graph.data(), now)) return true;
-            loopError = "clip_end_lost_native_clock_continues";
-            return clipEnd.Restore();
+            if (!inputIsolation.ClipCount() || inputIsolation.Check(graph.data(), now)) return true;
+            loopError = "input_isolation_lost_native_clock_continues";
+            return inputIsolation.Restore();
         }
         if(now-loopStarted<loopWindow)return true;
         // Reset only this actor's graph. Never seek the paused stage Director.
@@ -356,64 +403,11 @@ struct LiveDynamicFollowerClock {
         if(c.liveActorClockFault){Reject("上次恢复未确认，请重新进入 Live");return;}
         if(!value||!klass||!actorValue||!playerValue||!c.liveViewingConfirmed||!c.liveOwnerToken){Reject("场景或角色图未确认");return;}
         if(!targetMatches){Reject("首个输出尚未匹配当前角色");return;}
-        using ValueSize=int(*)(void*,uint32_t*);
-        const auto size=reinterpret_cast<ValueSize>(GetProcAddress(g_gameAssembly,"il2cpp_class_value_size"));
-        uint32_t align{};if(!size){Reject("图值类型大小查询接口缺失");return;}
-        const int graphSize=size(klass,&align);if(graphSize!=16){Reject("图句柄大小不符："+std::to_string(graphSize));return;}
+        verifiedOutputs=VerifiedActorOutputs(value,klass,actorValue,[&](const std::string& reason){ Reject(reason); });
+        if(!verifiedOutputs)return;
         const auto metadata=GroundShadowProbeBootstrap::Resolve(g_gameAssembly).method;
         void* modeClass=FindClass("UnityEngine.DirectorModule.dll","UnityEngine.Playables","DirectorUpdateMode");
         if(!modeClass)modeClass=FindClass("UnityEngine.CoreModule.dll","UnityEngine.Playables","DirectorUpdateMode");
-        void* outputHandle=FindClass("UnityEngine.DirectorModule.dll","UnityEngine.Playables","PlayableOutputHandle");
-        if(!outputHandle)outputHandle=FindClass("UnityEngine.CoreModule.dll","UnityEngine.Playables","PlayableOutputHandle");
-        void* outputClass=FindClass("UnityEngine.DirectorModule.dll","UnityEngine.Playables","PlayableOutput");
-        if(!outputClass)outputClass=FindClass("UnityEngine.CoreModule.dll","UnityEngine.Playables","PlayableOutput");
-        void* animationClass=FindClass("UnityEngine.AnimationModule.dll","UnityEngine.Animations","AnimationPlayableOutput");
-        const void* publicGet=outputClass?metadata.Find(klass,"GetOutput",false,{0x11,outputClass},{{0x08}}):nullptr;
-        const void* internalGet=outputHandle?metadata.Find(klass,"GetOutputInternal",false,{0x02},{{0x08},{0x11,outputHandle,true}}):nullptr;
-        const void* getHandle=outputClass&&outputHandle?metadata.Find(outputClass,"GetHandle",false,{0x11,outputHandle},{}):nullptr;
-        const void* isNull=outputHandle?metadata.Find(outputHandle,"IsNull",false,{0x02},{}):nullptr;
-        const void* outputValid=outputHandle?metadata.Find(outputHandle,"IsValid",false,{0x02},{}):nullptr;
-        const void* cast=outputClass&&animationClass?metadata.Find(animationClass,"op_Explicit",true,{0x11,animationClass},{{0x11,outputClass}}):nullptr;
-        const void* target=animationClass&&g_animatorKlass?metadata.Find(animationClass,"GetTarget",false,{0x12,g_animatorKlass},{}):nullptr;
-        if(!publicGet||!getHandle||!isNull||!outputValid||!cast||!target){Reject("输出类型或目标枚举接口未解析");return;}
-        uint32_t a{};
-        if(size(outputClass,&a)!=16||size(outputHandle,&a)!=16||size(animationClass,&a)!=16){Reject("输出值类型大小不符");return;}
-        void* expected=HelperGetActorAnimator(actorValue);
-        if(!expected){Reject("当前角色 Animator 不可用");return;}
-        unsigned checked=0;bool ended=false;
-        // Multiple animation outputs are allowed only when EVERY output is
-        // valid and targets this actor. Count alone is not a sharing test.
-        for(int index=0;index<32;++index){
-            void* args[]{&index};void* ex=nullptr;
-            void* boxed=g_faceRuntime.invoke(publicGet,value,args,&ex);void* raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
-            if(!raw){
-                // Some Unity builds throw at the first out-of-range index.
-                // Only a successful internal false result establishes the end.
-                if(internalGet){
-                    alignas(16) std::array<unsigned char,16> unused{};void* fallbackArgs[]{&index,unused.data()};ex=nullptr;
-                    boxed=g_faceRuntime.invoke(internalGet,value,fallbackArgs,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
-                    if(raw&&*static_cast<unsigned char*>(raw)==0){ended=true;break;}
-                }
-                Reject("输出 "+std::to_string(index)+" 查询失败，无法确认完整输出列表");return;
-            }
-            alignas(16) std::array<unsigned char,16> output{};std::memcpy(output.data(),raw,16);
-            boxed=g_faceRuntime.invoke(getHandle,output.data(),nullptr,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
-            if(!raw){Reject("输出句柄读取失败");return;}
-            alignas(16) std::array<unsigned char,16> handle{};std::memcpy(handle.data(),raw,16);
-            boxed=g_faceRuntime.invoke(isNull,handle.data(),nullptr,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
-            if(!raw){Reject("无法确认输出是否为空");return;}
-            if(*static_cast<unsigned char*>(raw)!=0){ended=true;break;}
-            boxed=g_faceRuntime.invoke(outputValid,handle.data(),nullptr,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
-            if(!raw||*static_cast<unsigned char*>(raw)==0){Reject("输出 "+std::to_string(index)+" 句柄无效");return;}
-            void* castArgs[]{output.data()};boxed=g_faceRuntime.invoke(cast,nullptr,castArgs,&ex);raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr;
-            if(!raw){Reject("输出 "+std::to_string(index)+" 不是可确认的动画输出");return;}
-            alignas(16) std::array<unsigned char,16> animation{};std::memcpy(animation.data(),raw,16);
-            void* animator=g_faceRuntime.invoke(target,animation.data(),nullptr,&ex);
-            if(ex||animator!=expected){Reject("输出 "+std::to_string(index)+" 指向其他对象或目标未知");return;}
-            ++checked;
-        }
-        if(!ended||!checked){Reject("输出为空或超过 32 项检查上限，未确认角色专用图");return;}
-        verifiedOutputs=checked;
         valid=metadata.Find(klass,"IsValid",false,{0x02},{});
         playing=metadata.Find(klass,"IsPlaying",false,{0x02},{});
         mode=modeClass?metadata.Find(klass,"GetTimeUpdateMode",false,{0x11,modeClass},{}):nullptr;
@@ -438,27 +432,27 @@ struct LiveDynamicFollowerClock {
         if(active||c.liveActorClockFault||!offered||!SameOwner()||!c.liveObservation.confirmed||!c.liveObservation.paused||c.liveTakeoverActive!=forMmd||c.liveTakeoverFault||
             Read(valid,true)!=1||Read(mode)!=3||Read(playing,true)!=0)return false;
         if(forMmd){loops=0;nodes.clear();loopError=nullptr;}
-        if(forMmd && !clipEnd.Prepare(graphClass, graph.data(), verifiedOutputs)) {
-            clipEnd = {};
-            loopError = "native_clock_without_clip_end";
+        if(forMmd && !inputIsolation.Prepare(graphClass, graph.data(), verifiedOutputs)) {
+            inputIsolation = {};
+            loopError = "native_clock_without_input_isolation";
         }
         originalMode=3;originalPlaying=0;
         rootSampled=RootTime(rootStart);rootAdvancedKnown=false;rootDelta=0;
         // Mark before writes so every partial start takes the restoration path.
         active=true;mmdSession=forMmd;started=now;int gameTime=1;void* args[]{&gameTime};
-        if(forMmd && clipEnd.ClipCount() && !clipEnd.Park(now)) {
-            loopError = "original_animation_clip_end_failed";
-            if (!clipEnd.Restore()) return false;
-            loopError = "native_clock_without_clip_end";
+        if(forMmd && inputIsolation.ClipCount() && !inputIsolation.Detach(now)) {
+            loopError = "original_animation_input_isolation_failed";
+            if (!inputIsolation.Restore()) return false;
+            loopError = "native_clock_without_input_isolation";
         }
         return InvokeVoid(setMode,args)&&InvokeVoid(play)&&Read(mode)==1&&Read(playing,true)==1;
     }
     bool RestoreGraph() {
         if(!active)return true;
-        if(!SameOwner()||Read(valid,true)!=1){clipEnd={};active=false;offered=false;return false;}
+        if(!SameOwner()||Read(valid,true)!=1){inputIsolation={};active=false;offered=false;return false;}
         double rootEnd{};rootAdvancedKnown=rootSampled&&RootTime(rootEnd);rootDelta=rootAdvancedKnown?rootEnd-rootStart:0;
         bool ok=InvokeVoid(stop);
-        ok=clipEnd.Restore() && ok;
+        ok=inputIsolation.Restore() && ok;
         void* args[]{&originalMode};ok=InvokeVoid(setMode,args)&&ok;
         if(originalPlaying)ok=InvokeVoid(play)&&ok;
         ok=Read(mode)==originalMode&&Read(playing,true)==originalPlaying&&ok;

@@ -59,8 +59,7 @@ namespace GakuMotion
 		sole_pitch::Settings experimentalSolePitchSettings;
 		sole_pitch::Snapshot experimentalSolePitchSnapshot;
 
-		int physicsBackend{1}; // SpringBone
-		bool beforeQuartzExperiment{true};
+		int physicsBackend{2};
 		bool experimentalWaistSupport{true};
 		std::string statusLine{"GakuMotion GUI Preview | Mock State Active | F5 Standalone Debug Target"};
 
@@ -359,8 +358,7 @@ namespace GakuMotion
 			config.pollIntervalSeconds = 0.1f;
 			config.appliedCommandSeq = 108;
 			config.lastChangeLog = "Preview session active";
-			physicsBackend = 1;
-			beforeQuartzExperiment = true;
+			physicsBackend = 2;
 			experimentalWaistSupport = true;
 			statusLine = "GakuMotion GUI Preview | Mock State Active | F5 Standalone Debug Target";
 		}
@@ -541,7 +539,6 @@ namespace GakuMotion
 			ctx.experimentalSolePitchSnapshot = experimentalSolePitchSnapshot;
 
 			ctx.physicsBackend = physicsBackend;
-			ctx.beforeQuartzExperiment = beforeQuartzExperiment;
 			ctx.experimentalWaistSupport = experimentalWaistSupport;
 			ctx.statusLine = statusLine;
 
@@ -1032,10 +1029,6 @@ namespace GakuMotion
 			ctx.fnSetPhysicsBackend = [](void* self, int backend)
 			{
 				static_cast<MockGuiState*>(self)->physicsBackend = backend;
-			};
-			ctx.fnSetBeforeQuartzExperiment = [](void* self, bool enabled)
-			{
-				static_cast<MockGuiState*>(self)->beforeQuartzExperiment = enabled;
 			};
 
 			return ctx;

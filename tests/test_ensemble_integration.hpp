@@ -90,6 +90,28 @@ static void TestEnsembleIntegration(const std::string& repoRoot)
 	MotionEntry trackB; trackB.name = "B"; trackB.dir = MotionPathToUtf8(root / "B");
 	MotionEntry trackC; trackC.name = "C"; trackC.dir = MotionPathToUtf8(root / "C");
 	core.motions = {trackB, trackC}; core.libraryRevision = 5;
+	{
+		Core promotion;
+		EnsembleFixture::Wire(promotion.player.controller);
+		promotion.PublishSceneActors({{a,1,""}, {b,2,""}, {c,3,""}});
+		auto& roster = promotion.sceneActorRegistry;
+		const auto tb = roster.Find(b)->token, tc = roster.Find(c)->token;
+		promotion.player.clip = MakeSmallClip();
+		promotion.player.state = PlaybackState::Preview;
+		promotion.player.currentTime = .013f;
+		Check(promotion.ensemble.Set(0,tb,roster.Epoch(),trackB,0,roster,promotion.player,promotion.globalOverrides,true) &&
+		      promotion.ensemble.Set(1,tc,roster.Epoch(),trackC,0,roster,promotion.player,promotion.globalOverrides,true),
+		      "setup departing leader and two surviving tracks");
+		promotion.player.state = PlaybackState::Paused;
+		const auto* survivor = promotion.ensemble.Followers()[1].player.get();
+		promotion.ensemble.RememberPlacement(tb, {1,0,0}, 35);
+		const std::vector<SceneActorObservation> remaining{{b,2,""}, {c,3,""}};
+		Check(promotion.PromotePhotographySurvivor(remaining) && !promotion.PublishSceneActors(remaining,true) &&
+		      promotion.player.controller.targetActor == b && promotion.player.controller.initialYawDegrees == 35 &&
+		      promotion.player.state == PlaybackState::Paused && promotion.player.currentTime == .013f &&
+		      survivor && promotion.ensemble.Followers()[1].player.get() == survivor,
+		      "departed leader leaves paused clock and unrelated follower intact");
+	}
 	core.player.clip = MakeSmallClip(); core.player.state = PlaybackState::Preview;
 	const auto view = core.BuildGuiContext();
 	const auto tokenB = view.sceneActors[1].token, tokenC = view.sceneActors[2].token;

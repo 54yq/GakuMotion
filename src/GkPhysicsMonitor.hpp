@@ -5,19 +5,9 @@
 #include "GkRealtimeCounter.hpp"
 namespace GakuMotion
 {
-    inline int SelectSecondaryPhysicsBackend(int requested, bool nativeConfirmed, bool liveTakeover,
-                                             std::string_view nativeReason)
+    inline constexpr int SelectSecondaryPhysicsBackend(int requested, bool nativeConfirmed)
     {
-        if (requested != 2) return requested == 0 ? 0 : 1;
-        if (nativeConfirmed) return 2;
-        // Live still runs the game's actor physics while an injection packet
-        // is pending. Let that path keep the secondary bones across the retry.
-        if (liveTakeover &&
-            (nativeReason == "native_waiting_for_playback" || nativeReason == "native_pending" ||
-             nativeReason == "native_pending_stale" || nativeReason == "body_binding_pending" ||
-             nativeReason == "discovering"))
-            return 0;
-        return 1;
+        return requested == 2 && nativeConfirmed ? 2 : 0;
     }
 
     enum class CostumeCaptureStatus { Idle, Requested, Recording, Complete, Interrupted, NoSamples, FileError };
@@ -30,7 +20,7 @@ namespace GakuMotion
         int liveTelemetryPhase{-1};double liveTelemetryTime{};
         SwingCheckpointReport checkpointReport;
         uint64_t checkpointReportOwner{};
-        bool observed{}, live{}, fault{}, beforeQuartzRequested{};
+        bool observed{}, live{}, fault{};
         uintptr_t actor{}; uint64_t session{};
         bool graphSampled{}, graphPlayerFound{}, graphGetterFound{};
         bool photoGraphSampled{}, photoGraphPlayerFound{}, photoGraphGetterFound{};
@@ -52,7 +42,7 @@ namespace GakuMotion
         int requested{}, actual{}, publishResult{};
         uint64_t swingCalls{}, matched{}, identitySkips{}, expired{}, failed{}, writes{};
     };
-    enum class PhysicsMonitorState { NoSample, Stale, Off, Builtin, Native, Waiting, Fault };
+    enum class PhysicsMonitorState { NoSample, Stale, Off, Native, Waiting, Fault };
     inline PhysicsMonitorState ClassifyPhysicsMonitor(const PhysicsMonitor& m, bool fresh)
     {
         if (!m.observed) return PhysicsMonitorState::NoSample;
@@ -60,7 +50,6 @@ namespace GakuMotion
         if (m.fault || (m.requested == 2 && m.publishResult < 0)) return PhysicsMonitorState::Fault;
         if (m.requested == 0) return PhysicsMonitorState::Off;
         if (m.actual == 2) return PhysicsMonitorState::Native;
-        if (m.requested == 2) return PhysicsMonitorState::Waiting;
-        return PhysicsMonitorState::Builtin;
+        return PhysicsMonitorState::Waiting;
     }
 }

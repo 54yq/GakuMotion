@@ -273,7 +273,6 @@ class FakeNativePhase2Bridge implements MotionBridgeClient {
             mikuEyeFit: true,
             mikuFitAllowUnverified: false,
             waistSupport: true,
-            beforeQuartz: false,
           },
           mouthFitStatus: '尚未接管',
           eyeFitStatus: '尚未接管',

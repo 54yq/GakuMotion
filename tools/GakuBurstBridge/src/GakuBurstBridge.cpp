@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <intrin.h>
 #include <array>
+#include <algorithm>
 #include <deque>
 #include <atomic>
 #include <cmath>
@@ -14,24 +15,14 @@
 #include <memory>
 #include <string>
 #include "GakuBurstBridge.h"
+#include "GbbEvaluationTrace.h"
 #include "MinHook.h"
 #include "Il2CppAccess.hpp"
-#include "QuartzExperiment.hpp"
 #include "QuartzProfile.hpp"
-#include "SwingStepProfile.hpp"
-#include "SleeveMuscleProbe.hpp"
+#include "SwingDiscovery.hpp"
+#include "DynamicDeltaProfile.hpp"
 #include "NativeListObservation.hpp"
 
-extern "C" {
-alignas(4) LONG GbbSwingStepActive{};
-uint32_t GbbSwingStepAvx{};
-void* GbbSwingStepTrampolines[gbb::profile::SwingStepCount]{};
-void GbbSwingAnchorReady();
-void GbbSwingForceGate();
-void GbbSwingVelocityStored();
-void GbbSwingContactResult();
-void GbbSwingTranslationStored();
-}
 namespace gbb {
 static_assert(sizeof(void*) == 8, "Only measured Windows AMD64 is supported");
 struct Handle { uint32_t version{}; int index{-1}, skeleton{-1}; };
@@ -40,7 +31,7 @@ struct Pose { Handle handle; GbbQuaternion rotation{}; GbbVector3 position{}; in
 struct Snapshot {
     void* actor{}; void* animator{}; void* rig{};
     uintptr_t hair{}, arm{}; uint64_t generation{}, ticks{};
-    float time{}; int frame{-1}; bool inject{}, worldValid{}, beforeQuartz{}, sleeveDiagnostics{}, noSceneForces{}; uint32_t count{};
+    float time{}; int frame{-1}; bool inject{}, worldValid{}, noSceneForces{}; uint32_t count{};
     std::array<Pose, GBB_MAX_BONES> poses{};
     std::array<void*, GBB_MAX_BONES> transforms{};
     std::array<GbbWorldPose, 2> anchors{};
@@ -118,6 +109,10 @@ class Bridge {
     using GetRigFn = void*(*)(void*, void*, const void*);
     Il2CppAccess meta_;
     void* rigType_{}; void* jobClass_{};
+    profile::JobLayout jobLayout_{};
+    bool discoveredLayoutVerified_{};
+    profile::SwingCandidates swingCandidates_{};
+    std::atomic<uint32_t> discoveredSwingEntry_{};
     const MethodInfo* bindInfo_{}; const MethodInfo* getRigInfo_{};
     BindFn bind_{}; GetRigFn getRig_{}; ResolveFn resolve_{};
     QuatFn readRotation_{}, writeRotation_{}, readWorldRotation_{};
@@ -127,19 +122,6 @@ class Bridge {
     std::atomic<const char*> propertyReaderStatus_{"native_property_reader_not_initialized"};
     DeltaFn originalDelta_{}; SwingFn originalSwing_{};
     void* deltaTarget_{}; void* swingTarget_{};
-    SwingFn originalQuartz_{};
-    void* quartzTarget_{};
-    const profile::QuartzVariant* quartzVariant_{};
-    std::atomic<bool> experimentReady_{};
-    std::atomic<uint64_t> quartzPasses_{}, quartzInjected_{}, pairedPasses_{};
-    std::atomic<uint64_t> experimentGeneration_{}, experimentStarted_{}, pairedGeneration_{}, warmupSkips_{};
-    Timer quartzNativeTimer_;
-    std::array<std::atomic<uint64_t>, static_cast<unsigned>(experiment::Reject::Count)> pairRejects_{};
-    static thread_local experiment::Pair<Snapshot> pair_;
-    static thread_local experiment::WarmState warm_;
-    static thread_local std::deque<experiment::Pair<Snapshot>> contextPairs_;
-    static thread_local std::deque<experiment::WarmState> contextWarm_;
-    SleeveMuscleProbe sleeveProbe_;
     HMODULE burst_{};
     uint32_t burstSize_{};
     std::atomic<uintptr_t> actualCaller_{};
@@ -209,9 +191,6 @@ class Bridge {
     };
     InputLayout inputLayout_{};
     std::array<GbbSwingInputSample,2> inputResults_{};
-    std::array<GbbSwingStepSample,2> stepResults_{};
-    const profile::SwingStepVariant* stepVariant_{};
-    std::atomic<const char*> stepStatus_{"native_steps_not_initialized"};
 
     InputLayout PrepareInputLayout()
     {
@@ -320,9 +299,9 @@ class Bridge {
     static bool FiniteVector(const GbbVector3& v) {
         return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
     }
-    static float ReadSwingInputTime(void* swing) {
+    float ReadSwingInputTime(void* swing) {
         __try {
-            return ReadStateField<float>(static_cast<const unsigned char*>(swing),profile::SwingTime);
+            return ReadStateField<float>(static_cast<const unsigned char*>(swing),jobLayout_.time);
         } __except(EXCEPTION_EXECUTE_HANDLER) {
             return std::numeric_limits<float>::quiet_NaN();
         }
@@ -462,100 +441,10 @@ class Bridge {
         std::array<GbbSwingInputSample,2> inputs{};
         Bridge* filterOwner{};
         uint64_t filterGeneration{};
-        const profile::SwingStepVariant* stepsProfile{};
-        ListHeader stepsList{};
-        std::array<GbbSwingStepSample,2> steps{};
     };
 
     static inline thread_local StateWork* propertyCapture_{};
     std::atomic<uint64_t> sceneForcesFilteredGeneration_{0};
-
-    static GbbSwingStep ReadSwingStep(const StateWork& work,unsigned phase,int index,
-                                     const unsigned char* row,const void* nativeFrame,
-                                     const unsigned char* xmm,int pendingHits) {
-        const float missing = std::numeric_limits<float>::quiet_NaN();
-        const GbbVector3 absent{missing,missing,missing};
-        GbbSwingStep step{
-            phase,work.stepsProfile->sites[phase],index,ReadStateField<int32_t>(row,136),
-            ReadStateField<GbbVector3>(row,228),absent,ReadStateField<GbbVector3>(row,284),
-            absent,absent,-1,-1,-1,absent,absent};
-        const auto* child = step.child_index>=0 && step.child_index<work.stepsList.length ?
-            reinterpret_cast<const unsigned char*>(work.stepsList.payload) + work.layout.stride*step.child_index : nullptr;
-        if (child) step.child_position = ReadStateField<GbbVector3>(child,228);
-        if (phase==GBB_SWING_GLOBAL_FORCE_GATE) {
-            step.use_global_force = ReadStateField<uint8_t>(row,832);
-            if (step.use_global_force) {
-                const auto* properties = ReadStateField<const unsigned char*>(
-                    static_cast<const unsigned char*>(nativeFrame),work.stepsProfile->forcePointerOffset);
-                if (properties) step.force = ReadStateField<GbbVector3>(properties,profile::SwingPropertyForceOffset);
-            }
-        }
-        if (phase==GBB_SWING_VELOCITY_STORED && child) {
-            step.child_type = ReadStateField<int32_t>(child,8);
-            step.predicted_position = ReadStateField<GbbVector3>(xmm,16*(work.stepsProfile->avx ? 10 : 11));
-        }
-        if (phase==GBB_SWING_CONTACT_RESULT && child) {
-            step.pending_hits = pendingHits;
-            step.contact_point = ReadStateField<GbbVector3>(child,work.layout.point);
-            step.contact_normal = ReadStateField<GbbVector3>(child,work.layout.normal);
-            step.predicted_position = ReadStateField<GbbVector3>(xmm,16*10);
-        }
-        return step;
-    }
-
-    void InstallSwingSteps(const BoneStateLayout& bone,const InputLayout& input) {
-        if (owner_) { owner_->InstallSwingSteps(bone,input); return; }
-        if (!swingTarget_ || stopped_.load(std::memory_order_acquire) ||
-            std::strcmp(stepStatus_.load(std::memory_order_relaxed),"native_steps_not_initialized")) return;
-        const auto fail = [this](const char* reason) { stepStatus_.store(reason,std::memory_order_release); };
-        const auto* variant = profile::VerifySwingSteps(burst_,reinterpret_cast<uintptr_t>(swingTarget_));
-        if (!variant) { fail("native_steps_profile_unverified"); return; }
-        const auto klass = meta_.Class("ActorAnimation.Runtime.dll","ActorAnimation","ActorSwingJobDynamicBone");
-        // Both verified instruction profiles use a 32-bit comparison for DynamicType.
-        if (!klass || !meta_.Offset(klass,"dynamicType",8) || bone.stride!=956 || input.self!=228 ||
-            bone.child!=136 || bone.speed!=284 || bone.globalWind!=832 || bone.point!=112 || bone.normal!=100) {
-            fail("native_steps_bone_layout_unverified"); return;
-        }
-        int cpu[4]{};
-        __cpuid(cpu,1);
-        if (variant->avx && ((cpu[2]&0x1c000000)!=0x1c000000 || (_xgetbv(0)&7)!=7)) {
-            fail("native_steps_avx_state_unavailable"); return;
-        }
-        GbbSwingStepAvx=variant->avx;
-        void* const detours[]{reinterpret_cast<void*>(&GbbSwingAnchorReady),reinterpret_cast<void*>(&GbbSwingForceGate),
-            reinterpret_cast<void*>(&GbbSwingVelocityStored),reinterpret_cast<void*>(&GbbSwingContactResult),
-            reinterpret_cast<void*>(&GbbSwingTranslationStored)};
-        const auto base = reinterpret_cast<uintptr_t>(burst_);
-        unsigned created=0;
-        for (;created<profile::SwingStepCount;++created) {
-            auto* site = reinterpret_cast<void*>(base+variant->sites[created]);
-            if (MH_CreateHook(site,detours[created],&GbbSwingStepTrampolines[created])!=MH_OK) break;
-        }
-        if (created!=profile::SwingStepCount) {
-            for (unsigned i=0;i<created;++i) MH_RemoveHook(reinterpret_cast<void*>(base+variant->sites[i]));
-            fail("native_steps_hook_create_failed");
-            return;
-        }
-        bool queued=true;
-        for (auto site:variant->sites)
-            queued &= MH_QueueEnableHook(reinterpret_cast<void*>(base+site))==MH_OK;
-        if (!queued || MH_ApplyQueued()!=MH_OK) {
-            for (auto site:variant->sites) MH_RemoveHook(reinterpret_cast<void*>(base+site));
-            fail("native_steps_hook_enable_failed");
-            return;
-        }
-        stepVariant_=variant;
-        fail("native_steps_not_reached");
-    }
-
-    static void PrepareSwingSteps(StateWork& work,void* swing,const profile::SwingStepVariant* variant) {
-        __try {
-            uintptr_t container{};
-            if (variant && ReadListHeader(swing,ListOffsets[0],container,work.stepsList) &&
-                ValidListHeader(work.stepsList,work.layout.stride) && work.stepsList.payload)
-                work.stepsProfile=variant;
-        } __except(EXCEPTION_EXECUTE_HANDLER) { work.stepsProfile=nullptr; }
-    }
 
     static bool ClearSceneForceFields(void* output) {
         if (!output) return false;
@@ -589,11 +478,8 @@ class Bridge {
     void RunSwingWithPropertyCapture(void* swing,void* stream,StateWork* capture) {
         auto* previous = propertyCapture_;
         propertyCapture_ = capture;
-        const bool steps = capture && capture->stepsProfile;
-        if (steps) InterlockedIncrement(&GbbSwingStepActive);
         __try { originalSwing_(swing,stream); }
         __finally {
-            if (steps) InterlockedDecrement(&GbbSwingStepActive);
             propertyCapture_ = previous;
         }
     }
@@ -656,9 +542,6 @@ class Bridge {
                 generation_.load(std::memory_order_relaxed)==request.generation) {
                 stateResults_[i]=sample;
                 inputResults_[i]=work.inputs[i];
-                auto& steps=work.steps[i];
-                if (steps.count) steps.reason[0]=0;
-                stepResults_[i]=steps;
             }
         }
     }
@@ -787,6 +670,297 @@ class Bridge {
     std::atomic<uint64_t> matches_{}, failures_{}, swingCalls_{}, expired_{}, identitySkips_{}, probeCalls_{};
     Timer publishTimer_, nativeTimer_, solverTimer_;
     static Bridge* self_;
+    std::mutex evaluationMutex_;
+    std::atomic<bool> evaluationActive_{};
+    GbbContext evaluationContext_{};
+    uintptr_t evaluationHair_{}, evaluationArm_{};
+    std::array<Handle, GBB_EVAL_BONES> evaluationHandles_{};
+    std::array<void*, GBB_EVAL_EVENTS> evaluationStreams_{};
+    std::array<void*, GBB_EVAL_EVENTS> evaluationJobs_{};
+    uint32_t evaluationStreamCount_{};
+    uint32_t evaluationJobCount_{};
+    HMODULE evaluationUnity_{}, evaluationGame_{};
+    BoneStateLayout evaluationBoneLayout_{};
+    InputLayout evaluationInputLayout_{};
+    GbbEvaluationTrace evaluationTrace_{};
+    std::atomic<bool> swingIsolationActive_{};
+    std::mutex swingIsolationMutex_;
+    std::array<GbbSwingIsolationTarget, 24> swingIsolationTargets_{};
+    uint32_t swingIsolationCount_{}, swingIsolationSkipped_{};
+    uintptr_t swingIsolationCaller_{};
+    bool swingIsolationZeroOnly_{};
+    std::atomic<bool> clockTestActive_{};
+    std::atomic<uint32_t> clockOverrides_{};
+    GbbSwingIsolationTarget clockTarget_{};
+    uintptr_t clockWrapper_{};
+    float clockDelta_{};
+    bool clockOwnsHook_{};
+    bool stageClockOwnsHook_{};
+    std::atomic<bool> stageClockActive_{};
+    std::array<GbbSwingIsolationTarget, 24> stageClockTargets_{};
+    uint32_t stageClockCount_{};
+    float stageDelta_{};
+    uintptr_t stageClockWrapper_{}, stageDynamicCaller_{};
+    std::atomic<uint32_t> stageOuterReads_{}, stageDynamicReads_{}, stageOuterJobs_{}, stageDynamicJobs_{};
+    struct SwingClockStream {
+        void* stream{};
+        float delta{};
+        unsigned stageJob{};
+    };
+    static SwingClockStream& ClockStream() {
+        static thread_local SwingClockStream value{};
+        return value;
+    }
+
+    static bool SameClockStream(void* incoming, void* scoped) {
+        if (!incoming || !scoped) return false;
+        __try {
+            // The verified Burst wrapper copies AnimationStream before calling GetDeltaTime.
+            return std::memcmp(incoming, scoped, profile::StreamSize) == 0;
+        } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    float SelectedClockDelta(void* job, void* swing, uintptr_t caller) {
+        if (!clockTestActive_.load(std::memory_order_acquire)) return 0;
+        std::lock_guard<std::mutex> lock(swingIsolationMutex_);
+        if (!clockTestActive_.load(std::memory_order_relaxed) || caller != clockWrapper_ ||
+            EvaluationKey(reinterpret_cast<uintptr_t>(job)) != clockTarget_.job_key) return 0;
+        uintptr_t list{};
+        ListHeader header{};
+        return ReadListHeader(swing, ListOffsets[0], list, header) &&
+            EvaluationKey(list) == clockTarget_.dynamic_key ? clockDelta_ : 0;
+    }
+
+    SwingClockStream StageClockFor(void* job, void* swing, void* stream, uintptr_t caller) {
+        if (!stageClockActive_.load(std::memory_order_acquire)) return {};
+        std::lock_guard<std::mutex> lock(swingIsolationMutex_);
+        if (!stageClockActive_.load(std::memory_order_relaxed) || caller != stageClockWrapper_) return {};
+        const auto key = EvaluationKey(reinterpret_cast<uintptr_t>(job));
+        for (uint32_t i = 0; i < stageClockCount_; ++i) {
+            const auto& target = stageClockTargets_[i];
+            if (target.job_key != key) continue;
+            uintptr_t list{};
+            ListHeader header{};
+            if (!ReadListHeader(swing, ListOffsets[0], list, header) ||
+                EvaluationKey(list) != target.dynamic_key) return {};
+            return {stream, stageDelta_, 1u << i};
+        }
+        return {};
+    }
+
+    struct SwingResetField {
+        int offset{-1};
+        int size{1};
+        uint8_t value{1};
+    };
+    std::array<GbbSwingIsolationTarget, 16> stageResetTargets_{};
+    uint32_t stageResetCount_{}, stageResetApplied_{};
+    uintptr_t stageResetWrapper_{};
+    std::atomic<bool> stageResetActive_{false};
+    bool stageResetLayoutReady_{false};
+    std::array<SwingResetField, 8> stageResetFields_{};
+    uint32_t stageResetFieldCount_{0};
+    BoneStateLayout stageResetBoneLayout_{};
+
+    static bool ContainsNoCase(const char* haystack, const char* needle) {
+        if (!haystack || !needle || !*needle) return false;
+        const size_t nlen = std::strlen(needle);
+        for (const char* p = haystack; *p; ++p) {
+            size_t i = 0;
+            while (i < nlen && p[i] &&
+                std::tolower(static_cast<unsigned char>(p[i])) == std::tolower(static_cast<unsigned char>(needle[i])))
+                ++i;
+            if (i == nlen) return true;
+        }
+        return false;
+    }
+
+    void PrepareStageResetLayout() {
+        if (stageResetLayoutReady_) return;
+        stageResetLayoutReady_ = true;
+        stageResetFieldCount_ = 0;
+        stageResetBoneLayout_ = PrepareBoneStateLayout();
+        if (!meta_.classFields || !meta_.fieldName) return;
+        auto* swingClass = meta_.Class("ActorAnimation.Runtime.dll", "ActorAnimation", "ActorAnimationSwingJobSkeleton");
+        if (!swingClass) return;
+        uint32_t align{};
+        const int swingBytes = meta_.valueSize(swingClass, &align);
+        void* iter{};
+        while (auto* field = meta_.classFields(swingClass, &iter)) {
+            if (stageResetFieldCount_ >= stageResetFields_.size()) break;
+            if (meta_.fieldFlags(field) & 0x10) continue; // static
+            const char* name = meta_.fieldName(field);
+            const int code = meta_.typeCode(meta_.fieldType(field));
+            if (code != 0x02 && code != 0x08) continue; // bool or int32
+            const int at = meta_.fieldOffset(field) - profile::BoxHeader;
+            const int sz = code == 0x02 ? 1 : 4;
+            if (at < 0 || at + sz > swingBytes) continue;
+            if (ContainsNoCase(name, "reset") || ContainsNoCase(name, "first")) {
+                stageResetFields_[stageResetFieldCount_++] = {at, sz, 1};
+            } else if (ContainsNoCase(name, "init")) {
+                stageResetFields_[stageResetFieldCount_++] = {at, sz, 0};
+            }
+        }
+    }
+
+    bool WriteStageSwingResetGuarded(void* swing, const SwingResetField* fields, uint32_t fieldCount,
+                                            const BoneStateLayout& boneLayout, const ListHeader& header) {
+        __try {
+            auto* bytes = static_cast<unsigned char*>(swing);
+            for (uint32_t i = 0; i < fieldCount; ++i) {
+                const auto& f = fields[i];
+                if (f.size == 1) bytes[f.offset] = f.value;
+                else {
+                    const int32_t v = f.value;
+                    std::memcpy(bytes + f.offset, &v, sizeof(v));
+                }
+            }
+            const float zeroTime = 0.0f;
+            std::memcpy(bytes + jobLayout_.time, &zeroTime, sizeof(zeroTime));
+            if (boneLayout.stride && boneLayout.speed >= 0 &&
+                ValidListHeader(header, boneLayout.stride) && header.payload) {
+                auto* base = reinterpret_cast<unsigned char*>(header.payload);
+                const GbbVector3 zeroVec{0.0f, 0.0f, 0.0f};
+                for (int i = 0; i < header.length; ++i) {
+                    std::memcpy(base + i * boneLayout.stride + boneLayout.speed,
+                        &zeroVec, sizeof(zeroVec));
+                }
+            }
+            return true;
+        } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    void ApplyStageSwingReset(void* job, void* swing, uintptr_t caller) {
+        if (!stageResetActive_.load(std::memory_order_acquire)) return;
+        std::lock_guard<std::mutex> lock(swingIsolationMutex_);
+        if (!stageResetActive_.load(std::memory_order_relaxed) || caller != stageResetWrapper_) return;
+        const auto key = EvaluationKey(reinterpret_cast<uintptr_t>(job));
+        bool matched = false;
+        uintptr_t list{};
+        ListHeader header{};
+        for (uint32_t i = 0; i < stageResetCount_; ++i) {
+            const auto& target = stageResetTargets_[i];
+            if (target.job_key != key) continue;
+            if (ReadListHeader(swing, ListOffsets[0], list, header) &&
+                EvaluationKey(list) == target.dynamic_key) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) return;
+        if (WriteStageSwingResetGuarded(swing, stageResetFields_.data(), stageResetFieldCount_,
+            stageResetBoneLayout_, header)) {
+            ++stageResetApplied_;
+        }
+    }
+
+    bool IsolateSwing(void* job, void* swing, void* stream, uintptr_t caller) {
+        if (!swingIsolationActive_.load(std::memory_order_acquire)) return false;
+        std::lock_guard<std::mutex> lock(swingIsolationMutex_);
+        if (!swingIsolationActive_.load(std::memory_order_relaxed) || caller != swingIsolationCaller_) return false;
+        const auto key = EvaluationKey(reinterpret_cast<uintptr_t>(job));
+        for (uint32_t i = 0; i < swingIsolationCount_; ++i) {
+            const auto& target = swingIsolationTargets_[i];
+            if (key != target.job_key) continue;
+            uintptr_t list{};
+            ListHeader header{};
+            if (!ReadListHeader(swing, ListOffsets[0], list, header) ||
+                EvaluationKey(list) != target.dynamic_key) return false;
+            if (swingIsolationZeroOnly_ && ReadEvaluationDelta(stream) != 0.0f) return false;
+            ++swingIsolationSkipped_;
+            return true;
+        }
+        return false;
+    }
+
+    static uint64_t EvaluationKey(uintptr_t value) {
+        return value ? (static_cast<uint64_t>(value) * 0x9E3779B185EBCA87ull) : 0;
+    }
+
+    GbbEvaluationSite EvaluationSite(void* pc) const {
+        void* base{};
+        if (!RtlPcToFileHeader(pc, &base)) return {};
+        const uint32_t module = base == burst_ ? 1u : base == evaluationUnity_ ? 2u :
+            base == evaluationGame_ ? 3u : 0u;
+        return {module, module ? static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pc) - reinterpret_cast<uintptr_t>(base)) : 0u};
+    }
+
+    void ObserveEvaluation(uint32_t phase, void* job, void* stream, uintptr_t caller) {
+        if (!evaluationActive_.load(std::memory_order_acquire)) return;
+        uintptr_t hair{}, arm{};
+        if (!ReadKey(job, jobLayout_.hair, hair) || !ReadKey(job, jobLayout_.arm, arm)) return;
+        std::lock_guard<std::mutex> lock(evaluationMutex_);
+        if (!evaluationActive_.load(std::memory_order_relaxed) ||
+            hair != evaluationHair_ || arm != evaluationArm_) return;
+        auto& trace = evaluationTrace_;
+        if (trace.count == GBB_EVAL_EVENTS) { ++trace.dropped; return; }
+        const auto index = trace.count;
+        auto& detail = trace.details[index];
+        auto& event = trace.events[trace.count++];
+        event.phase = phase;
+        event.thread_id = GetCurrentThreadId();
+        uint32_t streamIndex = 0;
+        while (streamIndex < evaluationStreamCount_ && evaluationStreams_[streamIndex] != stream) ++streamIndex;
+        if (streamIndex == evaluationStreamCount_) evaluationStreams_[evaluationStreamCount_++] = stream;
+        event.stream_id = streamIndex + 1;
+        uint32_t jobIndex = 0;
+        while (jobIndex < evaluationJobCount_ && evaluationJobs_[jobIndex] != job) ++jobIndex;
+        if (jobIndex == evaluationJobCount_) evaluationJobs_[evaluationJobCount_++] = job;
+        detail.job_id = jobIndex + 1;
+        trace.job_keys[index] = EvaluationKey(reinterpret_cast<uintptr_t>(job));
+        uintptr_t list{};
+        ListHeader header{};
+        auto* swingData = static_cast<unsigned char*>(job) + jobLayout_.swing;
+        if (ReadListHeader(swingData, ListOffsets[0], list, header))
+            trace.dynamic_keys[index] = EvaluationKey(list);
+        if (phase == GBB_SWING_ENTRY) {
+            detail.stack[detail.stack_count++] = EvaluationSite(reinterpret_cast<void*>(caller));
+            void* pcs[GBB_EVAL_STACK]{};
+            const auto count = CaptureStackBackTrace(2, GBB_EVAL_STACK, pcs, nullptr);
+            for (USHORT i = 0; i < count && detail.stack_count < GBB_EVAL_STACK; ++i) {
+                const auto site = EvaluationSite(pcs[i]);
+                const auto& previous = detail.stack[detail.stack_count - 1];
+                if (site.module && (site.module != previous.module || site.rva != previous.rva))
+                    detail.stack[detail.stack_count++] = site;
+            }
+        }
+        void* swing = swingData;
+        if (phase == GBB_SWING_ENTRY) {
+            const auto dt = ReadEvaluationDelta(stream);
+            if (std::isfinite(dt)) { detail.delta_time = dt; detail.valid_mask |= 1; }
+        }
+            const auto time = ReadSwingInputTime(swing);
+            if (std::isfinite(time)) { detail.swing_time = time; detail.valid_mask |= 2; }
+        for (uint32_t i = 0; i < GBB_EVAL_BONES; ++i) {
+            if (!(trace.bound_mask & (1u << i))) continue;
+            if (ReadSwingOutput(this, evaluationHandles_[i], stream, &event.rotation[i]))
+                event.valid_mask |= 1u << i;
+            GbbSwingBoneState states[4]{};
+            const auto count = ReadBoneStates(this, evaluationBoneLayout_, evaluationHandles_[i], swing, stream, states);
+            if (!count) continue;
+            GbbSwingInputSample inputs{};
+            ReadInputAnchors(evaluationInputLayout_, evaluationBoneLayout_, swing, stream, states, count, inputs);
+            auto& bone = detail.bones[i];
+            bone.valid_mask = 1u | ((inputs.anchor_mask & 1u) << 1) |
+                ((inputs.anchor_mask & 16u) >> 2) | ((inputs.anchor_mask & 256u) >> 5);
+            bone.index = states[0].index;
+            bone.child_index = states[0].child_index;
+            bone.contacts = states[0].hit_checks;
+            if (FiniteVector(states[0].child_speed)) {
+                bone.speed = states[0].child_speed;
+                bone.valid_mask |= 16u;
+            }
+            bone.stream_anchor = inputs.stream_anchor[0];
+            bone.cached_parent = inputs.cached_parent[0];
+            bone.cached_self = inputs.cached_self[0];
+        }
+    }
+
+    float ReadEvaluationDelta(void* stream) const {
+        __try { if (originalDelta_) return originalDelta_(stream); }
+        __except(EXCEPTION_EXECUTE_HANDLER) {}
+        return std::numeric_limits<float>::quiet_NaN();
+    }
     Bridge* owner_{};
     int contextSlot_{-1};
     void* contextActor_{};
@@ -794,9 +968,6 @@ class Bridge {
     std::deque<ContextSlot> contexts_{};
     uint64_t nextContext_{1};
 
-    experiment::Pair<Snapshot>& PairState() { if (contextSlot_ < 0) return pair_; if (contextPairs_.size() <= static_cast<size_t>(contextSlot_)) contextPairs_.resize(contextSlot_ + 1); return contextPairs_[contextSlot_]; }
-    experiment::WarmState& WarmState() { if (contextSlot_ < 0) return warm_; if (contextWarm_.size() <= static_cast<size_t>(contextSlot_)) contextWarm_.resize(contextSlot_ + 1); return contextWarm_[contextSlot_]; }
-    SleeveMuscleProbe& SleeveProbe() { return owner_ ? owner_->sleeveProbe_ : sleeveProbe_; }
     bool Observing() const {
         return observing_.load(std::memory_order_acquire) && !stopped_.load(std::memory_order_acquire) &&
             (!owner_ || (owner_->observing_.load(std::memory_order_acquire) && !owner_->stopped_.load(std::memory_order_acquire)));
@@ -806,19 +977,18 @@ class Bridge {
             std::lock_guard<std::mutex> lock(mutex_);
             if (stopped_.load(std::memory_order_acquire) ||
                 (admittedGeneration && generation_.load(std::memory_order_acquire)!=admittedGeneration)) return;
-            fault_.store(true,std::memory_order_release); PairState().Reset();
+            fault_.store(true,std::memory_order_release);
         } catch (...) {}
     }
     void CopyRuntime(const Bridge& source) {
         // Main-thread-only; worker callbacks are installed once by the owner.
-        meta_=source.meta_; rigType_=source.rigType_; jobClass_=source.jobClass_;
+        meta_=source.meta_; rigType_=source.rigType_; jobClass_=source.jobClass_; jobLayout_=source.jobLayout_;
         bindInfo_=source.bindInfo_; getRigInfo_=source.getRigInfo_; bind_=source.bind_; getRig_=source.getRig_;
         resolve_=source.resolve_; readRotation_=source.readRotation_; writeRotation_=source.writeRotation_;
         readWorldRotation_=source.readWorldRotation_; writePosition_=source.writePosition_; readWorldPosition_=source.readWorldPosition_;
         originalDelta_=source.originalDelta_; burst_=source.burst_; burstSize_=source.burstSize_;
         discoveryStarted_=source.discoveryStarted_;
         frequency_=source.frequency_.load(); mainThread_=source.mainThread_.load();
-        quartzVariant_=source.quartzVariant_; experimentReady_=source.experimentReady_.load();
         metadataLoaded_=source.metadataLoaded_;
     }
     Bridge* Context(GbbContext token) {
@@ -830,7 +1000,7 @@ class Bridge {
         if (admittedGeneration) *admittedGeneration=0;
         if (!Observing()) return nullptr;
         uintptr_t hair{},arm{};
-        if (!ReadKey(job,profile::Hair,hair) || !ReadKey(job,profile::Arm,arm)) return nullptr;
+        if (!ReadKey(job,jobLayout_.hair,hair) || !ReadKey(job,jobLayout_.arm,arm)) return nullptr;
         std::lock_guard<std::mutex> lock(mutex_);
         Bridge* match{};
         auto consider=[&](Bridge* runtime,const Snapshot& source) {
@@ -926,11 +1096,13 @@ class Bridge {
         for (const auto& field : profile::HandleFields) if (!meta_.Offset(handle, field.name, field.offset)) {
             std::snprintf(initializationFailure_, sizeof(initializationFailure_), "TransformStreamHandle field rejected: %s", field.name); return false;
         }
-        if (!meta_.Offset(jobClass_, "_quartzDriverHairJobBones", profile::Hair, 0x15) ||
-            !meta_.Offset(jobClass_, "_quartzDriverHumanoidArmJobBones", profile::Arm, 0x15) ||
-            !meta_.Offset(jobClass_, "_swingJobSkeleton", profile::Swing, 0x11) ||
-            !meta_.Offset(swing, "_time", profile::SwingTime, 0x0c))
-            return unavailable("Campus job identity, Swing subobject or Swing time offset changed");
+        discoveredLayoutVerified_ = meta_.JobLayout(jobClass_, swing, jobLayout_);
+        if (!discoveredLayoutVerified_ &&
+            (!meta_.Offset(jobClass_, "_quartzDriverHairJobBones", profile::Hair, 0x15) ||
+             !meta_.Offset(jobClass_, "_quartzDriverHumanoidArmJobBones", profile::Arm, 0x15) ||
+             !meta_.Offset(jobClass_, "_swingJobSkeleton", profile::Swing, 0x11) ||
+             !meta_.Offset(swing, "_time", profile::SwingTime, 0x0c)))
+            return unavailable("Campus job identity, Swing subobject or Swing clock layout unverified");
         rigType_ = meta_.typeObject(meta_.classType(rig));
         bindInfo_ = meta_.methodFind(extensions, "InternalBindStreamTransform", 3);
         getRigInfo_ = meta_.methodFind(component, "GetComponentInChildren", 1);
@@ -965,6 +1137,7 @@ class Bridge {
         burst_ = GetModuleHandleW(L"lib_burst_generated.dll");
         burstSize_ = profile::ImageSize(burst_);
         if (!burstSize_) { std::snprintf(initializationFailure_, sizeof(initializationFailure_), "lib_burst_generated.dll not loaded or PE image invalid"); return false; }
+        if (discoveredLayoutVerified_) swingCandidates_ = profile::ScanSwing(burst_, jobLayout_.swing, jobLayout_.time);
         std::snprintf(initializationFailure_, sizeof(initializationFailure_), "MinHook initialization, module pin or Delta hook failed");
         const auto status = MH_Initialize();
         if (status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED) return false;
@@ -981,15 +1154,45 @@ class Bridge {
         State(GBB_STATE_DISCOVERING, GBB_PENDING, "Metadata accepted; waiting for measured native Swing caller");
         return true;
     }
+    profile::SwingCandidate ObservedCandidate(uintptr_t caller) const {
+        for (unsigned i = 0; i < swingCandidates_.count; ++i) {
+            const auto& candidate = swingCandidates_.values[i];
+            if (profile::ObservedDelta(burst_, candidate, caller, deltaTarget_)) return candidate;
+        }
+        return {};
+    }
     static float DeltaDetour(void* stream) {
         auto* self = self_;
         const float result = self->originalDelta_(stream);
+        const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+        const auto& clock = ClockStream();
+        if (clock.stageJob && clock.delta > 0.0f && self->stageClockActive_.load(std::memory_order_acquire)) {
+            const bool outer = caller == self->actualCaller_.load(std::memory_order_acquire);
+            const bool inner = caller == self->stageDynamicCaller_;
+            if ((outer || inner) && SameClockStream(stream, clock.stream)) {
+                if (outer) {
+                    self->stageOuterReads_.fetch_add(1, std::memory_order_relaxed);
+                    self->stageOuterJobs_.fetch_or(clock.stageJob, std::memory_order_relaxed);
+                } else {
+                    self->stageDynamicReads_.fetch_add(1, std::memory_order_relaxed);
+                    self->stageDynamicJobs_.fetch_or(clock.stageJob, std::memory_order_relaxed);
+                }
+                return result == 0.0f ? clock.delta : result;
+            }
+        }
+        if (result == 0.0f && clock.delta > 0.0f &&
+            caller == self->actualCaller_.load(std::memory_order_acquire) &&
+            self->clockTestActive_.load(std::memory_order_acquire) && SameClockStream(stream, clock.stream)) {
+            self->clockOverrides_.fetch_add(1, std::memory_order_relaxed);
+            return clock.delta;
+        }
+        if (self->clockTestActive_.load(std::memory_order_relaxed)) return result;
         if (self->observing_.load(std::memory_order_acquire)) {
             self->probeCalls_.fetch_add(1, std::memory_order_relaxed);
-            const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
             CaptureTraceGuarded(self, caller, result);
             if (!self->actualCaller_.load(std::memory_order_relaxed) &&
-                profile::VerifyCaller(caller, self->burst_, self->deltaTarget_)) {
+                ((self->jobLayout_.Legacy() && profile::VerifyCaller(caller, self->burst_, self->deltaTarget_)) ||
+                 self->ObservedCandidate(caller).entry)) {
                 uintptr_t zero{};
                 self->actualCaller_.compare_exchange_strong(zero, caller, std::memory_order_release);
             }
@@ -1039,12 +1242,19 @@ class Bridge {
         if (swingTarget_) return true;
         const auto caller = actualCaller_.load(std::memory_order_acquire);
         if (!caller) return false;
-        const auto verified = profile::VerifyCaller(caller, burst_, deltaTarget_);
-        if (!verified) { failedInitialization_ = true; return false; }
+        auto verified = jobLayout_.Legacy() ? profile::VerifyCaller(caller, burst_, deltaTarget_) : 0;
+        profile::SwingCandidate candidate{};
+        if (!verified) {
+            candidate = ObservedCandidate(caller);
+            if (!candidate.entry) { failedInitialization_ = true; return false; }
+            verified = reinterpret_cast<uintptr_t>(burst_) + candidate.entry;
+            if (!profile::Executable(reinterpret_cast<void*>(verified))) { failedInitialization_ = true; return false; }
+        }
         auto* target = reinterpret_cast<void*>(verified);
         if (MH_CreateHook(target, reinterpret_cast<void*>(&SwingDetour), reinterpret_cast<void**>(&originalSwing_)) != MH_OK) {
             failedInitialization_ = true; return false;
         }
+        if (candidate.entry) discoveredSwingEntry_.store(candidate.entry, std::memory_order_release);
         if (MH_EnableHook(target) != MH_OK) {
             MH_RemoveHook(target); originalSwing_ = nullptr;
             failedInitialization_ = true; return false;
@@ -1053,7 +1263,7 @@ class Bridge {
         // Discovery is complete: remove the global GetDeltaTime overhead.
         // Its retained trampoline still serves NativePass's real stream read.
         if (deltaEnabled_ && MH_DisableHook(deltaTarget_) == MH_OK) deltaEnabled_ = false;
-        State(GBB_STATE_READY, GBB_OK, "Verified native Swing hook ready; BeforeQuartz experiment OFF");
+        State(GBB_STATE_READY, GBB_OK, "Verified native Swing hook ready");
         return true;
     }
     // Only a discovery timeout is retryable. Metadata, hook installation,
@@ -1067,26 +1277,6 @@ class Bridge {
         discoveryStarted_ = Ticks();
         discoveryTimedOut_ = false;
         failedInitialization_ = false;
-        return true;
-    }
-    bool EnableQuartzExperiment() {
-        if (experimentReady_.load(std::memory_order_acquire)) return true;
-        if (owner_) {
-            if (!owner_->EnableQuartzExperiment()) return false;
-            quartzVariant_=owner_->quartzVariant_;
-            experimentReady_.store(true,std::memory_order_release); return true;
-        }
-        // This optional gate cannot disable the proven Swing-only OFF path.
-        quartzVariant_ = profile::VerifyQuartz(burst_,reinterpret_cast<uintptr_t>(swingTarget_));
-        if (!quartzVariant_) return false;
-        if (!quartzTarget_) {
-            quartzTarget_ = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(burst_) + quartzVariant_->quartz);
-            if (MH_CreateHook(quartzTarget_,reinterpret_cast<void*>(&QuartzDetour),reinterpret_cast<void**>(&originalQuartz_)) != MH_OK) {
-                quartzTarget_=nullptr; return false;
-            }
-        }
-        if (MH_EnableHook(quartzTarget_) != MH_OK) return false;
-        experimentReady_.store(true,std::memory_order_release);
         return true;
     }
     static bool BindGuarded(BindFn fn, void* animator, void* transform, Handle* handle, const void* info) {
@@ -1104,7 +1294,7 @@ class Bridge {
         if (!boxed || animator != frame.animator || meta_.objectClass(boxed) != jobClass_) return false;
         next.actor = frame.actor; next.animator = animator; next.rig = rig;
         void* raw = meta_.unbox(boxed);
-        if (!ReadKey(raw, profile::Hair, next.hair) || !ReadKey(raw, profile::Arm, next.arm)) return false;
+        if (!ReadKey(raw, jobLayout_.hair, next.hair) || !ReadKey(raw, jobLayout_.arm, next.arm)) return false;
         Snapshot old;
         { std::lock_guard<std::mutex> lock(mutex_); old = current_; }
         const bool same = old.actor == next.actor && old.animator == next.animator && old.rig == rig &&
@@ -1124,9 +1314,9 @@ class Bridge {
         next.count = frame.bone_count; next.worldValid = anchors == 3;
         next.time = frame.clip_time; next.frame = frame.unity_frame;
         next.inject = (frame.flags & GBB_FRAME_INJECT) != 0;
-        next.beforeQuartz = (frame.flags & GBB_FRAME_BEFORE_QUARTZ) != 0; next.ticks = Ticks();
-        next.sleeveDiagnostics = (frame.flags & GBB_FRAME_SLEEVE_DIAGNOSTICS) != 0;
-        next.noSceneForces = next.inject && (frame.flags & GBB_FRAME_NO_SCENE_FORCES) != 0;
+        next.ticks = Ticks();
+        next.noSceneForces = (next.inject && (frame.flags & GBB_FRAME_NO_SCENE_FORCES) != 0) ||
+                             (!next.inject && owner_ && (frame.flags & GBB_FRAME_FILTER_AUTHORED_SCENE_FORCES) != 0);
         return true;
     }
     bool NativePass(Snapshot& s, void* stream, Diagnostic& d) {
@@ -1176,94 +1366,6 @@ class Bridge {
             return true;
         } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
-    void PairRejected(experiment::Reject reason, bool inject, uint64_t expectedGeneration) {
-        PairState().Reset(); pairRejects_[static_cast<unsigned>(reason)].fetch_add(1,std::memory_order_relaxed);
-        // A stalled main thread or a worker resuming without its old pair is
-        // not a stream write fault. Forward this pass untouched and let the
-        // next complete same-source pair recover, without clearing real faults.
-        if (reason == experiment::Reject::Expired) expired_.fetch_add(1,std::memory_order_relaxed);
-        if (reason == experiment::Reject::Expired || reason == experiment::Reject::Missing ||
-            reason == experiment::Reject::Generation) return;
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!stopped_.load(std::memory_order_acquire) && generation_.load(std::memory_order_acquire)==expectedGeneration) {
-            failures_.fetch_add(1,std::memory_order_relaxed);
-            if (inject) fault_.store(true,std::memory_order_release);
-        }
-    }
-    bool BeforeQuartz(void* job, void* stream, uintptr_t caller,uint64_t admittedGeneration=0) {
-        const auto bridgeStart=Ticks();
-        if (!experimentReady_.load(std::memory_order_acquire) || !Observing()) return false;
-        Snapshot s; { std::lock_guard<std::mutex> lock(mutex_); s = current_; }
-        if (admittedGeneration && s.generation!=admittedGeneration) return false;
-        if (!s.count || !s.beforeQuartz) { PairState().Reset(); return false; }
-        uintptr_t hair{}, arm{};
-        if (!ReadKey(job,profile::Hair,hair) || !ReadKey(job,profile::Arm,arm) || hair != s.hair || arm != s.arm) return false;
-        struct Timing { Timer& timer; uint64_t start; ~Timing() { timer.Add(Ticks()-start); } } timing{quartzNativeTimer_,bridgeStart};
-        if (!quartzVariant_ || caller != reinterpret_cast<uintptr_t>(burst_) + quartzVariant_->quartzReturn) {
-            PairRejected(experiment::Reject::Caller,s.inject,s.generation); return false;
-        }
-        const auto now = Ticks();
-        if (s.generation != generation_.load(std::memory_order_acquire)) { PairRejected(experiment::Reject::Generation,s.inject,s.generation); return false; }
-        if (now < s.ticks || now - s.ticks >= frequency_ / 2) { PairRejected(experiment::Reject::Expired,s.inject,s.generation); return false; }
-        // A worker may have completed Quartz before a stall but never reached
-        // Swing. Retire only an expired pair; a fresh duplicate still faults.
-        if (PairState().owner == reinterpret_cast<uintptr_t>(this) && PairState().phase == experiment::Phase::Ready &&
-            PairState().source.generation == s.generation && PairState().Expired(now,frequency_ / 2))
-            PairRejected(experiment::Reject::Expired,false,s.generation);
-        if (!PairState().Begin(reinterpret_cast<uintptr_t>(this),reinterpret_cast<uintptr_t>(job),s,now)) {
-            PairRejected(experiment::Reject::Duplicate,s.inject,s.generation); return false;
-        }
-        Diagnostic d; d.actor=s.actor; d.frame=s.frame; d.time=s.time;
-        if (!NativePass(PairState().source,stream,d)) { PairRejected(experiment::Reject::Native,s.inject,s.generation); return false; }
-        quartzPasses_.fetch_add(1,std::memory_order_relaxed);
-        if (d.injected) quartzInjected_.fetch_add(1,std::memory_order_relaxed);
-        return true;
-    }
-    static bool BeforeQuartzCpp(Bridge* target, void* job, void* stream, uintptr_t caller,uint64_t admittedGeneration) noexcept {
-        try { return target && target->BeforeQuartz(job,stream,caller,admittedGeneration); }
-        catch (...) { if (target) target->CallbackFault(admittedGeneration); return false; }
-    }
-    static bool BeforeQuartzGuarded(Bridge* target, void* job, void* stream, uintptr_t caller,uint64_t admittedGeneration) {
-        __try { return BeforeQuartzCpp(target,job,stream,caller,admittedGeneration); }
-        __except(EXCEPTION_EXECUTE_HANDLER) { if (target) target->CallbackFault(admittedGeneration); return false; }
-    }
-    bool BeginSleeveScope(void* job,void* stream,uintptr_t caller,bool paired,uint64_t admittedGeneration=0) {
-        if (!Observing() || stopped_.load(std::memory_order_acquire)) return false;
-        Snapshot source;
-        if (paired) source=PairState().source;
-        else { std::lock_guard<std::mutex> lock(mutex_); source=current_; }
-        if (admittedGeneration && source.generation!=admittedGeneration) return false;
-        if (!source.count || !source.sleeveDiagnostics || (source.beforeQuartz && !paired) ||
-            !quartzVariant_ || caller != reinterpret_cast<uintptr_t>(burst_)+quartzVariant_->quartzReturn || !ValidStream(stream)) return false;
-        const auto now=Ticks(); uintptr_t hair{},arm{};
-        if (source.generation != generation_.load(std::memory_order_acquire) || now<source.ticks || now-source.ticks>=frequency_/2 ||
-            !ReadKey(job,profile::Hair,hair) || !ReadKey(job,profile::Arm,arm) || hair!=source.hair || arm!=source.arm) return false;
-        SleeveProbe().Begin(source.actor,source.frame,source.time,source.generation,source.ticks,job,stream,
-            source.beforeQuartz && source.inject && !fault_.load(std::memory_order_acquire));
-        return true;
-    }
-    static bool BeginSleeveScopeCpp(Bridge* target,void* job,void* stream,uintptr_t caller,bool paired,uint64_t admittedGeneration) noexcept {
-        try { return target && target->BeginSleeveScope(job,stream,caller,paired,admittedGeneration); }
-        catch (...) { return false; }
-    }
-    static bool BeginSleeveScopeGuarded(Bridge* target,void* job,void* stream,uintptr_t caller,bool paired,uint64_t admittedGeneration) {
-        __try { return BeginSleeveScopeCpp(target,job,stream,caller,paired,admittedGeneration); }
-        __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
-    }
-    static void QuartzDetour(void* job, void* stream) {
-        auto* self = self_;
-        const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
-        uint64_t admittedGeneration{};
-        auto* target=self->RouteJob(job,&admittedGeneration);
-        const bool matched = BeforeQuartzGuarded(target,job,stream,caller,admittedGeneration);
-        const auto generation = matched ? target->PairState().source.generation : 0;
-        const bool probe=BeginSleeveScopeGuarded(target,job,stream,caller,matched,admittedGeneration);
-        // Exactly one natural call; never move the engine stage under SEH.
-        self->originalQuartz_(job,stream);
-        if (probe) target->SleeveProbe().End();
-        if (matched && !target->PairState().Finish(reinterpret_cast<uintptr_t>(target),target->generation_.load(std::memory_order_acquire)))
-            target->PairRejected(experiment::Reject::Generation,false,generation);
-    }
     bool BeforeSwing(void* swing, void* stream, uintptr_t caller,uint64_t admittedGeneration,OutputProbe& outputProbe, StateWork& stateWork) {
         const auto start = Ticks();
         swingCalls_.fetch_add(1, std::memory_order_relaxed);
@@ -1273,30 +1375,10 @@ class Bridge {
         if (admittedGeneration && s.generation!=admittedGeneration) return false;
         if (!s.count) return false;
         uintptr_t hair{}, arm{};
-        void* job = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(swing) - profile::Swing);
-        if (!ReadKey(job, profile::Hair, hair) || !ReadKey(job, profile::Arm, arm) || hair != s.hair || arm != s.arm) {
+        void* job = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(swing) - jobLayout_.swing);
+        if (!ReadKey(job, jobLayout_.hair, hair) || !ReadKey(job, jobLayout_.arm, arm) || hair != s.hair || arm != s.arm) {
             identitySkips_.fetch_add(1, std::memory_order_relaxed); return false;
         }
-        if (s.beforeQuartz) {
-            if (!experimentReady_.load(std::memory_order_acquire)) return false;
-            if (!quartzVariant_ || caller != reinterpret_cast<uintptr_t>(burst_) + quartzVariant_->swingReturn) {
-                PairRejected(experiment::Reject::Caller,s.inject,s.generation); return true;
-            }
-            bool paired{};
-            const auto reason = PairState().Check(reinterpret_cast<uintptr_t>(this),reinterpret_cast<uintptr_t>(job),
-                generation_.load(std::memory_order_acquire),hair,arm,start,frequency_ / 2,paired);
-            if (!paired) {
-                WarmState().Prepare(reinterpret_cast<uintptr_t>(this),generation_.load(std::memory_order_acquire),start);
-                // Enabling two detours can catch a wrapper already past Quartz.
-                // Each worker gets a bounded forwarding-only first-pair window.
-                if (reason == experiment::Reject::Missing && WarmState().MaySkipMissing(start,frequency_ / 2)) {
-                    warmupSkips_.fetch_add(1,std::memory_order_relaxed); return true;
-                }
-                const auto rejectedGeneration = reason==experiment::Reject::Generation ? PairState().source.generation : s.generation;
-                PairRejected(reason,s.inject,rejectedGeneration); return true;
-            }
-            s = PairState().source; PairState().Reset(); // Consume once before the first write.
-        } else PairState().Reset();
         if (start < s.ticks || start - s.ticks >= frequency_ / 2) {
             expired_.fetch_add(1, std::memory_order_relaxed);
         } else {
@@ -1316,21 +1398,16 @@ class Bridge {
                             outputProbe = requestedOutput_;
                             outputProbe.dt = d.dt;
                         }
-                        if (stateLayout_.stride) {
+                    }
+                    if ((d.injected || (owner_ && !s.inject)) && stateLayout_.stride) {
+                        for (size_t i=0;i<stateRequests_.size();++i) {
+                            const auto& request=stateRequests_[i];
+                            if (request.generation!=s.generation || request.frame!=s.frame || !request.transform) continue;
                             stateWork.layout = stateLayout_;
                             stateWork.inputLayout = inputLayout_;
-                            for (size_t i=0;i<stateRequests_.size();++i) {
-                                const auto& request=stateRequests_[i];
-                                if (request.generation!=s.generation || request.frame!=s.frame || !request.transform) continue;
-                                stateWork.requests[i]=request;
-                                stateWork.requests[i].dt=d.dt;
-                            }
+                            stateWork.requests[i]=request;
+                            stateWork.requests[i].dt=d.dt;
                         }
-                    }
-                    if (s.beforeQuartz) {
-                        pairedPasses_.fetch_add(1,std::memory_order_relaxed);
-                        pairedGeneration_.store(s.generation,std::memory_order_release);
-                        WarmState().Prepare(reinterpret_cast<uintptr_t>(this),s.generation,start); WarmState().paired=true;
                     }
                 }
                 else {
@@ -1358,11 +1435,29 @@ class Bridge {
     }
     static void SwingDetour(void* swing, void* stream) {
         auto* self = self_;
+        const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+        const auto discoveredEntry = self->discoveredSwingEntry_.load(std::memory_order_acquire);
+        if (discoveredEntry && !self->swingCandidates_.AllowsWrapper(discoveredEntry,
+                reinterpret_cast<uintptr_t>(self->burst_), caller)) {
+            self->originalSwing_(swing,stream);
+            return;
+        }
+        void* job=reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(swing)-self->jobLayout_.swing);
+        if (self->IsolateSwing(job, swing, stream, caller)) {
+            self->ObserveEvaluation(GBB_SWING_ENTRY, job, stream, caller);
+            self->ObserveEvaluation(GBB_SWING_EXIT, job, stream, caller);
+            return;
+        }
+        const auto previousClock = ClockStream();
+        auto selectedClock = self->StageClockFor(job, swing, stream, caller);
+        if (!selectedClock.stageJob) selectedClock = {stream, self->SelectedClockDelta(job, swing, caller)};
         if (!self->observing_.load(std::memory_order_acquire)) {
-            self->RunSwingWithPropertyCapture(swing,stream,nullptr); return;
+            ClockStream() = selectedClock;
+            self->RunSwingWithPropertyCapture(swing,stream,nullptr);
+            ClockStream() = previousClock;
+            return;
         }
         const auto actorTiming = ObserveActorSwingGuarded(self, swing);
-        void* job=reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(swing)-profile::Swing);
         uint64_t admittedGeneration{};
         auto* target=self->RouteJob(job,&admittedGeneration);
         OutputProbe outputProbe{};
@@ -1370,7 +1465,6 @@ class Bridge {
         const bool matched = BeforeSwingGuarded(target,swing, stream, reinterpret_cast<uintptr_t>(_ReturnAddress()),admittedGeneration,outputProbe,stateWork);
         if (!matched) stateWork.filterOwner=nullptr;
         const char* propertyStatus = self->propertyReaderStatus_.load(std::memory_order_acquire);
-        const char* stepStatus = self->stepStatus_.load(std::memory_order_acquire);
         bool captureProperties = false;
         for (size_t i=0;i<stateWork.requests.size();++i) {
             const auto& request=stateWork.requests[i];
@@ -1380,22 +1474,21 @@ class Bridge {
             auto& input = stateWork.inputs[i];
             input.size=sizeof(input);
             input.source_frame=request.frame;
-            input.swing_time=ReadSwingInputTime(swing);
+            input.swing_time=self->ReadSwingInputTime(swing);
             std::snprintf(input.property_reason,sizeof(input.property_reason),"%s",propertyStatus);
-            auto& steps = stateWork.steps[i];
-            steps.size=sizeof(steps);
-            steps.source_frame=request.frame;
-            std::snprintf(steps.reason,sizeof(steps.reason),"%s",stepStatus);
             captureProperties = true;
             target->ReadInputAnchors(stateWork.inputLayout,stateWork.layout,swing,stream,sample.before,sample.before_count,input);
         }
-        if (captureProperties && std::strcmp(stepStatus,"native_steps_not_reached")==0)
-            PrepareSwingSteps(stateWork,swing,self->stepVariant_);
         const uint64_t start = matched ? Ticks() : 0;
         // Never manually execute or skip the engine solver. Its own behavior
         // (including an engine fault) is outside the bridge exception boundary.
+        self->ObserveEvaluation(GBB_SWING_ENTRY, job, stream, caller);
+        self->ApplyStageSwingReset(job, swing, caller);
+        ClockStream() = selectedClock;
         self->RunSwingWithPropertyCapture(swing,stream,
             captureProperties || stateWork.filterOwner ? &stateWork : nullptr);
+        ClockStream() = previousClock;
+        self->ObserveEvaluation(GBB_SWING_EXIT, job, stream, caller);
         FinishActorTimingGuarded(self, actorTiming);
         if (matched) {
             target->solverTimer_.Add(Ticks() - start);
@@ -1443,12 +1536,12 @@ public:
         };
         if (current_.actor!=actor || current_.frame!=frame || !animator || !bind_)
             return fail(GBB_PENDING,"published_actor_or_frame_unavailable");
+        if (!swingTarget_) return fail(GBB_PENDING,"awaiting_verified_swing_entry");
         if (!stateLayoutChecked_) {
             lock.unlock();
             const auto layout=PrepareBoneStateLayout();
             const auto inputs=PrepareInputLayout();
             InstallPropertyReader();
-            InstallSwingSteps(layout,inputs);
             lock.lock();
             stateLayout_=layout;
             inputLayout_=inputs;
@@ -1474,7 +1567,6 @@ public:
             request={h,transform,frame,generation,0.f};
             result={};
             inputResults_[slot]={};
-            stepResults_[slot]={};
         } else request.frame=frame;
         if (!ready) return fail(GBB_PENDING,same ? "awaiting_matching_solver_frame" : "probe_armed");
         return result.reason[0] ? GBB_E_BINDING : GBB_OK;
@@ -1493,47 +1585,321 @@ public:
         return GBB_OK;
     }
 
-    int ReadSwingSteps(void* actor,void* transform,uint32_t slot,int frame,GbbSwingStepSample* out) {
-        if (!out || out->size!=sizeof(*out) || !transform || slot>=stateRequests_.size() ||
-            !MainThread(false) || frame<=0) return GBB_E_ARGUMENT;
-        std::lock_guard lock(mutex_);
-        const auto& request=stateRequests_[slot];
-        const auto& result=stepResults_[slot];
-        if (current_.actor!=actor || current_.frame!=frame || request.transform!=transform ||
-            request.generation!=generation_.load(std::memory_order_relaxed) ||
-            result.size!=sizeof(*out) || result.source_frame!=frame-1) return GBB_PENDING;
-        *out=result;
+    explicit Bridge(bool detourOwner=true) { if (detourOwner) self_ = this; }
+    int BeginEvaluationTrace(GbbContext token, void* const* transforms, uint32_t count) {
+        if (!transforms || !count || count > GBB_EVAL_BONES) return GBB_E_ARGUMENT;
+        if (!MainThread(false)) return GBB_E_THREAD;
+        if (evaluationActive_.load(std::memory_order_acquire)) return GBB_E_CONTEXT;
+        auto* runtime = Context(token);
+        if (!runtime) return GBB_E_CONTEXT;
+        Snapshot source;
+        { std::lock_guard<std::mutex> lock(runtime->mutex_); source = runtime->current_; }
+        if (!source.count || source.time < 0.0f || source.time > 0.001001f ||
+            source.inject || !swingTarget_ || !bind_) return GBB_PENDING;
+        GbbEvaluationTrace trace{};
+        trace.size = sizeof(trace);
+        trace.unity_frame = source.frame;
+        trace.quartz_result = GBB_E_UNAVAILABLE;
+        std::array<Handle, GBB_EVAL_BONES> handles{};
+        for (uint32_t i = 0; i < count; ++i)
+            if (transforms[i] && BindGuarded(bind_, source.animator, transforms[i], &handles[i], bindInfo_))
+                trace.bound_mask |= 1u << i;
+        if (!trace.bound_mask) return GBB_E_BINDING;
+        std::lock_guard<std::mutex> lock(evaluationMutex_);
+        evaluationContext_ = token;
+        evaluationHair_ = source.hair;
+        evaluationArm_ = source.arm;
+        evaluationHandles_ = handles;
+        evaluationStreamCount_ = 0;
+        evaluationJobCount_ = 0;
+        evaluationUnity_ = GetModuleHandleW(L"UnityPlayer.dll");
+        evaluationGame_ = GetModuleHandleW(L"GameAssembly.dll");
+        evaluationBoneLayout_ = PrepareBoneStateLayout();
+        evaluationInputLayout_ = PrepareInputLayout();
+        evaluationTrace_ = trace;
+        evaluationActive_.store(true, std::memory_order_release);
         return GBB_OK;
     }
 
-    static void ObserveSwingStep(unsigned phase,const unsigned char* row,const void* nativeFrame,
-                                 const unsigned char* xmm,int pendingHits) noexcept {
-        auto* const work=propertyCapture_;
-        if (!work || !work->stepsProfile || phase>=profile::SwingStepCount) return;
-        const auto base=work->stepsList.payload;
-        const auto addr=reinterpret_cast<uintptr_t>(row);
-        if (!work->layout.stride || addr<base) return;
-        const auto bytes=addr-base;
-        const auto index=bytes/work->layout.stride;
-        if (index>=static_cast<unsigned>(work->stepsList.length) || bytes%work->layout.stride) return;
-        __try {
-            for (unsigned slot=0;slot<work->samples.size();++slot) {
-                const auto& state=work->samples[slot];
-                bool matched=false;
-                for (unsigned i=0;i<state.before_count;++i)
-                    matched |= state.before[i].index==static_cast<int>(index);
-                if (!matched) continue;
-                auto& result=work->steps[slot];
-                if (result.count==GBB_SWING_STEP_LIMIT) { ++result.dropped; continue; }
-                result.steps[result.count]=ReadSwingStep(*work,phase,static_cast<int>(index),row,nativeFrame,xmm,pendingHits);
-                ++result.count;
-            }
-        } __except(EXCEPTION_EXECUTE_HANDLER) {
-            for (auto& result:work->steps) ++result.dropped;
-        }
+    int EndEvaluationTrace(GbbContext token, GbbEvaluationTrace* trace) {
+        constexpr auto legacySize = offsetof(GbbEvaluationTrace, details);
+        constexpr auto detailsSize = offsetof(GbbEvaluationTrace, job_keys);
+        if (!trace || (trace->size != sizeof(*trace) && trace->size != detailsSize && trace->size != legacySize))
+            return GBB_E_ARGUMENT;
+        if (!MainThread(false)) return GBB_E_THREAD;
+        std::lock_guard<std::mutex> lock(evaluationMutex_);
+        if (!evaluationActive_.load(std::memory_order_relaxed) || token != evaluationContext_) return GBB_E_CONTEXT;
+        evaluationActive_.store(false, std::memory_order_release);
+        const auto size = trace->size;
+        std::memcpy(trace, &evaluationTrace_, size);
+        trace->size = size;
+        return GBB_OK;
     }
 
-    explicit Bridge(bool detourOwner=true) { if (detourOwner) self_ = this; }
+    static bool SnapshotDynamicRows(void* swing, const BoneStateLayout& layout, const InputLayout& input,
+        const std::array<Handle, GBB_EVAL_BONES>& handles, GbbEvaluationJobSnapshot& out) {
+        __try {
+            uintptr_t list{};
+            ListHeader header{};
+            if (!layout.stride || !ReadListHeader(swing, ListOffsets[0], list, header) ||
+                !ValidListHeader(header, layout.stride) || !header.payload || header.length > 2048) return false;
+            out.dynamic_key = EvaluationKey(list);
+            for (size_t b = 0; b < handles.size(); ++b) {
+                if (!handles[b].version || handles[b].index < 0) continue;
+                int match = -1;
+                for (int i = 0; i < header.length; ++i) {
+                    const auto* row = reinterpret_cast<const unsigned char*>(header.payload) + i * layout.stride;
+                    const auto handle = ReadStateField<Handle>(row, layout.driven);
+                    if (handle.version != handles[b].version || handle.index != handles[b].index) continue;
+                    if (match >= 0) { match = -1; break; }
+                    match = i;
+                }
+                if (match < 0) continue;
+                const auto* row = reinterpret_cast<const unsigned char*>(header.payload) + match * layout.stride;
+                auto& bone = out.bones[b];
+                bone.index = match;
+                bone.child_index = ReadStateInteger(row, layout.child, true);
+                bone.contacts = ReadStateInteger(row, layout.hits, layout.hitsIsInt);
+                bone.valid_mask = 1u;
+                if (input.parent >= 0) {
+                    bone.cached_parent = ReadStateField<GbbVector3>(row, input.parent);
+                    if (FiniteVector(bone.cached_parent)) bone.valid_mask |= 4u;
+                }
+                if (input.self >= 0) {
+                    bone.cached_self = ReadStateField<GbbVector3>(row, input.self);
+                    if (FiniteVector(bone.cached_self)) bone.valid_mask |= 8u;
+                }
+                if (layout.speed >= 0) {
+                    bone.speed = ReadStateField<GbbVector3>(row, layout.speed);
+                    if (FiniteVector(bone.speed)) bone.valid_mask |= 16u;
+                }
+            }
+            return true;
+        } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    int SnapshotEvaluationJob(void* job, void* animator, void* const* transforms,
+                              uint32_t count, GbbEvaluationJobSnapshot* out) {
+        if (!job || (count && !transforms) || count > GBB_EVAL_BONES ||
+            !out || out->size != sizeof(*out)) return GBB_E_ARGUMENT;
+        if (!MainThread(false)) return GBB_E_THREAD;
+        if (!swingTarget_ || !bind_ || stopped_.load(std::memory_order_acquire)) return GBB_PENDING;
+        uintptr_t hair{}, arm{};
+        if (!ReadKey(job, jobLayout_.hair, hair) || !ReadKey(job, jobLayout_.arm, arm)) return GBB_E_BINDING;
+        *out = {};
+        out->size = sizeof(*out);
+        out->job_key = EvaluationKey(reinterpret_cast<uintptr_t>(job));
+        auto* swing = static_cast<unsigned char*>(job) + jobLayout_.swing;
+        const auto time = ReadSwingInputTime(swing);
+        if (std::isfinite(time)) { out->swing_time = time; out->valid_time = 1; }
+        if (!count) {
+            uintptr_t list{};
+            ListHeader header{};
+            if (!ReadListHeader(swing, ListOffsets[0], list, header) || !header.payload || header.length <= 0 ||
+                header.length > 2048 || header.capacity < header.length) return GBB_E_UNAVAILABLE;
+            out->dynamic_key = EvaluationKey(list);
+            return GBB_OK;
+        }
+        std::array<Handle, GBB_EVAL_BONES> handles{};
+        for (uint32_t i = 0; i < count; ++i) {
+            if (animator && transforms[i] && !BindGuarded(bind_, animator, transforms[i], &handles[i], bindInfo_))
+                handles[i] = {};
+        }
+        return SnapshotDynamicRows(swing, PrepareBoneStateLayout(), PrepareInputLayout(), handles, *out)
+            ? GBB_OK : GBB_E_UNAVAILABLE;
+    }
+    static bool ReadEvaluationCache(void* swing, const BoneStateLayout& layout, const InputLayout& input,
+                                    GbbEvaluationCacheSnapshot& out) {
+        __try {
+            uintptr_t list{};
+            ListHeader header{};
+            if (!layout.stride || !ReadListHeader(swing, ListOffsets[0], list, header) ||
+                !ValidListHeader(header, layout.stride) || !header.payload || header.length > 2048) return false;
+            out.dynamic_key = EvaluationKey(list);
+            out.total_count = static_cast<uint32_t>(header.length);
+            out.count = std::min<uint32_t>(out.total_count, GBB_EVAL_CACHE_ROWS);
+            for (uint32_t i = 0; i < out.count; ++i) {
+                const auto* row = reinterpret_cast<const unsigned char*>(header.payload) + i * layout.stride;
+                auto& bone = out.rows[i];
+                bone.index = static_cast<int32_t>(i);
+                bone.child_index = ReadStateInteger(row, layout.child, true);
+                bone.contacts = ReadStateInteger(row, layout.hits, layout.hitsIsInt);
+                bone.valid_mask = 1u;
+                if (input.parent >= 0) {
+                    bone.cached_parent = ReadStateField<GbbVector3>(row, input.parent);
+                    if (FiniteVector(bone.cached_parent)) bone.valid_mask |= 4u;
+                }
+                if (input.self >= 0) {
+                    bone.cached_self = ReadStateField<GbbVector3>(row, input.self);
+                    if (FiniteVector(bone.cached_self)) bone.valid_mask |= 8u;
+                }
+                if (layout.speed >= 0) {
+                    bone.speed = ReadStateField<GbbVector3>(row, layout.speed);
+                    if (FiniteVector(bone.speed)) bone.valid_mask |= 16u;
+                }
+            }
+            return true;
+        } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    int SnapshotEvaluationCache(void* job, GbbEvaluationCacheSnapshot* out) {
+        if (!job || !out || out->size != sizeof(*out)) return GBB_E_ARGUMENT;
+        if (!MainThread(false)) return GBB_E_THREAD;
+        if (!swingTarget_ || stopped_.load(std::memory_order_acquire)) return GBB_PENDING;
+        uintptr_t hair{}, arm{};
+        if (!ReadKey(job, jobLayout_.hair, hair) || !ReadKey(job, jobLayout_.arm, arm)) return GBB_E_BINDING;
+        *out = {};
+        out->size = sizeof(*out);
+        return ReadEvaluationCache(static_cast<unsigned char*>(job) + jobLayout_.swing,
+                                   PrepareBoneStateLayout(), PrepareInputLayout(), *out) ? GBB_OK : GBB_E_UNAVAILABLE;
+    }
+
+    int BeginSwingIsolation(const GbbSwingIsolationTarget* targets, uint32_t count, bool zeroOnly = false) {
+        if (!targets || !count || count > swingIsolationTargets_.size()) return GBB_E_ARGUMENT;
+        if (!MainThread(false)) return GBB_E_THREAD;
+        if (!swingTarget_ || stopped_.load(std::memory_order_acquire)) return GBB_E_UNAVAILABLE;
+        const auto* variant =
+            profile::VerifyQuartz(burst_, reinterpret_cast<uintptr_t>(swingTarget_));
+        if (!variant) return GBB_E_UNAVAILABLE;
+        for (uint32_t i = 0; i < count; ++i)
+            if (!targets[i].job_key || !targets[i].dynamic_key) return GBB_E_ARGUMENT;
+        std::lock_guard<std::mutex> lock(swingIsolationMutex_);
+        if (swingIsolationActive_.load(std::memory_order_relaxed) ||
+            clockTestActive_.load(std::memory_order_relaxed)) return GBB_E_UNAVAILABLE;
+        std::copy_n(targets, count, swingIsolationTargets_.begin());
+        swingIsolationCount_ = count;
+        swingIsolationSkipped_ = 0;
+        swingIsolationZeroOnly_ = zeroOnly;
+        swingIsolationCaller_ = reinterpret_cast<uintptr_t>(burst_) + variant->swingReturn;
+        swingIsolationActive_.store(true, std::memory_order_release);
+        return GBB_OK;
+    }
+
+    uint32_t EndSwingIsolation() {
+        std::lock_guard<std::mutex> lock(swingIsolationMutex_);
+        swingIsolationActive_.store(false, std::memory_order_release);
+        const auto count = swingIsolationSkipped_;
+        swingIsolationSkipped_ = 0;
+        return count;
+    }
+
+    int PrepareStageSwing() {
+        if (!MainThread(true)) return GBB_E_THREAD;
+        if (failedInitialization_ || stopped_.load(std::memory_order_acquire)) return GBB_E_UNAVAILABLE;
+        if (!initialized_ && !Initialize()) return GBB_E_UNAVAILABLE;
+        if (Discover()) return GBB_OK;
+        return failedInitialization_ || Ticks() - discoveryStarted_ > frequency_ * 10
+            ? GBB_E_UNAVAILABLE : GBB_PENDING;
+    }
+
+    int BeginStageSwingClock(const GbbSwingIsolationTarget* targets, uint32_t count, float delta) {
+        if (!targets || !count || count > stageClockTargets_.size() ||
+            !(delta > 0.0f && delta <= 0.05f)) return GBB_E_ARGUMENT;
+        if (!MainThread(false)) return GBB_E_THREAD;
+        if (!swingTarget_ || !deltaTarget_ || !originalDelta_ ||
+            stopped_.load(std::memory_order_acquire)) return GBB_E_UNAVAILABLE;
+        if (!stageDynamicCaller_) {
+            stageDynamicCaller_ = profile::VerifyDynamicDeltaCaller(burst_,
+                reinterpret_cast<uintptr_t>(swingTarget_), deltaTarget_);
+        }
+        const auto* variant =
+            profile::VerifyQuartz(burst_, reinterpret_cast<uintptr_t>(swingTarget_));
+        if (!variant || !stageDynamicCaller_) return GBB_E_UNAVAILABLE;
+        for (uint32_t i = 0; i < count; ++i)
+            if (!targets[i].job_key || !targets[i].dynamic_key) return GBB_E_ARGUMENT;
+        std::lock_guard<std::mutex> lock(swingIsolationMutex_);
+        if (stageClockActive_.load(std::memory_order_relaxed) ||
+            clockTestActive_.load(std::memory_order_relaxed)) return GBB_E_UNAVAILABLE;
+        if (!deltaEnabled_) {
+            if (MH_EnableHook(deltaTarget_) != MH_OK) return GBB_E_UNAVAILABLE;
+            deltaEnabled_ = stageClockOwnsHook_ = true;
+        }
+        std::copy_n(targets, count, stageClockTargets_.begin());
+        stageClockCount_ = count;
+        stageDelta_ = delta;
+        stageClockWrapper_ = reinterpret_cast<uintptr_t>(burst_) + variant->swingReturn;
+        stageOuterReads_.store(0, std::memory_order_relaxed);
+        stageDynamicReads_.store(0, std::memory_order_relaxed);
+        stageOuterJobs_.store(0, std::memory_order_relaxed);
+        stageDynamicJobs_.store(0, std::memory_order_relaxed);
+        stageClockActive_.store(true, std::memory_order_release);
+        return GBB_OK;
+    }
+
+    void EndStageSwingClock(GbbStageSwingClockReport* out) {
+        if (!MainThread(false)) return;
+        std::lock_guard<std::mutex> lock(swingIsolationMutex_);
+        if (!stageClockActive_.exchange(false, std::memory_order_acq_rel) || !out) return;
+        *out = {stageOuterReads_.load(), stageDynamicReads_.load(), stageOuterJobs_.load(), stageDynamicJobs_.load()};
+    }
+
+    void ReleaseStageSwingClock() {
+        if (!MainThread(false)) return;
+        std::lock_guard<std::mutex> lock(swingIsolationMutex_);
+        stageClockActive_.store(false, std::memory_order_release);
+        if (stageClockOwnsHook_ && !clockTestActive_ && MH_DisableHook(deltaTarget_) == MH_OK)
+            stageClockOwnsHook_ = deltaEnabled_ = false;
+    }
+
+    int BeginStageSwingReset(const GbbSwingIsolationTarget* targets, uint32_t count) {
+        if (!targets || !count || count > stageResetTargets_.size()) return GBB_E_ARGUMENT;
+        if (!MainThread(false)) return GBB_E_THREAD;
+        if (!swingTarget_ || stopped_.load(std::memory_order_acquire)) return GBB_E_UNAVAILABLE;
+        const auto* variant =
+            profile::VerifyQuartz(burst_, reinterpret_cast<uintptr_t>(swingTarget_));
+        if (!variant) return GBB_E_UNAVAILABLE;
+        for (uint32_t i = 0; i < count; ++i)
+            if (!targets[i].job_key || !targets[i].dynamic_key) return GBB_E_ARGUMENT;
+        PrepareStageResetLayout();
+        std::lock_guard<std::mutex> lock(swingIsolationMutex_);
+        if (stageResetActive_.load(std::memory_order_relaxed)) return GBB_E_UNAVAILABLE;
+        std::copy_n(targets, count, stageResetTargets_.begin());
+        stageResetCount_ = count;
+        stageResetApplied_ = 0;
+        stageResetWrapper_ = reinterpret_cast<uintptr_t>(burst_) + variant->swingReturn;
+        stageResetActive_.store(true, std::memory_order_release);
+        return GBB_OK;
+    }
+
+    uint32_t EndStageSwingReset() {
+        if (!MainThread(false)) return 0;
+        std::lock_guard<std::mutex> lock(swingIsolationMutex_);
+        if (!stageResetActive_.exchange(false, std::memory_order_acq_rel)) return 0;
+        return stageResetApplied_;
+    }
+
+    int BeginSwingClockTest(GbbSwingIsolationTarget target, float delta) {
+        if (!target.job_key || !target.dynamic_key || !(delta > 0.0f && delta <= 0.034f)) return GBB_E_ARGUMENT;
+        if (!MainThread(false)) return GBB_E_THREAD;
+        if (!swingTarget_ || !deltaTarget_ || !originalDelta_ || stopped_.load(std::memory_order_acquire))
+            return GBB_E_UNAVAILABLE;
+        const auto* variant =
+            profile::VerifyQuartz(burst_, reinterpret_cast<uintptr_t>(swingTarget_));
+        if (!variant || !actualCaller_.load(std::memory_order_acquire)) return GBB_E_UNAVAILABLE;
+        std::lock_guard<std::mutex> lock(swingIsolationMutex_);
+        if (clockTestActive_.load(std::memory_order_relaxed) ||
+            swingIsolationActive_.load(std::memory_order_relaxed)) return GBB_E_UNAVAILABLE;
+        if (stageClockActive_.load(std::memory_order_relaxed)) return GBB_E_UNAVAILABLE;
+        clockOwnsHook_ = !deltaEnabled_;
+        if (clockOwnsHook_ && MH_EnableHook(deltaTarget_) != MH_OK) return GBB_E_UNAVAILABLE;
+        deltaEnabled_ = true;
+        clockTarget_ = target;
+        clockDelta_ = delta;
+        clockWrapper_ = reinterpret_cast<uintptr_t>(burst_) + variant->swingReturn;
+        clockOverrides_.store(0, std::memory_order_relaxed);
+        clockTestActive_.store(true, std::memory_order_release);
+        return GBB_OK;
+    }
+
+    uint32_t EndSwingClockTest() {
+        if (!MainThread(false)) return 0;
+        std::lock_guard<std::mutex> lock(swingIsolationMutex_);
+        if (!clockTestActive_.exchange(false, std::memory_order_acq_rel)) return 0;
+        if (clockOwnsHook_ && MH_DisableHook(deltaTarget_) == MH_OK) deltaEnabled_ = false;
+        clockOwnsHook_ = false;
+        return clockOverrides_.exchange(0, std::memory_order_relaxed);
+    }
+
     int CreateContext(GbbContext* out) {
         if (!out) return GBB_E_ARGUMENT;
         *out=0;
@@ -1580,6 +1946,23 @@ public:
         const auto start=Ticks(); const int result=runtime->Publish(frame);
         runtime->PublishTiming(Ticks()-start); return result;
     }
+    int SampleObservedSwing(GbbContext token, void* actor, void* transform, uint32_t slot, int32_t frame,
+            GbbSwingStateSample* state, GbbSwingInputSample* inputs, void* reserved) {
+        if (reserved) return GBB_E_UNAVAILABLE;
+        if (!MainThread(false)) return GBB_E_THREAD;
+        auto* runtime = Context(token);
+        if (!runtime) return GBB_E_CONTEXT;
+        {
+            std::lock_guard<std::mutex> lock(runtime->mutex_);
+            if (runtime->current_.inject) return GBB_E_UNAVAILABLE;
+        }
+        const auto status = runtime->SampleSwingState(actor, transform, slot, frame, state);
+        if (status == GBB_OK) {
+            if (inputs) runtime->ReadSwingInputs(actor, transform, slot, frame, inputs);
+        }
+        return status;
+    }
+
     int ClearContext(GbbContext token,uint32_t flags) {
         if (!MainThread(false)) return GBB_E_THREAD;
         if (stopped_.load(std::memory_order_acquire)) return GBB_E_SHUTDOWN;
@@ -1603,8 +1986,8 @@ public:
     ActorTimingToken ObserveActorSwing(void* swing) {
         if (!actorProbeActive_.load(std::memory_order_acquire)) return {};
         uintptr_t hair{}, arm{};
-        void* job = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(swing) - profile::Swing);
-        const bool readable = ReadKey(job, profile::Hair, hair) && ReadKey(job, profile::Arm, arm);
+        void* job = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(swing) - jobLayout_.swing);
+        const bool readable = ReadKey(job, jobLayout_.hair, hair) && ReadKey(job, jobLayout_.arm, arm);
         std::lock_guard<std::mutex> lock(mutex_);
         if (!probeActor_) return {};
         if (!readable) ++actorProbeBadKey_;
@@ -1654,7 +2037,7 @@ public:
         meta_.fieldRead(rig, jf, &boxed); meta_.fieldRead(rig, af, &rigAnimator);
         if (!boxed || rigAnimator != animator || meta_.objectClass(boxed) != jobClass_) return GBB_E_BINDING;
         void* raw = meta_.unbox(boxed); uintptr_t hair{}, arm{};
-        if (!ReadKey(raw, profile::Hair, hair) || !ReadKey(raw, profile::Arm, arm)) return GBB_E_BINDING;
+        if (!ReadKey(raw, jobLayout_.hair, hair) || !ReadKey(raw, jobLayout_.arm, arm)) return GBB_E_BINDING;
         if (!Discover()) return failedInitialization_ ? GBB_E_UNAVAILABLE : GBB_PENDING;
         const auto layouts=PrepareListLayouts(); // main-thread metadata before publishing worker observation
         { std::lock_guard<std::mutex> lock(mutex_); probeActor_ = actor; probeHair_ = hair; probeArm_ = arm;
@@ -1720,7 +2103,9 @@ public:
     }
     static bool ValidFrame(const GbbFrame& f) {
         if (f.size != sizeof(f) || !f.actor || !f.animator || !f.bone_count || f.bone_count > GBB_MAX_BONES ||
-            f.flags & ~(GBB_FRAME_INJECT | GBB_FRAME_WORLD_DIAGNOSTICS | GBB_FRAME_BEFORE_QUARTZ | GBB_FRAME_SLEEVE_DIAGNOSTICS | GBB_FRAME_NO_SCENE_FORCES) || !std::isfinite(f.clip_time)) return false;
+            f.flags & ~(GBB_FRAME_INJECT | GBB_FRAME_WORLD_DIAGNOSTICS | GBB_FRAME_NO_SCENE_FORCES | GBB_FRAME_FILTER_AUTHORED_SCENE_FORCES) || !std::isfinite(f.clip_time)) return false;
+        if ((f.flags & GBB_FRAME_FILTER_AUTHORED_SCENE_FORCES) &&
+            (f.flags & (GBB_FRAME_INJECT | GBB_FRAME_NO_SCENE_FORCES))) return false;
         bool head{}, hips{};
         for (uint32_t i = 0; i < f.bone_count; ++i) {
             const auto& b = f.bones[i];
@@ -1738,6 +2123,8 @@ public:
         if (!frame || frame->size != sizeof(*frame)) return Reject(GBB_E_ARGUMENT, "Publish rejected: invalid structure size");
         if (frame->version != GBB_API_VERSION) return Reject(GBB_E_VERSION, "Publish rejected: unsupported API version");
         if (!ValidFrame(*frame)) return Reject(GBB_E_ARGUMENT, "Publish rejected: invalid bone pose or frame");
+        if (!owner_ && (frame->flags & GBB_FRAME_FILTER_AUTHORED_SCENE_FORCES))
+            return Reject(GBB_E_ARGUMENT, "Authored scene-force filtering requires a v3 actor context");
         if (failedInitialization_) return GBB_E_UNAVAILABLE;
         if (fault_.load(std::memory_order_acquire)) return Reject(GBB_E_FAULT, "Native stream fault latched; injection disabled until explicit reset");
         if (!initialized_ && !Initialize()) {
@@ -1768,9 +2155,7 @@ public:
           const bool changed = current_.count && (current_.actor != next.actor || current_.animator != next.animator ||
               current_.rig != next.rig || current_.hair != next.hair || current_.arm != next.arm ||
               current_.count != next.count || current_.transforms != next.transforms
-              || current_.inject != next.inject || current_.beforeQuartz != next.beforeQuartz || current_.sleeveDiagnostics != next.sleeveDiagnostics ||
-              current_.noSceneForces != next.noSceneForces ||
-              (next.beforeQuartz && experiment::TimelineBoundary(current_.frame,current_.time,next.frame,next.time))
+            || current_.inject != next.inject || current_.noSceneForces != next.noSceneForces
               );
           if (changed) { generation_.fetch_add(1, std::memory_order_release); diagnostic_ = {}; }
           next.generation = generation_.load(std::memory_order_relaxed); current_ = next; }
@@ -1793,33 +2178,12 @@ public:
                 ? "Native Swing scene forces cleared (17 fields)"
                 : reader->propertyReaderStatus_.load(std::memory_order_acquire);
         }
-        if (next.beforeQuartz || next.sleeveDiagnostics) {
-            if (!EnableQuartzExperiment()) return Reject(GBB_E_UNAVAILABLE,"BeforeQuartz experiment rejected: verified entry unavailable; OFF path remains available");
-            if (next.sleeveDiagnostics && !SleeveProbe().Install(meta_,burst_,quartzVariant_))
-                return Reject(GBB_E_UNAVAILABLE,"Sleeve muscle diagnostics rejected: actual reader entry unavailable; diagnostic OFF remains available");
-        }
-        if (next.beforeQuartz) {
-            const int awaiting=AwaitExperimentPair();
-            if (awaiting != GBB_OK) return fault_.load(std::memory_order_acquire) ? GBB_E_FAULT : awaiting;
-        }
         State(inject ? GBB_STATE_INJECTING : GBB_STATE_OBSERVING, GBB_OK,
               forces && std::strcmp(forces,"native_property_reader_not_observed")==0 ?
-              "Native stream injection enabled; scene force filter armed" :
-              forces ? forces : next.beforeQuartz ? "EXPERIMENTAL BeforeQuartz + Swing same-source injection enabled" :
-              inject ? "Native stream injection enabled; BeforeQuartz experiment OFF" : "Native stream observation enabled");
+              (inject ? "Native stream injection enabled; scene force filter armed" : "Native authored pose; scene force filter armed") :
+            forces ? forces :
+              inject ? "Native stream injection enabled" : "Native stream observation enabled");
         return GBB_OK;
-    }
-    int AwaitExperimentPair() {
-        const auto generation=generation_.load(std::memory_order_acquire), now=Ticks();
-        if (experimentGeneration_.load(std::memory_order_acquire) != generation) {
-            experimentStarted_.store(now,std::memory_order_release);
-            experimentGeneration_.store(generation,std::memory_order_release);
-        }
-        if (pairedGeneration_.load(std::memory_order_acquire) == generation) return GBB_OK;
-        if (now-experimentStarted_.load(std::memory_order_acquire) >= frequency_*2) {
-            return Reject(GBB_E_UNAVAILABLE,"EXPERIMENTAL before-Quartz did not form a complete pair within 2 seconds; fallback required");
-        } else State(GBB_STATE_DISCOVERING,GBB_PENDING,"EXPERIMENTAL before-Quartz awaiting first complete pair; forwarding warm-up is not native success");
-        return GBB_PENDING;
     }
     int Clear(uint32_t flags) {
         if (flags & ~GBB_CLEAR_RESET_FAULT) return GBB_E_ARGUMENT;
@@ -1869,7 +2233,7 @@ public:
         s.matched_passes = matches_.load(); s.failed_passes = failures_.load(); s.swing_calls = swingCalls_.load();
         s.injection_fault = fault_.load(std::memory_order_acquire);
         if (s.injection_fault && s.state != GBB_STATE_SHUTDOWN) { s.state = GBB_STATE_FAULTED; s.last_result = GBB_E_FAULT; }
-        std::snprintf(s.profile, sizeof(s.profile), "%s", profile::Name);
+        std::snprintf(s.profile, sizeof(s.profile), "%s", (owner_ ? owner_ : this)->discoveredSwingEntry_.load() ? profile::DiscoveredName : profile::Name);
         *out = s; return GBB_OK;
     }
     uint64_t Ns(uint64_t ticks) const {
@@ -1987,7 +2351,7 @@ public:
             "  \"burst_image_base\": \"0x%llx\",\n  \"burst_image_size\": \"0x%x\",\n"
             "  \"state\": %u,\n  \"last_result\": %d,\n  \"trace_capacity\": 32,\n"
             "  \"dropped_traces\": %llu,\n  \"delta_probe_calls\": %llu,\n  \"traces\": [",
-            GBB_API_VERSION, profile::Name, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(burst_)),
+            GBB_API_VERSION, discoveredSwingEntry_.load() ? profile::DiscoveredName : profile::Name, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(burst_)),
             burstSize_, state, result, static_cast<unsigned long long>(droppedTraces_.load()),
             static_cast<unsigned long long>(probeCalls_.load()));
         json += buffer;
@@ -2026,24 +2390,6 @@ public:
             json+=buffer;
         }
         json+="]}";
-        json += ",\n  \"before_quartz_experiment\": {\"compiled\":true,\"ready\":";
-        json += experimentReady_.load() ? "true" : "false";
-        json += ",\"enabled\":"; json += source.beforeQuartz ? "true" : "false";
-        json += ",\"qpc_frequency\":" + std::to_string(frequency_.load()) +
-            ",\"quartz_passes\":" + std::to_string(quartzPasses_.load()) +
-            ",\"quartz_injected_passes\":" + std::to_string(quartzInjected_.load()) +
-            ",\"paired_swing_passes\":" + std::to_string(pairedPasses_.load()) +
-            ",\"warmup_skips\":" + std::to_string(warmupSkips_.load()) +
-            ",\"quartz_bridge_calls\":" + std::to_string(quartzNativeTimer_.calls.load()) +
-            ",\"quartz_bridge_total_ns\":" + std::to_string(Ns(quartzNativeTimer_.total.load())) +
-            ",\"quartz_bridge_max_ns\":" + std::to_string(Ns(quartzNativeTimer_.maximum.load())) + ",\"rejected\":{";
-        const char* reasons[] = {"missing","duplicate","phase","generation","identity","expired","caller","native"};
-        for (unsigned n=0;n<static_cast<unsigned>(experiment::Reject::Count);++n) {
-            if (n) json += ',';
-            json += JsonString(reasons[n]) + ':' + std::to_string(pairRejects_[n].load());
-        }
-        json += "}}";
-        sleeveProbe_.AppendJson(json);
         json += ",\n  \"actor_contexts\": [";
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -2057,15 +2403,13 @@ public:
                 std::snprintf(buffer,sizeof(buffer),
                     "%s{\"token\":%llu,\"actor\":\"0x%llx\",\"generation\":%llu,\"state\":%u,\"injection_fault\":%u,"
                     "\"source_frame\":%d,\"hair_fingerprint\":\"0x%llx\",\"arm_fingerprint\":\"0x%llx\","
-                    "\"matched_passes\":%llu,\"writes\":%u,\"before_quartz\":%s,\"quartz_passes\":%llu,\"paired_swing_passes\":%llu}",
+                    "\"matched_passes\":%llu,\"writes\":%u}",
                     firstContext ? "" : ",",static_cast<unsigned long long>(slot.token),
                     static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(actorSource.actor)),
                     static_cast<unsigned long long>(actorStatus.generation),actorStatus.state,actorStatus.injection_fault,
                     actorStatus.source_frame,static_cast<unsigned long long>(actorSource.hair),
                     static_cast<unsigned long long>(actorSource.arm),static_cast<unsigned long long>(actorStatus.matched_passes),
-                    actorStatus.writes,actorSource.beforeQuartz ? "true" : "false",
-                    static_cast<unsigned long long>(runtime.quartzPasses_.load()),
-                    static_cast<unsigned long long>(runtime.pairedPasses_.load()));
+                    actorStatus.writes);
                 json+=buffer; firstContext=false;
             }
         }
@@ -2088,10 +2432,6 @@ public:
     }
 };
 Bridge* Bridge::self_{};
-thread_local experiment::Pair<Snapshot> Bridge::pair_{};
-thread_local experiment::WarmState Bridge::warm_{};
-thread_local std::deque<experiment::Pair<Snapshot>> Bridge::contextPairs_{};
-thread_local std::deque<experiment::WarmState> Bridge::contextWarm_{};
 Bridge instance;
 
 // Separate C++ and SEH boundaries keep host ABI calls exception-free without
@@ -2213,14 +2553,9 @@ extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_SampleSwingOutput(void* a
     __except(EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
 }
 
-extern "C" void GbbObserveSwingStep(unsigned phase,const unsigned char* row,const void* nativeFrame,
-                                       const unsigned char* xmm,int pendingHits) {
-    gbb::Bridge::ObserveSwingStep(phase,row,nativeFrame,xmm,pendingHits);
-}
-
-extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_ReadSwingSteps(void* actor,void* transform,uint32_t slot,int32_t frame,GbbSwingStepSample* out) {
-    __try { return gbb::CppBoundary([&] { return gbb::instance.ReadSwingSteps(actor,transform,slot,frame,out); }); }
-    __except(EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
+// Keep the legacy DLL entry point for binary clients.
+extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_ReadSwingSteps(void*,void*,uint32_t,int32_t,void*) {
+    return GBB_E_UNAVAILABLE;
 }
 
 extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_ReadSwingInputs(void* actor, void* transform, uint32_t slot, int32_t frame, GbbSwingInputSample* out) {
@@ -2231,4 +2566,90 @@ extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_ReadSwingInputs(void* act
 extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_SampleSwingState(void* actor, void* transform, uint32_t slot, int32_t frame, GbbSwingStateSample* out) {
     __try { return gbb::CppBoundary([&] { return gbb::instance.SampleSwingState(actor,transform,slot,frame,out); }); }
     __except(EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
+}
+
+extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_SampleObservedSwing(GbbContext token, void* actor,
+        void* transform, uint32_t slot, int32_t frame, GbbSwingStateSample* state,
+        GbbSwingInputSample* inputs, void* reserved) {
+    __try { return gbb::ContextBoundary(token, [&] {
+        return gbb::instance.SampleObservedSwing(token, actor, transform, slot, frame, state, inputs, reserved);
+    }); }
+    __except(EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
+}
+
+extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_BeginEvaluationTrace(
+    GbbContext token, void* const* transforms, uint32_t count) {
+    try { return gbb::instance.BeginEvaluationTrace(token, transforms, count); }
+    catch (...) { return GBB_E_UNAVAILABLE; }
+}
+
+extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_EndEvaluationTrace(
+    GbbContext token, GbbEvaluationTrace* trace) {
+    try { return gbb::instance.EndEvaluationTrace(token, trace); }
+    catch (...) { return GBB_E_UNAVAILABLE; }
+}
+
+extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_SnapshotEvaluationJob(
+    void* job, void* animator, void* const* transforms, uint32_t count, GbbEvaluationJobSnapshot* out) {
+    try { return gbb::instance.SnapshotEvaluationJob(job, animator, transforms, count, out); }
+    catch (...) { return GBB_E_UNAVAILABLE; }
+}
+
+extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_BeginSwingIsolation(
+    const GbbSwingIsolationTarget* targets, uint32_t count) {
+    try { return gbb::instance.BeginSwingIsolation(targets, count); }
+    catch (...) { return GBB_E_UNAVAILABLE; }
+}
+
+extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_BeginZeroDeltaSwingIsolation(
+    const GbbSwingIsolationTarget* targets, uint32_t count) {
+    try { return gbb::instance.BeginSwingIsolation(targets, count, true); }
+    catch (...) { return GBB_E_UNAVAILABLE; }
+}
+
+extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_SnapshotEvaluationCache(
+    void* job, GbbEvaluationCacheSnapshot* out) {
+    try { return gbb::instance.SnapshotEvaluationCache(job, out); }
+    catch (...) { return GBB_E_UNAVAILABLE; }
+}
+
+extern "C" GBB_EXPORT uint32_t GBB_CALL GakuBurstBridge_EndSwingIsolation() {
+    try { return gbb::instance.EndSwingIsolation(); }
+    catch (...) { return 0; }
+}
+
+extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_BeginSwingClockTest(
+    GbbSwingIsolationTarget target, float delta) {
+    try { return gbb::instance.BeginSwingClockTest(target, delta); }
+    catch (...) { return GBB_E_UNAVAILABLE; }
+}
+
+extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_PrepareStageSwing() {
+    try { return gbb::instance.PrepareStageSwing(); }
+    catch (...) { return GBB_E_FAULT; }
+}
+
+extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_BeginStageSwingClock(
+    const GbbSwingIsolationTarget* targets, uint32_t count, float delta) {
+    try { return gbb::instance.BeginStageSwingClock(targets, count, delta); }
+    catch (...) { return GBB_E_FAULT; }
+}
+extern "C" GBB_EXPORT void GBB_CALL GakuBurstBridge_EndStageSwingClock(GbbStageSwingClockReport* report) {
+    try { gbb::instance.EndStageSwingClock(report); } catch (...) {}
+}
+extern "C" GBB_EXPORT void GBB_CALL GakuBurstBridge_ReleaseStageSwingClock() {
+    try { gbb::instance.ReleaseStageSwingClock(); } catch (...) {}
+}
+extern "C" GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_BeginStageSwingReset(
+    const GbbSwingIsolationTarget* targets, uint32_t count) {
+    try { return gbb::instance.BeginStageSwingReset(targets, count); }
+    catch (...) { return GBB_E_UNAVAILABLE; }
+}
+extern "C" GBB_EXPORT uint32_t GBB_CALL GakuBurstBridge_EndStageSwingReset() {
+    try { return gbb::instance.EndStageSwingReset(); } catch (...) { return 0; }
+}
+
+extern "C" GBB_EXPORT uint32_t GBB_CALL GakuBurstBridge_EndSwingClockTest() {
+    try { return gbb::instance.EndSwingClockTest(); }
+    catch (...) { return 0; }
 }

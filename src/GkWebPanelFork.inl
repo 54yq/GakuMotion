@@ -40,72 +40,7 @@
 				for (const auto& value : values) { if (json.size() > 1) json += ","; json += JString(value); }
 				return json + "]";
 			};
-            std::string stageCues = "[";
-            for (const auto& cue : core_.stagePropCues)
-            {
-                if (stageCues.size() > 1) stageCues += ",";
-                stageCues += "{\"prop\":" + JNum(cue.prop) + ",\"place\":" + JNum(cue.place) +
-                    ",\"left\":" + JBool(cue.left) + ",\"first\":" + JNum(cue.first) +
-                    ",\"last\":" + JNum(cue.last) + ",\"position\":" + JVec(cue.position) +
-                    ",\"rotation\":" + JVec(cue.rotation) + ",\"anchor\":" + JNum(static_cast<int>(cue.anchor)) +
-                    ",\"movement\":" + JNum(static_cast<int>(cue.movement)) + ",\"bone\":" + JNum(cue.bone) +
-                    ",\"blendFrames\":" + JNum(cue.blendFrames) + ",\"endPosition\":" + JVec(cue.endPosition) +
-                    ",\"endRotation\":" + JVec(cue.endRotation) + ",\"arcHeight\":" + JNum(cue.arcHeight) +
-                    ",\"hideAfter\":" + JBool(cue.hideAfter) + "}";
-            }
-            stageCues += "]";
-            std::string propSamples = "[";
-            for (const auto& sample : core_.stagePropSamples)
-            {
-                if (propSamples.size() > 1) propSamples += ",";
-                propSamples += sample ? "{\"frame\":" + JNum(sample->frame) +
-                    ",\"position\":" + JVec(sample->position) + ",\"rotation\":" + JVec(sample->rotation) + "}" : "null";
-            }
-            propSamples += "]";
-            const bool sourceTrial = core_.SourcePropTrialActive();
-            const float sourceFrame = stage_prop_timeline::FrameAtTime(core_.player.AppliedMotionSourceTime());
-            std::string sourceTrialCues = "[";
-            for (const auto& cue : core_.player.sourcePropTrialCues)
-            {
-                if (sourceTrialCues.size() > 1) sourceTrialCues += ",";
-                const bool current = sourceTrial && stage_prop_timeline::ContainsFrame(cue, sourceFrame);
-                const auto& sample = core_.stagePropSamples[cue.prop - 1];
-                const bool applied = current && sample && sample->frame == std::lround(sourceFrame);
-                sourceTrialCues += "{\"prop\":" + JNum(cue.prop) + ",\"place\":" + JNum(cue.place) +
-                    ",\"left\":" + JBool(cue.left) + ",\"first\":" + JNum(cue.first) +
-                    ",\"last\":" + JNum(cue.last) + ",\"current\":" + JBool(current) +
-                    ",\"applied\":" + JBool(applied) + "}";
-            }
-            sourceTrialCues += "]";
 			return "{\"session\":" + JNum(core_.injectionSession) + ",\"owner\":" + JNum(core_.liveOwnerToken) +
-                ",\"externalStageCues\":" + stageCues +
-                ",\"sourcePropTrial\":{\"active\":" + JBool(sourceTrial) + ",\"frame\":" + JNum(sourceFrame) +
-                    ",\"cues\":" + sourceTrialCues + "}" +
-                ",\"externalStagePropSamples\":" + propSamples +
-                ",\"externalStageEnabled\":" + JBool(externalStageEnabled.load()) +
-                ",\"externalStageStatus\":" + JNum(externalStageStatus.load()) +
-                ",\"externalStageTime\":" + JNum(externalStageTime.load()) +
-                ",\"externalStageDuration\":" + JNum(externalStageDuration) +
-                ",\"externalStagePlaying\":" + JBool(externalStagePlaying.load()) +
-                ",\"externalStageFollow\":" + JBool(externalStageFollow.load()) +
-                ",\"externalStageActorHeight\":" + JNum(externalStageActorHeight.load()) +
-                ",\"externalStageLocateResult\":" + JNum(externalStageLocateResult.load()) +
-                ",\"externalStageActorAmbient\":" + JBool(externalStageActorAmbient.load()) +
-                ",\"externalStageActorAmbientStrength\":" + JNum(externalStageActorAmbientStrength.load()) +
-                ",\"externalStageGroundOverlay\":" + JBool(externalStageGroundOverlay.load()) +
-                ",\"externalStageContactShadows\":" + JBool(externalStageContactShadows.load()) +
-                ",\"externalStageVisibilityFirst\":" + JBool(externalStageVisibilityFirst.load()) +
-                ",\"externalStageVisibilitySecond\":" + JBool(externalStageVisibilitySecond.load()) +
-                ",\"externalStageShadowSize\":" + JNum(externalStageShadowSize.load()) +
-                ",\"externalStageGrade\":" + JBool(externalStageGrade.load()) +
-                ",\"externalStageGradeColor\":" + JNum(externalStageGradeColor.load()) +
-                ",\"externalStageGradeStrength\":" + JNum(externalStageGradeStrength.load()) +
-                ",\"externalStageSelection\":" + JString(hooks_.externalStageSelection ? hooks_.externalStageSelection() : "") +
-                ",\"externalStagePackages\":" + (hooks_.externalStagePackages ? strings(hooks_.externalStagePackages()) : "[]") +
-                ",\"externalStagePropStart\":" + JNum(externalStagePropStart.load()) +
-                ",\"externalStagePropEnd\":" + JNum(externalStagePropEnd.load()) +
-                ",\"externalStageHeldProp\":" + JNum(externalStageHeldProp.load()) +
-                ",\"externalStageLeftHand\":" + JBool(externalStageLeftHand.load()) +
 				",\"epoch\":" + JNum(ctx.actorRosterEpoch) + ",\"revision\":" + JNum(core_.libraryRevision) +
 				",\"observed\":" + JBool(ctx.liveObserved) + ",\"viewing\":" + JBool(ctx.liveViewingConfirmed) +
 				",\"paused\":" + JBool(ctx.livePaused) + ",\"active\":" + JBool(ctx.liveTakeoverActive) +
@@ -128,10 +63,12 @@
 					",\"manualDepthOfField\":" + JBool(core_.liveDepthOfFieldOverride >= 0) +
 					",\"depthOfFieldUnavailable\":" + JBool(core_.liveDepthOfFieldUnavailable) + "}" +
 				",\"fixedActorLighting\":" + JBool(core_.fixedActorLighting) +
-                ",\"photographyFixedActorLighting\":" + JBool(core_.photographyFixedActorLighting && !PhotographyLightingFollowsStage()) +
+                ",\"photographyFixedActorLighting\":" + JBool(core_.photographyFixedActorLighting) +
                 ",\"photographyLighting\":" + JBool(core_.photographyLightingScene != 0) +
+                ",\"disablePhotographyDof\":" + JBool(core_.disablePhotographyDof) +
+                ",\"photographyDofAvailable\":" + JBool(core_.photographyDofAvailable) +
+                ",\"hideUnboundPhotographyActors\":" + JBool(core_.hideUnboundPhotographyActors) +
                 ",\"photographyLightingAvailable\":" + JBool(core_.photographyLightingScene != 0 && core_.InjectionAllowed()) +
-                ",\"photographyLightingFollowsStage\":" + JBool(PhotographyLightingFollowsStage()) +
 				",\"actorLightingStrengths\":{\"key\":" + JNum(core_.actorLightingStrengths.key) +
 					",\"fill\":" + JNum(core_.actorLightingStrengths.fill) +
 					",\"rim\":" + JNum(core_.actorLightingStrengths.rim) + "}" +
@@ -159,18 +96,6 @@
 				",\"folderNotice\":" + JString(ctx.folderLibraryNotice) + "}";
 		}
 
-        bool PhotographyLightingFollowsStage() const
-        {
-            return core_.photographyLightingScene != 0 &&
-                core_.PhotographyLightingFollowsStage(!hooks_.externalStageSelection || hooks_.externalStageSelection().empty());
-        }
-
-        void ApplyPhotographyLightingPriority()
-        {
-            if (!PhotographyLightingFollowsStage()) return;
-            core_.photographyFixedActorLighting = false;
-            core_.actorLightingSampleActor = 0;
-        }
 
 		CmdResult ForkCommand(const jsonlite::Value& params)
 		{
@@ -183,358 +108,12 @@
 				static_cast<uint64_t>(session) != core_.injectionSession)
 				return CmdResult::Err("stale_revision", "场景已切换，请重新操作");
 			const auto ctx = core_.BuildGuiContext();
-            if (action == "externalStage.openFolder" || action == "externalStage.importBundle" ||
-                action == "externalStage.select")
-            {
-                if (!hooks_.externalStagePackageAction)
-                    return CmdResult::Err("not_implemented", "宿主不支持外部舞台包操作");
-                std::string value, notice;
-                if (action != "externalStage.openFolder" && !StringParam(params, "value", value))
-                    return CmdResult::Err("invalid_params", "缺少舞台包信息");
-                if (action == "externalStage.importBundle" &&
-                    (dialogKind_ != 6 || dialogState_ != "accepted" ||
-                     dialogPaths_.size() != 1 || dialogPaths_.front() != value))
-                    return CmdResult::Err("invalid_params", "请先通过文件选择器选择舞台包");
-                if (!hooks_.externalStagePackageAction(action, value, notice))
-                    return CmdResult::Err("failed", notice);
-                ApplyPhotographyLightingPriority();
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.saveStrengths" || action == "externalStage.resetStrengths")
-            {
-                const auto* target = params.Find("target");
-                const bool grade = !target || (target->IsString() && target->AsString("") == "grade");
-                const bool ambient = !target || (target->IsString() && target->AsString("") == "ambient");
-                if (!grade && !ambient) return CmdResult::Err("invalid_params", "无效的强度选项");
-                if (action == "externalStage.saveStrengths")
-                    return core_.SaveExternalStageStrengths(grade, ambient) ? CmdResult::Ok() :
-                        CmdResult::Err("failed", "无法保存舞台调光强度");
-                if (grade) externalStageGradeStrength.store(1.0f);
-                if (ambient) externalStageActorAmbientStrength.store(1.0f);
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.gradeColor" || action == "externalStage.gradeStrength" ||
-                action == "externalStage.actorAmbientStrength")
-            {
-                double value = 0;
-                if (!NumberParam(params, "value", value) || value < 0)
-                    return CmdResult::Err("invalid_params", "调色参数无效");
-                if (action == "externalStage.gradeColor")
-                {
-                    if (value > 0xffffff || std::floor(value) != value)
-                        return CmdResult::Err("invalid_params", "调色颜色无效");
-                    externalStageGradeColor.store(static_cast<unsigned>(value));
-                }
-                else
-                {
-                    if (value > 2) return CmdResult::Err("invalid_params", "强度必须在 0% 到 200% 之间");
-                    auto& strength = action == "externalStage.gradeStrength"
-                        ? externalStageGradeStrength : externalStageActorAmbientStrength;
-                    strength.store(static_cast<float>(value));
-                }
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.enable")
-            {
-                bool enable = false;
-                if (!BoolParam(params, "value", enable)) return CmdResult::Err("invalid_params", "缺少舞台开关状态");
-                externalStageEnabled.store(enable);
-                ApplyPhotographyLightingPriority();
-                if (!enable)
-                {
-                    core_.stagePropPreview.reset();
-                    core_.sourcePropTrialGeneration.reset();
-                }
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.locate" || action == "externalStage.measure")
-            {
-                if (externalStageStatus.load() != 1)
-                    return CmdResult::Err("stage_unavailable", "独立舞台尚未就绪");
-                if (action == "externalStage.locate") externalStageLocate.store(true);
-                else externalStageMeasure.store(true);
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.actorAmbient")
+            if (action == "photography.disableDof" || action == "formation.hideUnbound")
             {
                 bool value = false;
-                if (!BoolParam(params, "value", value)) return CmdResult::Err("invalid_params", "缺少角色调光状态");
-                externalStageActorAmbient.store(value);
-                ApplyPhotographyLightingPriority();
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.groundOverlay")
-            {
-                bool enabled{};
-                if (!BoolParam(params, "value", enabled))
-                    return CmdResult::Err("invalid_params", "缺少贴地暗纹开关状态");
-                externalStageGroundOverlay.store(enabled);
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.visibilityFirst" || action == "externalStage.visibilitySecond")
-            {
-                bool enabled{};
-                if (!BoolParam(params, "value", enabled))
-                    return CmdResult::Err("invalid_params", "缺少角色显隐轴开关状态");
-                auto& setting = action == "externalStage.visibilityFirst"
-                    ? externalStageVisibilityFirst : externalStageVisibilitySecond;
-                setting.store(enabled);
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.contactShadows")
-            {
-                bool enabled{};
-                if (!BoolParam(params, "value", enabled))
-                    return CmdResult::Err("invalid_params", "缺少接触阴影开关状态");
-                externalStageContactShadows.store(enabled);
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.shadowSize")
-            {
-                double size = 0;
-                if (!NumberParam(params, "value", size) || !(size >= 0.25 && size <= 3))
-                    return CmdResult::Err("invalid_params", "阴影大小超出范围");
-                externalStageShadowSize.store(static_cast<float>(size));
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.grade")
-            {
-                bool value = false;
-                if (!BoolParam(params, "value", value)) return CmdResult::Err("invalid_params", "缺少调色开关状态");
-                externalStageGrade.store(value);
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.sourcePropTrial")
-            {
-                bool enable = false;
-                if (!BoolParam(params, "value", enable))
-                    return CmdResult::Err("invalid_params", "缺少原挂点试播状态");
-                if (!enable)
-                {
-                    core_.sourcePropTrialGeneration.reset();
-                    return CmdResult::Ok();
-                }
-                if (const auto guard = MutationGuardLocked(); !guard.ok) return guard;
-                if (externalStageStatus.load() != 1 || !externalStageFollow.load() ||
-                    core_.player.state == PlaybackState::Stopped || core_.player.sourcePropTrialCues.empty())
-                    return CmdResult::Err("not_ready", "请载入带原挂点试播文件的曲目，开启外部舞台并跟随曲目");
-                core_.stagePropPreview.reset();
-                core_.stagePropSamples = {};
-                core_.sourcePropTrialGeneration = core_.loadedMotionGeneration;
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.sourcePropTrialSeek")
-            {
-                if (const auto guard = MutationGuardLocked(); !guard.ok) return guard;
-                int64_t frame{};
-                if (!core_.SourcePropTrialActive() || externalStageStatus.load() != 1 ||
-                    !IntParam(params, "frame", frame) || frame < 0 || frame > stage_prop_timeline::lastFrame)
-                    return CmdResult::Err("invalid_params", "原挂点试播尚未开启或源帧无效");
-                const auto& timing = core_.player.timing.motion;
-                const double time = timing.speed > 0.f ? frame / (30.0 * timing.speed) + timing.offsetSeconds : -1.0;
-                if (!std::isfinite(time) || time < 0.0 || time > core_.player.TimelineDuration() ||
-                    frame / 30.0 > core_.player.clip.duration_seconds)
-                    return CmdResult::Err("out_of_range", "当前动作时间设置无法到达此源帧");
-                core_.QueuePause();
-                core_.QueueSeek(static_cast<float>(time));
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.cueSeek")
-            {
-                int64_t frame{};
-                if (externalStageStatus.load() != 1 || !IntParam(params, "frame", frame) ||
-                    frame < 0 || frame > stage_prop_timeline::lastFrame)
-                    return CmdResult::Err("invalid_params", "预览时间无效");
-                const float time = static_cast<float>(frame) / 30.f;
-                if (externalStageFollow.load())
-                {
-                    core_.QueuePause();
-                    core_.QueueSeek(time);
-                }
-                else
-                {
-                    externalStagePlaying.store(false);
-                    externalStageSeek.store(time);
-                }
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.cuePreviewClear")
-            {
-                core_.stagePropPreview.reset();
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.cuePreview" || action == "externalStage.cueSave" ||
-                action == "externalStage.cueDelete" || action == "externalStage.cueSplit" || action == "externalStage.cueLeaveOnStage" ||
-                action == "externalStage.cueReset")
-            {
-                if (action == "externalStage.cuePreview" && externalStageStatus.load() != 1)
-                    return CmdResult::Err("stage_unavailable", "独立舞台尚未就绪");
-                auto cues = core_.stagePropCues;
-                if (action == "externalStage.cueReset") cues = stage_prop_timeline::meniDefaults;
-                else
-                {
-                    int64_t index{};
-                    if (!IntParam(params, "index", index) || index < 0 || index > static_cast<int64_t>(cues.size()))
-                        return CmdResult::Err("invalid_params", "道具片段已改变");
-                    if (action == "externalStage.cueSplit" || action == "externalStage.cueLeaveOnStage")
-                    {
-                        int64_t frame{};
-                        if (index == static_cast<int64_t>(cues.size()) || cues.size() >= stage_prop_timeline::maxCues ||
-                            !IntParam(params, "frame", frame))
-                            return CmdResult::Err("invalid_params", "无法分割此片段");
-                        auto& source = cues[static_cast<size_t>(index)];
-                        const bool leaveOnStage = action == "externalStage.cueLeaveOnStage";
-                        if (frame <= source.first || frame > source.last || (!leaveOnStage && frame == source.last) ||
-                            source.movement != stage_prop_timeline::Movement::Hold)
-                            return CmdResult::Err("invalid_params", "只能在固定片段内部的帧分割");
-                        if (leaveOnStage && source.anchor != stage_prop_timeline::Anchor::Camera)
-                            return CmdResult::Err("invalid_params", "请选择镜头固定片段");
-                        if (!leaveOnStage && source.anchor == stage_prop_timeline::Anchor::CameraToStage)
-                            return CmdResult::Err("invalid_params", "留在舞台片段的开始帧决定交接位置");
-                        auto next = source;
-                        next.first = static_cast<int>(frame);
-                        if (leaveOnStage)
-                        {
-                            const auto& sample = core_.stagePropSamples[source.prop - 1];
-                            if (sample && sample->frame == frame && frame < source.last)
-                            {
-                                next.anchor = stage_prop_timeline::Anchor::Stage;
-                                next.position = next.endPosition = sample->position;
-                                next.rotation = next.endRotation = sample->rotation;
-                                if (!stage_prop_timeline::Valid(next))
-                                    return CmdResult::Err("invalid_params", "当前道具位置超出舞台坐标范围");
-                            }
-                            else
-                                next.anchor = stage_prop_timeline::Anchor::CameraToStage;
-                            next.hideAfter = true;
-                            if (next.first == next.last)
-                            {
-                                next.last = std::min(next.first + 30, stage_prop_timeline::lastFrame);
-                                for (const auto& other : cues)
-                                    if (other.prop == next.prop && other.first >= next.first)
-                                        next.last = std::min(next.last, other.first);
-                                if (next.first >= next.last)
-                                    return CmdResult::Err("invalid_params", "当前帧之后没有空间放置舞台片段");
-                            }
-                        }
-                        source.last = next.first;
-                        cues.push_back(next);
-                    }
-                    else if (action == "externalStage.cueDelete")
-                    {
-                        if (index == static_cast<int64_t>(cues.size()))
-                            return CmdResult::Err("invalid_params", "道具片段不存在");
-                        cues.erase(cues.begin() + index);
-                    }
-                    else
-                    {
-                        int64_t prop{}, place{}, first{}, last{};
-                        stage_prop_timeline::Cue cue;
-                        if (!IntParam(params, "prop", prop) || prop < 1 || prop > 11 ||
-                            !IntParam(params, "place", place) || place < 1 || place > 10 ||
-                            !IntParam(params, "first", first) || first < 0 ||
-                            !IntParam(params, "last", last) || last > stage_prop_timeline::lastFrame || last <= first ||
-                            !BoolParam(params, "left", cue.left) || !VecParam(params, "position", cue.position) ||
-                            !VecParam(params, "rotation", cue.rotation))
-                            return CmdResult::Err("invalid_params", "检查道具、站位、拿放帧和握持参数");
-                        cue.prop = static_cast<int>(prop);
-                        cue.place = static_cast<int>(place);
-                        cue.first = static_cast<int>(first);
-                        cue.last = static_cast<int>(last);
-                        if (params.Find("anchor"))
-                        {
-                            int64_t anchor{}, movement{}, bone{}, blend{};
-                            double arc{};
-                            if (!IntParam(params, "anchor", anchor) || anchor < 0 || anchor > 4 ||
-                                !IntParam(params, "movement", movement) || movement < 0 || movement > 6 ||
-                                !IntParam(params, "bone", bone) || bone < -1 || bone > 54 ||
-                                !IntParam(params, "blendFrames", blend) || blend < 1 || blend > stage_prop_timeline::lastFrame ||
-                                !NumberParam(params, "arcHeight", arc) || arc < 0 || arc > 20 ||
-                                !BoolParam(params, "hideAfter", cue.hideAfter) ||
-                                !VecParam(params, "endPosition", cue.endPosition) || !VecParam(params, "endRotation", cue.endRotation))
-                                return CmdResult::Err("invalid_params", "检查固定坐标、移动方式、骨骼和轨迹参数");
-                            cue.anchor = static_cast<stage_prop_timeline::Anchor>(anchor);
-                            cue.movement = static_cast<stage_prop_timeline::Movement>(movement);
-                            cue.bone = static_cast<int>(bone);
-                            cue.blendFrames = static_cast<int>(blend);
-                            cue.arcHeight = static_cast<float>(arc);
-                        }
-                        else if (index < static_cast<int64_t>(cues.size()))
-                        {
-                            const auto& saved = cues[index];
-                            cue.anchor = saved.anchor; cue.movement = saved.movement;
-                            cue.bone = saved.bone; cue.blendFrames = saved.blendFrames;
-                            cue.endPosition = saved.endPosition; cue.endRotation = saved.endRotation;
-                            cue.arcHeight = saved.arcHeight; cue.hideAfter = saved.hideAfter;
-                        }
-                        if (!stage_prop_timeline::Valid(cue))
-                            return CmdResult::Err("invalid_params", "握持位移上限 2 米，旋转上限 360 度");
-                        for (size_t i = 0; i < cues.size(); ++i)
-                            if (i != static_cast<size_t>(index) && stage_prop_timeline::Overlap(cue, cues[i]))
-                                return CmdResult::Err("invalid_params", "同一道具的两个片段不能重叠");
-                        if (index < static_cast<int64_t>(cues.size())) cues[index] = cue;
-                        else if (cues.size() < stage_prop_timeline::maxCues) cues.push_back(cue);
-                        else return CmdResult::Err("invalid_params", "道具片段数量已到上限");
-                    }
-                }
-                if (action == "externalStage.cuePreview")
-                {
-                    core_.stagePropPreview = std::move(cues);
-                    return CmdResult::Ok();
-                }
-                if (core_.configRoot.empty() || !stage_prop_timeline::Save(
-                    MotionPathFromUtf8(core_.configRoot + "/meni_stage_props.txt"), cues))
-                    return CmdResult::Err("write_failed", "无法保存道具编排");
-                core_.stagePropCues = std::move(cues);
-                core_.stagePropPreview.reset();
-                externalStageHeldProp.store(0);
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.propRange")
-            {
-                double start = 0, end = 0;
-                if (!NumberParam(params, "start", start) || !NumberParam(params, "end", end) ||
-                    !(0 <= start && start < end && end <= externalStageDuration))
-                    return CmdResult::Err("invalid_params", "道具时间区间无效");
-                externalStagePropStart.store(static_cast<float>(start));
-                externalStagePropEnd.store(static_cast<float>(end));
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.handProp")
-            {
-                int64_t prop = 0;
-                bool left = false;
-                if (externalStageStatus.load() != 1 || !IntParam(params, "prop", prop) ||
-                    prop < 0 || prop > 10 || !BoolParam(params, "left", left))
-                    return CmdResult::Err("invalid_params", "手持道具选择无效");
-                externalStageLeftHand.store(left);
-                externalStageHeldProp.store(static_cast<int>(prop));
-                return CmdResult::Ok();
-            }
-            if (action == "externalStage.follow" || action == "externalStage.play" || action == "externalStage.seek")
-            {
-                if (externalStageStatus.load() != 1)
-                    return CmdResult::Err("stage_unavailable", "独立舞台尚未就绪");
-                if (action == "externalStage.follow" || action == "externalStage.play")
-                {
-                    bool value = false;
-                    if (!BoolParam(params, "value", value) ||
-                        (action == "externalStage.play" && externalStageFollow.load()))
-                        return CmdResult::Err("invalid_params", "舞台播放状态无效");
-                    if (action == "externalStage.follow")
-                    {
-                        externalStageFollow.store(value);
-                        if (!value) core_.sourcePropTrialGeneration.reset();
-                    }
-                    else externalStagePlaying.store(value);
-                }
-                else
-                {
-                    double seconds = 0;
-                    if (externalStageFollow.load() || !NumberParam(params, "value", seconds) || !std::isfinite(seconds))
-                        return CmdResult::Err("invalid_params", "舞台时间无效");
-                    externalStageSeek.store(static_cast<float>(std::clamp(seconds, 0.0, double(externalStageDuration))));
-                }
+                if (!BoolParam(params, "value", value)) return CmdResult::Err("invalid_params", "需要布尔值");
+                if (action == "photography.disableDof") core_.disablePhotographyDof = value;
+                else core_.hideUnboundPhotographyActors = value;
                 return CmdResult::Ok();
             }
             const bool photographyLighting = action == "photography.fixedActorLighting" ||
@@ -543,8 +122,6 @@
             {
                 if (!core_.photographyLightingScene || !core_.InjectionAllowed() || visual_handoff::Requested())
                     return CmdResult::Err("not_ready", "当前摄影角色打光不可用");
-                if (PhotographyLightingFollowsStage())
-                    return CmdResult::Err("not_ready", "关闭跟随舞台调光后可使用固定打光");
                 action.replace(0, sizeof("photography") - 1, "live");
             }
 			if (action.rfind("live.", 0) == 0)

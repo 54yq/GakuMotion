@@ -16,28 +16,15 @@ namespace GakuMotion
 		ImGui::Separator();
 		ImGui::TextUnformatted("物理引擎后端");
 		int backend = ctx.physicsBackend;
-		if (ImGui::RadioButton("内建 SpringBone", &backend, 1) && ctx.fnSetPhysicsBackend)
+		if (ImGui::RadioButton("关闭", &backend, 0) && ctx.fnSetPhysicsBackend)
 			ctx.fnSetPhysicsBackend(ctx.self, backend);
-#ifdef GKMOTION_GUI_TEST
-		fallbackPhysicsRectMin = ImGui::GetItemRectMin(); fallbackPhysicsRectMax = ImGui::GetItemRectMax();
-#endif
-		ImGui::TextDisabled("默认与保底方案；轻量弹簧骨，不包含官方碰撞模型。");
 		if (ImGui::RadioButton("原生注入 [实验性 / Experimental]", &backend, 2) && ctx.fnSetPhysicsBackend)
 			ctx.fnSetPhysicsBackend(ctx.self, backend);
 #ifdef GKMOTION_GUI_TEST
 		nativePhysicsRectMin = ImGui::GetItemRectMin(); nativePhysicsRectMax = ImGui::GetItemRectMax();
 #endif
-		ImGui::BeginDisabled(ctx.physicsBackend != 2);
-		bool beforeQuartz = ctx.beforeQuartzExperiment;
-		if (ImGui::Checkbox("BeforeQuartz 同源输入 [实验性]", &beforeQuartz) && ctx.fnSetBeforeQuartzExperiment)
-			ctx.fnSetBeforeQuartzExperiment(ctx.self, beforeQuartz);
-#ifdef GKMOTION_GUI_TEST
-		beforeQuartzRectMin = ImGui::GetItemRectMin(); beforeQuartzRectMax = ImGui::GetItemRectMax();
-#endif
-		ImGui::EndDisabled();
-		ImGui::TextWrapped("默认关闭。让 Quartz 与 Swing 消费同一份 MMD 身体姿态输入；仅原生注入可启用，切换后端会关闭此实验。");
 		ImGui::PushStyleColor(ImGuiCol_Text, GuiTheme::WarningColor());
-		ImGui::TextWrapped("警告：原生注入存在游戏崩溃风险，运行效果不稳定，依赖官方黑盒物理；游戏更新后可能失效。原生库不可用时会自动回退到内建 SpringBone。");
+		ImGui::TextWrapped("警告：原生注入存在游戏崩溃风险，运行效果不稳定，依赖官方黑盒物理；游戏更新后可能失效。接口不可用时停止物理注入。");
 		ImGui::PopStyleColor();
 		if (ctx.physicsBackend == 0)
 			ImGui::TextDisabled("配置文件当前关闭物理；选择任一后端即可开启。");
@@ -55,7 +42,7 @@ namespace GakuMotion
 			else if (status == CostumeCaptureStatus::Interrupted) ImGui::TextUnformatted("场景、动作或后端变化，采集已停止。");
 			else if (status == CostumeCaptureStatus::NoSamples) ImGui::TextUnformatted("没有采到角色物理帧。");
 			else if (status == CostumeCaptureStatus::FileError) ImGui::TextUnformatted("服装物理诊断文件写入失败。");
-			else ImGui::TextDisabled("选择内建或原生物理后可采集。");
+			else ImGui::TextDisabled("选择原生物理后可采集。");
 		}
 		ImGui::Separator();
 		if (ctx.config)

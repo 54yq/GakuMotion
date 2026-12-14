@@ -45,24 +45,23 @@ export function ForkAdvancedMotion({ state, command }: { state: ForkState; comma
           {state.arms.map(item => <option key={item.token} value={item.token}>{actors.find(actor => actor.token === item.token)?.label ?? item.token}</option>)}
         </select>
       </PropertyRow>
-      {arm && <>
-        <PropertyRow label="前臂扭转分担（实验）">
-          <NumberField key={arm.token} ariaLabel="前臂扭转分担" value={arm.share} min={-1} max={1} step={0.01}
-            onCommit={value => armCommand(0, value)} />
-        </PropertyRow>
-        <PropertyRow label="前臂轴向校正（实验）">
-          <div className="flex flex-wrap items-center gap-2">
-            <NumberField key={arm.token} ariaLabel="前臂轴向校正" value={arm.degrees} min={-90} max={90} step={0.1}
-              decimals={1} unit="°" disabled={arm.locked} onCommit={value => armCommand(1, value)} />
-            <Button size="sm" variant="outline" disabled={arm.locked} onClick={() => armCommand(1, 45)}>设为 +45°</Button>
-            <Button size="sm" variant="outline" disabled={arm.locked} onClick={() => armCommand(2, 0)}>重置前臂校正</Button>
-          </div>
-        </PropertyRow>
-        <PropertyRow label={arm.primary ? '锁定并保存前臂校正' : '锁定当前角色前臂校正'}
-          description={arm.primary ? state.armNotice : !arm.bound ? '校正会在该角色绑定动作后生效。' : undefined}>
-          <Checkbox aria-label="锁定前臂校正" checked={arm.locked} onCheckedChange={value => armCommand(3, value === true ? 1 : 0)} />
-        </PropertyRow>
-      </>}
+      <PropertyRow label="前臂扭转分担（实验）">
+        <NumberField key={arm?.token} ariaLabel="前臂扭转分担" disabled={!arm} value={arm?.share ?? 0} min={-1} max={1} step={0.01}
+          onCommit={value => armCommand(0, value)} />
+      </PropertyRow>
+      <PropertyRow label="前臂轴向校正（实验）" description="0° 取消额外旋转。扭转分担和辅助骨单独生效。">
+        <div className="flex flex-wrap items-center gap-2">
+          <NumberField key={arm?.token} ariaLabel="前臂轴向校正" value={arm?.degrees ?? 0} min={-90} max={90} step={0.1}
+            decimals={1} unit="°" disabled={!arm || arm.locked} onCommit={value => armCommand(1, value)} />
+          <Button size="sm" variant="outline" disabled={!arm || arm.locked} onClick={() => armCommand(1, 0)}>设为 0°</Button>
+          <Button size="sm" variant="outline" disabled={!arm || arm.locked} onClick={() => armCommand(1, 45)}>设为 +45°</Button>
+          <Button size="sm" variant="outline" disabled={!arm || arm.locked} onClick={() => armCommand(2, 0)}>重置为 +45° 并清除分担</Button>
+        </div>
+      </PropertyRow>
+      <PropertyRow label={!arm || arm.primary ? '锁定并保存前臂校正' : '锁定当前角色前臂校正'}
+        description={!arm ? '等待识别角色，暂不可修改。' : arm.primary ? state.armNotice : !arm.bound ? '校正会在该角色绑定动作后生效。' : undefined}>
+        <Checkbox aria-label="锁定前臂校正" disabled={!arm} checked={arm?.locked ?? false} onCheckedChange={value => armCommand(3, value === true ? 1 : 0)} />
+      </PropertyRow>
     </PropertySection>
   )
 }
@@ -146,6 +145,13 @@ export function ForkPropNodes({ state, command }: {
 
 export function ForkCameraOptions({ state, command }: { state: ForkState; command: ForkCommand }) {
   return <>
+    {state.photographyLighting && (
+      <PropertyRow label="关闭景深" description={state.disablePhotographyDof && !state.photographyDofAvailable
+        ? '摄影景深接口当前不可用' : '关闭摄影原相机的景深效果'}>
+        <Checkbox aria-label="关闭景深" checked={state.disablePhotographyDof === true}
+          onCheckedChange={value => void command('photography.disableDof', { value: value === true })} />
+      </PropertyRow>
+    )}
     <PropertyRow label="镜头随主角色朝向">
       <Checkbox aria-label="镜头随主角色朝向" checked={state.followYaw}
         onCheckedChange={value => void command('camera.followYaw', { value: value === true })} />

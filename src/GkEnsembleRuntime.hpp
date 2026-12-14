@@ -411,6 +411,9 @@ namespace GakuMotion
 				player.controller.facialWeights = primary.controller.facialWeights;
 				player.controller.rebaseLiveMotionStart = primary.controller.rebaseLiveMotionStart;
 				player.controller.auxDriveMode = primary.controller.auxDriveMode;
+				player.controller.forearmHContinuity = primary.controller.forearmHContinuity;
+				player.controller.wristHelperContinuity = primary.controller.wristHelperContinuity;
+				player.controller.SetSourceMatchedGrounding(primary.controller.sourceMatchedGrounding);
 				player.currentTime = (std::max)(0.0f, primary.currentTime - follower.offsetSeconds);
 				player.Tick(0.0f, actor, animator, director, false);
 				follower.active = player.controller.bindings.find(actor) != player.controller.bindings.end();

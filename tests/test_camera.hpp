@@ -293,6 +293,19 @@ static void TestCameraController(const std::string& repoRoot)
 		anchored.Tick(true, 0, .016f, actor, 0, 90);
 		Check(std::fabs(actual.position.x-beforeYawPosition.x) < 1e-5f && QuatNear(actual.rotation, beforeYawRotation),
 		      "disabling facing sync restores the original composition");
+		const Vector3 placement{.4f, .23f, -.62f};
+		const auto previousPose = anchored.fnActorPose;
+		anchored.fnActorPose = [](void*, Vector3& p, Quaternion& q, Vector3& hip) {
+			p = placementAnchor; hip = placedHips;
+			q = Quaternion::FromEulerDegreesXYZ(0, 90, 0);
+			return true;
+		};
+		anchored.Tick(true, 0, .016f, actor, 0, -25, {}, nullptr, &placement);
+		const auto expectedStage = placementAnchor - placement + yaw90.Rotate(local.position);
+		Check(Near(actual.position.x, expectedStage.x) && Near(actual.position.z, expectedStage.z) &&
+		      Near(actual.position.y, expectedStage.y) && QuatNear(actual.rotation, yaw90 * beforeYawRotation),
+		      "formation reads late stage rotation and excludes individual placement");
+		anchored.fnActorPose = previousPose;
 		anchored.settings.vmdRangeScale = 0.5f;
 		anchored.Tick(true, 0, .016f, actor);
 		Check(Near(actual.position.x, beforeYawPosition.x) && Near(actual.position.y, beforeYawPosition.y) &&

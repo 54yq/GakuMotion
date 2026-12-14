@@ -291,12 +291,20 @@ namespace CameraBridge
 	using DofRender = bool (*)(void*, void*, void*, void*, void*, void*);
 	inline DofRender originalDofRender = nullptr;
 	inline std::atomic_bool independentDofDisabled{false};
+	inline std::atomic<void*> photographyDofCamera{nullptr};
+	inline std::atomic<int> dofCameraOffset{-1};
 	inline std::atomic<uint64_t> dofRenderCalls{0}, dofRenderSkipped{0};
 	inline bool dofRenderInstalled = false, dofRenderAttempted = false;
 	inline bool InstallIndependentDof();
 	inline bool DofRenderDetour(void* self, void* cmd, void* source, void* destination, void* cameraData, void* method)
 	{
-		const bool disabled = independentDofDisabled.load(std::memory_order_acquire) &&
+		auto* photo = photographyDofCamera.load(std::memory_order_acquire);
+		const int offset = dofCameraOffset.load(std::memory_order_acquire);
+		void* rendered = nullptr;
+		if (photo && cameraData && offset >= 0)
+			std::memcpy(&rendered, static_cast<const char*>(cameraData) + offset, sizeof(rendered));
+		const bool disabled = (independentDofDisabled.load(std::memory_order_acquire) ||
+			(photo && rendered == photo)) &&
 			GakuMotion::Core::Instance().injectionPolicy.Read().captureDepth == 0;
 		dofRenderCalls.fetch_add(1, std::memory_order_relaxed);
 		if (disabled) dofRenderSkipped.fetch_add(1, std::memory_order_relaxed);
@@ -715,7 +723,7 @@ namespace CameraBridge
 
 	inline void WritePhotographyDoFFocalPoint(float focalDistance)
 	{
-		if (!std::isfinite(focalDistance) || focalDistance <= 0.05f) return;
+		if (!std::isfinite(focalDistance) || focalDistance <= 0.f) return;
 		ResolvePhotographyFocusController();
 
 		if (trackedModel && modelSetFocalPointMethod && g_faceRuntime.invoke)
@@ -880,47 +888,20 @@ namespace CameraBridge
 		// Drive active Cinemachine Virtual Camera Lens with VMD FOV
 		WriteVirtualCamerasFov(camera, frame.fov);
 
-		// Drive Photography DoF Focal Point from VMD camera distance
-		float focalDistance = 0.0f;
-		if ((frame.flags & 1u) == 0 && std::isfinite(frame.fov) && frame.fov > 1.0f && frame.fov < 179.0f)
-		{
-			constexpr float kPi = 3.14159265358979323846f;
-			float tanHalfFov = std::tan(frame.fov * (kPi / 360.0f));
-			if (tanHalfFov > 1e-4f && frame.orthographicSize > 0.0015f)
-			{
-				focalDistance = frame.orthographicSize / tanHalfFov;
-			}
-		}
-
-		// Fallback to Euclidean distance to actor if distance is ~0.0 or unavailable (e.g. SOS camera)
-		if (focalDistance < 0.2f)
-		{
-			auto& ctrl = Controller();
-			if (ctrl.actor && ctrl.fnActorPose)
-			{
-				GakuMotion::Vector3 actorPos, hips;
-				GakuMotion::Quaternion actorRot;
-				if (ctrl.fnActorPose(ctrl.actor, actorPos, actorRot, hips))
-				{
-					if (GakuMotion::Core::Instance().liveTakeoverActive)
-					{
-						const GakuMotion::Vector3 delta = hips - frame.position;
-						const GakuMotion::Vector3 forward = frame.rotation.Normalized().Rotate({0,0,1});
-						focalDistance = delta.x*forward.x + delta.y*forward.y + delta.z*forward.z;
-					}
-					else
-					{
-						const GakuMotion::Vector3 delta = frame.position - actorPos;
-						focalDistance = std::sqrt(delta.x*delta.x + delta.y*delta.y + delta.z*delta.z);
-					}
-				}
-			}
-		}
-
 		auto& liveCore = GakuMotion::Core::Instance();
 		if (liveCore.liveTakeoverActive) TraceCameraFocus(camera);
-		else if (focalDistance >= 0.2f && focalDistance <= 50.0f)
-			WritePhotographyDoFFocalPoint(focalDistance);
+		else if (!liveCore.disablePhotographyDof)
+		{
+			auto& ctrl = Controller();
+			GakuMotion::Vector3 head{};
+			if (ctrl.actor && ctrl.fnFollowTarget &&
+				ctrl.fnFollowTarget(ctrl.actor, GakuMotion::CameraFollowTarget::Head, head))
+			{
+				const auto delta = head - frame.position;
+				const auto forward = frame.rotation.Normalized().Rotate({0, 0, 1});
+				WritePhotographyDoFFocalPoint(delta.x * forward.x + delta.y * forward.y + delta.z * forward.z);
+			}
+		}
 	}
 
 	inline void WriteOverridesOnly(void* camera, void*, const GakuMotion::CameraFrame& frame)
@@ -1128,6 +1109,18 @@ namespace CameraBridge
 		void* rt = FindClass("Unity.RenderPipelines.Core.Runtime.dll", "UnityEngine.Rendering", "RTHandle");
 		void* cameraData = FindClass("Unity.RenderPipelines.Universal.Runtime.dll", "UnityEngine.Rendering.Universal", "CameraData");
 		if (!pass || !cmd || !rt || !cameraData) return false;
+		auto* cameraClass = FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Camera");
+		auto* cameraField = api.field ? api.field(cameraData, "camera") : nullptr;
+		auto* cameraType = cameraField && api.fieldType ? api.fieldType(cameraField) : nullptr;
+		if (cameraClass && cameraType && api.method.classFromType && api.method.classFromType(cameraType) == cameraClass &&
+			api.fieldFlags && !(api.fieldFlags(cameraField) & 0x10) && api.fieldOffset && api.valueSize)
+		{
+			uint32_t alignment = 0;
+			const int size = api.valueSize(cameraData, &alignment);
+			const int offset = api.fieldOffset(cameraField) - static_cast<int>(2 * sizeof(void*));
+			if (offset >= 0 && size >= static_cast<int>(sizeof(void*)) && offset <= size - static_cast<int>(sizeof(void*)))
+				dofCameraOffset.store(offset, std::memory_order_release);
+		}
 		const void* method = api.method.Find(pass, "DoVLDOF", false, {0x02},
 			{{0x12, cmd}, {0x12, rt}, {0x12, rt}, {0x11, cameraData, true}});
 		void* target = method ? GroundShadowProbeBootstrap::MethodPointer(method) : nullptr;
@@ -1704,9 +1697,11 @@ namespace CameraBridge
 				if (!OnUnityThread()) return;
 				std::lock_guard<std::recursive_mutex> stateLock(GakuMotion::Core::Instance().stateMutex);
 				Controller().BeforeRender(camera);
-				if (projectionBegin) projectionBegin(camera);
-				if (stageLightingCamera) stageLightingCamera(camera);
-				if (secondaryPoseBegin) secondaryPoseBegin(camera);
+				if (!GakuMotion::render_events::observer.Active()) {
+                    if (projectionBegin) projectionBegin(camera);
+                    if (secondaryPoseBegin) secondaryPoseBegin(camera);
+                }
+                if (stageLightingCamera) stageLightingCamera(camera);
 			};
 			const auto reg = GakuMotion::host::cameraAuthority.registerProvider(
 				GakuMotion::host::cameraAuthority.context, &callbacks);

@@ -84,14 +84,6 @@ function ExperimentsTab() {
             />
             腰部支撑
           </label>
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox
-              checked={settings.beforeQuartz}
-              disabled={!supports('experiments.set')}
-              onCheckedChange={(checked) => void motionStore.setExperiment({ beforeQuartz: checked === true })}
-            />
-            BeforeQuartz
-          </label>
           <div className="space-y-1 pt-1">
             <label className="flex items-center gap-2 text-sm">
               <Checkbox

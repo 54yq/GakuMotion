@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 
 #include "GkMotionData.hpp"
 #include "GkLog.hpp"
@@ -8,6 +9,7 @@
 #include "GkRootHeightCalibration.hpp"
 #include "GkBoneOverride.hpp"   // 全身骨骼旋转「自定义编辑」覆盖层
 #include "GkAuxChannelModel.hpp"  // 辅助骨驱动模型：全部系数由实机录制标定（Plan A）
+#include "GkForearmAuxContinuity.hpp"
 #include "GkWaistSupport.hpp"
 #include <unordered_map>
 #include <vector>
@@ -249,6 +251,7 @@ namespace GakuMotion
 		float groundLift{0.0f};
 		float bindGroundLift{0.0f};
 		float calibratedRootHeight{0.0f};
+		std::vector<float> compensatedRootY;
 		bool clipGroundAnchored{false};
 		bool clipBindingDirty{false};
 		float lastGeometryProbeTime{-99.0f};
@@ -305,6 +308,7 @@ namespace GakuMotion
 			groundLift = 0.0f;
 			bindGroundLift = 0.0f;
 			calibratedRootHeight = 0.0f;
+			compensatedRootY.clear();
 			clipGroundAnchored = false;
 			clipBindingDirty = false;
 			lastGeometryProbeTime = -99.0f;
@@ -338,11 +342,53 @@ namespace GakuMotion
 		}
 	};
 
+	// Stored by scene token. Never transfer a rest pose to a replacement rig.
+	struct SceneRestPose
+	{
+		void* actor{};
+		void* root{};
+		void* animator{};
+		Vector3 hips{};
+		float lift{};
+		struct Bone { void* transform; Quaternion world, local; };
+		std::unordered_map<uint16_t, Bone> bones;
+
+		void CaptureOrReuse(IdolBoneBinding& b)
+		{
+			if (!b.actor || !b.rootTransform || !b.boundBoneCount) return;
+			if (actor != b.actor || root != b.rootTransform || animator != b.cachedAnimator)
+			{
+				actor = b.actor;
+				root = b.rootTransform;
+				animator = b.cachedAnimator;
+				hips = b.restRootPos;
+				lift = b.groundLift;
+				bones.clear();
+			}
+			b.restRootPos = hips;
+			b.groundLift = lift;
+			for (size_t i = 0; i < b.boneHids.size() && i < b.boneTransforms.size() &&
+			     i < b.restRotations.size() && i < b.restLocals.size(); ++i)
+			{
+				if (!b.boneTransforms[i]) continue;
+				auto& bone = bones[b.boneHids[i]];
+				if (bone.transform != b.boneTransforms[i])
+					bone = {b.boneTransforms[i], b.restRotations[i], b.restLocals[i]};
+				else
+				{
+					b.restRotations[i] = bone.world;
+					b.restLocals[i] = bone.local;
+				}
+			}
+		}
+	};
+
 	class IdolController
 	{
 	public:
 		std::unordered_map<void*, IdolBoneBinding> bindings;
 		IdolBoneBinding currentBinding;
+		std::shared_ptr<SceneRestPose> sceneRestPose;
 
 		// Records only completed original-pose Foot writes. A consumer clears the
 		// actor/mask before Tick and must not infer freshness from clip time alone.
@@ -675,6 +721,8 @@ namespace GakuMotion
 		// 实机靶向对照组：辅助骨驱动模式（详见 AuxDriveMode 注释）
 		// 由 control.json (`aux.mode`) 声明式驱动，或由热键 F8 现场循环切换。
 		int auxDriveMode{kAuxNormal};
+		bool forearmHContinuity{true};
+		bool wristHelperContinuity{true};
 		float wristTwistShare{0.0f}; // Opt-in: move hand-axis twist to the forearm while preserving hand world pose.
 		float forearmAxisAdjustmentDeg{0.0f}; // Fixed-axis experiment, independent of the wrist rotation.
 		bool wristDiagnosticPending{false};
@@ -813,7 +861,18 @@ namespace GakuMotion
 					srcValid[hid] = true;
 				}
 
-				float angleDeg = aux_model::EvaluateAuxAngleDeg(m, srcLocal[hid]);
+				float angleDeg;
+				if (forearmHContinuity && aux_model::IsForearmBendSupport(m))
+					angleDeg = aux_model::EvaluateForearmBendSupport(m, srcLocal[hid]);
+				else if (wristHelperContinuity && (hid == 17 || hid == 18) &&
+				         m.kind == aux_model::AuxModelKind::kTwistExact && m.sourceAxis == 0 && m.auxAxis == 0)
+				{
+					// The hand drives ForeArm_Roll_H and Hand_H around X. Project
+					// the same half-turn envelope on X, leaving both main bones intact.
+					const auto& q = srcLocal[hid];
+					angleDeg = aux_model::EvaluateForearmBendSupport(m, Quaternion(q.y, q.x, q.z, q.w));
+				}
+				else angleDeg = aux_model::EvaluateAuxAngleDeg(m, srcLocal[hid]);
 				// 模型是在一支完整舞曲的旋转流形上标定的，超出范围时钳到训练域附近，
 				// 避免多项式在未见姿态上的自由外插。
 				if (angleDeg > 180.0f) angleDeg = 180.0f;
@@ -878,6 +937,14 @@ namespace GakuMotion
 			currentBinding.clipBindingDirty = true;
 		}
 
+		bool sourceMatchedGrounding{false};
+		void SetSourceMatchedGrounding(bool enabled)
+		{
+			if (sourceMatchedGrounding == enabled) return;
+			sourceMatchedGrounding = enabled;
+			InvalidateClipBindings();
+		}
+
 		RootHeightCalibration rootHeightCalibration;
 		bool rootHeightCalibrationEnabled{true};
 
@@ -899,6 +966,7 @@ namespace GakuMotion
 		{
 			b.groundLift = b.bindGroundLift;
 			b.calibratedRootHeight = 0.0f;
+			b.compensatedRootY.clear();
 			b.clipGroundAnchored = false;
 			if (clip.version >= 2 &&
 				b.actorTransform && fnGetLocalPosition)
@@ -915,15 +983,23 @@ namespace GakuMotion
 					present[hid] = true;
 				}
 				float lift = 0.0f;
-				b.clipGroundAnchored = ComputeClipGroundLift(clip, offsets, present, lift);
+				// Explicit opt-in only. Never stack the RC4 sole offsets on a calibrated track.
+				b.calibratedRootHeight = rootHeightCalibration.Match(offsets, present);
+				const bool matched = sourceMatchedGrounding && !rootHeightCalibration.enabled &&
+					ComputeSourceMatchedRootY(clip, offsets, present, b.compensatedRootY, lift,
+					                          kDefaultFootSoleClearanceM, kDefaultToeSoleClearanceM);
+				b.clipGroundAnchored = matched || ComputeClipGroundLift(clip, offsets, present, lift);
 				if (b.clipGroundAnchored)
 				{
 					b.groundLift = lift;
-					b.calibratedRootHeight = rootHeightCalibration.Match(offsets, present);
+				}
+				else
+				{
+					b.calibratedRootHeight = 0.0f;
 				}
 				GM_DEBUG(
-					"[GakuMotion][GroundAnchor] actor=%p version=%u valid=%d lift=%.4f (foot/toe markers; actor pivot floor)",
-					b.actor, clip.version, int(b.clipGroundAnchored), b.groundLift);
+					"[GakuMotion][GroundAnchor] actor=%p version=%u valid=%d sourceMatched=%d lift=%.4f (foot/toe markers; actor pivot floor)",
+					b.actor, clip.version, int(b.clipGroundAnchored), int(matched), b.groundLift);
 			}
 		}
 
@@ -1339,6 +1415,7 @@ namespace GakuMotion
 			}
 
 			b.boundBoneCount = boundCount;
+			if (sceneRestPose) sceneRestPose->CaptureOrReuse(b);
 
 			b.bindGroundLift = b.groundLift;
 			UpdateClipGroundAnchor(b, clip);
@@ -2243,6 +2320,15 @@ namespace GakuMotion
 			// it never enters the captured rest pose or clip's movement stream.
 			if (b.rootTransform)
 			{
+				if (b.compensatedRootY.size() == clip.total_frames && clip.total_frames > 0 &&
+					std::isfinite(currentTimeSeconds) && std::isfinite(clip.fps) && clip.fps > 0.0f)
+				{
+					const size_t last = clip.total_frames - 1;
+					const float frame = std::clamp(currentTimeSeconds * clip.fps, 0.0f, static_cast<float>(last));
+					const size_t i = static_cast<size_t>(frame);
+					const float a = b.compensatedRootY[i], z = b.compensatedRootY[(std::min)(i + 1, last)];
+					vmdRootPos.y = a + (z - a) * (frame - static_cast<float>(i));
+				}
 				Vector3 localTarget(
 					b.restRootPos.x + vmdRootPos.x,
 					(b.clipGroundAnchored ? 0.0f : b.restRootPos.y) + vmdRootPos.y + b.groundLift +
@@ -2259,7 +2345,9 @@ namespace GakuMotion
 				Vector3 yawTravelAdjustment{};
 				if (initialYawDegrees != 0.0f && !clip.root_positions.empty())
 				{
-					const Vector3 worldTravel = curActorRot.Rotate(vmdRootPos - clip.root_positions.front());
+					Vector3 start = clip.root_positions.front();
+					if (!b.compensatedRootY.empty()) start.y = b.compensatedRootY.front();
+					const Vector3 worldTravel = curActorRot.Rotate(vmdRootPos - start);
 					yawTravelAdjustment = placementYaw.Rotate(worldTravel) - worldTravel;
 				}
 				Vector3 worldTarget = curActorPos + curActorRot.Rotate(localTarget) + initialPositionOffset + yawTravelAdjustment;
@@ -3575,7 +3663,7 @@ namespace GakuMotion
 		// single-character scenes. The plugin sets it when the user picks a target.
 		void* targetActor{nullptr};
 
-		void SetTargetActor(void* a) { targetActor = a; }
+		void SetTargetActor(void* a) { if (targetActor != a) sceneRestPose.reset(); targetActor = a; }
 		bool IsTargetActor(void* a) const { return targetActor == nullptr || targetActor == a; }
 
 		// A/B switch for Animator.Rebind() at bind time. See the comment at the call

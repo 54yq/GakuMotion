@@ -1,4 +1,5 @@
-#include "GkSceneActors.hpp"
+#include "GakuMotion.hpp"
+namespace GakuMotion::Log { void Write(Level, const char*, ...) {} }
 #include <unordered_map>
 #include <array>
 #include <cstdint>
@@ -7,10 +8,6 @@
 #include <cstring>
 #include <initializer_list>
 struct FakeActor { int id; bool visible; bool alive=true; int writes=0; bool failWrite=false; };
-namespace GakuMotion { struct Core {
- SceneActorRegistry sceneActorRegistry; std::unordered_map<uint64_t,bool> actorModelHidden; std::string ensembleNotice;
- static Core& Instance(){static Core core;return core;}
-}; }
 struct FakeOwner { int sceneHandle{7}; bool Valid() const{return true;} } g_sceneOwner;
 int g_currentSceneHandle=7;
 namespace CameraBridge { bool IsAlive(void* p){return static_cast<FakeActor*>(p)->alive;} }

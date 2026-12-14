@@ -26,7 +26,7 @@ const PANEL_SHORTCUTS: Array<[string, string]> = [
   ['Ctrl + K 或 /', '聚焦曲库搜索框'],
 ]
 
-export function SettingsPage() {
+export function SettingsPage({ primaryPhysics }: { primaryPhysics?: string } = {}) {
   const transportLayout = useTransportLayout()
   const physicsBackend = useMotionStore((state) => state.physicsBackend)
   const developerMode = useMotionStore((state) => state.developerMode)
@@ -71,8 +71,8 @@ export function SettingsPage() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {PHYSICS_BACKENDS.map((label, index) => (
-                <SelectItem key={label} value={String(index)}>
+              {PHYSICS_BACKENDS.map(({ label, value }) => (
+                <SelectItem key={value} value={String(value)}>
                   {label}
                 </SelectItem>
               ))}
@@ -80,14 +80,14 @@ export function SettingsPage() {
           </Select>
         </PropertyRow>
 
+        {primaryPhysics && (
+          <PropertyRow label="主角色当前物理">
+            <span role="status" className="text-xs">{primaryPhysics}</span>
+          </PropertyRow>
+        )}
         {physicsBackend === 2 && (
           <div className="bg-warning/10 px-3.5 py-2 text-xs text-warning">
-            已选择原生物理实验；原生接口不可用时回退到内建物理。选择后端不代表原生物理已实际运行。
-          </div>
-        )}
-        {physicsBackend === 1 && (
-          <div className="bg-muted/35 px-3.5 py-2 text-xs text-muted-foreground">
-            内建弹簧骨为保底方案，不包含官方碰撞模型。
+            已选择原生物理实验；原生接口不可用时停止物理注入。选择后端不代表原生物理已实际运行。
           </div>
         )}
       </PropertySection>

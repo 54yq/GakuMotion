@@ -1,7 +1,7 @@
 #pragma once
 #include "GkLiveIndependentGraphProbe.hpp"
 // Included inside the plugin's anonymous namespace. Read-only snapshots on the
-// Unity thread; no Animator/graph mutations or cached managed instances.
+// Unity thread unless an explicit photography clip lease is supplied.
 namespace LiveAnimatorProbe
 {
 	inline const void *speedMethod = nullptr, *graphMethod = nullptr, *graphValidMethod = nullptr, *graphPlayingMethod = nullptr, *graphModeMethod = nullptr;
@@ -35,7 +35,7 @@ namespace LiveAnimatorProbe
 	// The actor's physics job is inserted into VL.Animation's separately owned
 	// graph. Animator.playableGraph alone does not describe this graph. Resolve
 	// the component and player afresh, without retaining scene objects or writes.
-	inline void SampleActorGraph(void* actor, int phase, int clockSlot = 0, LiveDynamicFollowerClock* followerClock = nullptr, uint64_t spectatorToken = 0)
+	inline void SampleActorGraph(void* actor, int phase, int clockSlot = 0, LiveDynamicFollowerClock* followerClock = nullptr, uint64_t spectatorToken = 0, PhotographyClips* photo = nullptr, double now = 0, bool* parked = nullptr)
 	{
 		if (!actor || !g_getComponentInChildrenNative || !il2cpp_class_get_type ||
 			!il2cpp_type_get_object || !il2cpp_class_get_parent || !g_faceRuntime.objectClass ||
@@ -137,6 +137,15 @@ namespace LiveAnimatorProbe
 								if (!e && target) targetMatches = target == HelperGetActorAnimator(actor) ? 1 : 0; }
 						}
 					}
+					if (photo && parked && phase < 0 && playing == 1 && mode == 1 && targetMatches == 1)
+						{
+                            if (photo->capture) {
+                                photo->sourceClass=graphClass;
+                                photo->sourcePlayer=player;
+                                std::memcpy(photo->source.data(),graph,16);
+                                *parked=true;
+                            } else *parked = photo->Update(graph, graphClass, actor, now);
+                        }
 					if (phase>=0 && !spectatorToken) {
 						alignas(16) std::array<unsigned char, 16> actorGraph{};
 						std::memcpy(actorGraph.data(), graph, actorGraph.size());
@@ -163,7 +172,7 @@ namespace LiveAnimatorProbe
 			observedPlayer = reinterpret_cast<uintptr_t>(player); observedActor = reinterpret_cast<uintptr_t>(actor);
 			observedOwner = currentCore.liveOwnerToken; observedScene = currentCore.liveOwnerScene;
 		}
-		g_hostContext.logInfo("[GakuMotion][LiveActorGraph] phase=%d component_class=%d component=%d player_base=%d player=%d compatible=%d getter=%d valid=%d playing=%d update_mode=%d outputs=%d actor_target=%d",
+		if (!photo && g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][LiveActorGraph] phase=%d component_class=%d component=%d player_base=%d player=%d compatible=%d getter=%d valid=%d playing=%d update_mode=%d outputs=%d actor_target=%d",
 			phase, int(componentClass != nullptr), int(component != nullptr), int(playerBase != nullptr), int(player != nullptr),
 			int(isPlayer), int(getGraph != nullptr), valid, playing, mode, outputs, targetMatches);
 		auto& core = GakuMotion::Core::Instance();

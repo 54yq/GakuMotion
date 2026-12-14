@@ -65,7 +65,7 @@ import {
   validateStudio,
 } from './validation'
 
-export type MotionPage = 'library' | 'motion' | 'camera' | 'stage' | 'external-stage' | 'settings' | 'developer'
+export type MotionPage = 'library' | 'motion' | 'camera' | 'stage' | 'settings' | 'developer'
 
 export type LibraryFilter = 'all' | 'camera' | 'audio' | 'facial' | 'motionOnly'
 export type LibrarySort = 'default' | 'title' | 'durationDesc' | 'durationAsc'
@@ -285,7 +285,6 @@ function normalizeExperimentsState(raw: unknown): ExperimentsState {
         DEFAULT_EXPERIMENT_SETTINGS.mikuFitAllowUnverified,
       ),
       waistSupport: asBool(s.waistSupport, DEFAULT_EXPERIMENT_SETTINGS.waistSupport),
-      beforeQuartz: asBool(s.beforeQuartz, DEFAULT_EXPERIMENT_SETTINGS.beforeQuartz),
       muteNativeSoundEffects: asBool(
         s.muteNativeSoundEffects,
         DEFAULT_EXPERIMENT_SETTINGS.muteNativeSoundEffects,

@@ -53,17 +53,17 @@ namespace ActorModelVisibility
         }
         if (ok) {
             core.actorModelHidden.clear();
-            core.stageHiddenActorModels.clear();
+            core.unboundHiddenActorModels.clear();
         }
         return ok;
     }
     inline void Abandon() {
         for (auto& item : saved) Release(item.second);
         saved.clear();
-        GakuMotion::Core::Instance().stageHiddenActorModels.clear();
+        GakuMotion::Core::Instance().unboundHiddenActorModels.clear();
     }
     inline void AbandonActor(uint64_t token) {
-        GakuMotion::Core::Instance().stageHiddenActorModels.erase(token);
+        GakuMotion::Core::Instance().unboundHiddenActorModels.erase(token);
         const auto it = saved.find(token);
         if (it == saved.end()) return;
         Release(it->second);
@@ -114,50 +114,43 @@ namespace ActorModelVisibility
         return true;
     }
 
-    inline void UpdateMeniStage(GakuMotion::Core& core, bool active, bool firstEnabled, bool secondEnabled)
+
+    inline void UpdateUnboundPhotography(GakuMotion::Core& core, bool photography)
     {
-        const float frame = GakuMotion::stage_prop_timeline::FrameAtTime(core.player.AppliedMotionSourceTime());
-        const bool playingMeni = active && core.player.meniSourceMotion &&
-            core.player.state != GakuMotion::PlaybackState::Stopped;
-        const auto epoch = core.sceneActorRegistry.Epoch();
+        auto& registry = core.sceneActorRegistry;
+        auto& hidden = core.unboundHiddenActorModels;
+        const auto epoch = registry.Epoch();
+        const auto* primary = registry.Find(core.player.controller.targetActor);
         const auto& followers = core.ensemble.Followers();
-        const auto matches = [&](const auto& follower) {
-            if (!playingMeni || !follower.player || !follower.player->controller.targetActor ||
-                core.sceneActorRegistry.Resolve(follower.actorToken, epoch) != follower.player->controller.targetActor)
-                return false;
-
-            // These are the model display keys from the corresponding Meni source VMDs.
-            const bool place07Or08 = follower.motionKey == "cutt_son1156_Place07" ||
-                follower.motionKey == "cutt_son1156_Place08";
-            const bool place10 = follower.motionKey == "cutt_son1156_Place10";
-            const bool first = firstEnabled && ((place07Or08 && frame >= 1353.f && frame < 1700.f) ||
-                (place10 && frame >= 1000.f && frame < 1730.f));
-            const bool second = secondEnabled && (place07Or08 || place10) && frame >= 3368.f && frame < 3451.f;
-            return first || second;
+        bool primaryVisible = false;
+        const bool playing = photography && core.hideUnboundPhotographyActors && primary &&
+            core.player.clip.total_frames && core.player.state != GakuMotion::PlaybackState::Stopped &&
+            CameraBridge::IsAlive(primary->actor) &&
+            !core.actorModelHidden.contains(primary->token) &&
+            ((Read(primary->actor, primaryVisible) && primaryVisible) || hidden.contains(primary->token));
+        const auto isBound = [&](uint64_t token) {
+            return (primary && primary->token == token) ||
+                std::any_of(followers.begin(), followers.end(), [&](const auto& follower) {
+                    return follower.player && follower.actorToken == token && registry.Resolve(token, epoch);
+                });
         };
-
-        auto& hidden = core.stageHiddenActorModels;
         for (auto it = hidden.begin(); it != hidden.end();) {
             const auto token = *it;
-            const auto stillHidden = std::any_of(followers.begin(), followers.end(), [&](const auto& follower) {
-                return follower.actorToken == token && matches(follower);
-            });
-            if (stillHidden) { ++it; continue; }
-            if (!core.sceneActorRegistry.Resolve(token, epoch)) {
+            if (playing && !isBound(token)) { ++it; continue; }
+            if (!registry.Resolve(token, epoch)) {
                 AbandonActor(token);
                 it = hidden.begin();
-            } else if (core.actorModelHidden.contains(token) || Apply(token, epoch, false)) {
+            } else if (core.actorModelHidden.contains(token) ||
+                       Apply(token, epoch, false)) {
                 it = hidden.erase(it);
             } else {
                 ++it;
             }
         }
-
-        if (!playingMeni) return;
-        for (const auto& follower : followers) {
-            if (matches(follower) && !hidden.contains(follower.actorToken) &&
-                Apply(follower.actorToken, epoch, true))
-                hidden.insert(follower.actorToken);
+        if (!playing || (!primaryVisible && (!Read(primary->actor, primaryVisible) || !primaryVisible))) return;
+        for (const auto& entry : registry.Entries()) {
+            if (!isBound(entry.token) && !hidden.contains(entry.token) && Apply(entry.token, epoch, true))
+                hidden.insert(entry.token);
         }
     }
 }

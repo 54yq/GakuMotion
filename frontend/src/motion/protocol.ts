@@ -359,7 +359,6 @@ export interface ExperimentSettings {
   mikuEyeFit: boolean
   mikuFitAllowUnverified: boolean
   waistSupport: boolean
-  beforeQuartz: boolean
   muteNativeSoundEffects: boolean
 }
 
@@ -540,37 +539,9 @@ export interface ForkFollower {
 }
 
 export interface ForkState {
-  externalStageEnabled?: boolean
-  externalStageStatus?: number
-  externalStageTime?: number
-  externalStageDuration?: number
-  externalStagePlaying?: boolean
-  externalStageFollow?: boolean
-  externalStageActorHeight?: number
-  externalStageLocateResult?: number
-  externalStageActorAmbient?: boolean
-  externalStageActorAmbientStrength?: number
-  externalStageGroundOverlay?: boolean
-  externalStageContactShadows?: boolean
-  externalStageVisibilityFirst?: boolean
-  externalStageVisibilitySecond?: boolean
-  externalStageShadowSize?: number
-  externalStageGrade?: boolean
-  externalStageGradeColor?: number
-  externalStageGradeStrength?: number
-  externalStageSelection?: string
-  externalStagePackages?: string[]
-  externalStageCues?: StagePropCue[]
-  sourcePropTrial?: {
-    active: boolean
-    frame: number
-    cues: { prop: number; place: number; left: boolean; first: number; last: number; current: boolean; applied: boolean }[]
-  }
-  externalStagePropSamples?: ({ frame: number; position: Vector3; rotation?: Vector3 } | null)[]
-  externalStagePropStart?: number
-  externalStagePropEnd?: number
-  externalStageHeldProp?: number
-  externalStageLeftHand?: boolean
+  disablePhotographyDof?: boolean
+  photographyDofAvailable?: boolean
+  hideUnboundPhotographyActors?: boolean
   session: number
   owner: number
   epoch: number
@@ -612,7 +583,6 @@ export interface ForkState {
   fixedActorLighting?: boolean
   photographyLighting?: boolean
   photographyLightingAvailable?: boolean
-  photographyLightingFollowsStage?: boolean
   photographyFixedActorLighting?: boolean
   actorLightingStyle?: { key: Vector3; fill: Vector3; rim: Vector3; weight: number; keyAngle?: Vector3; rimAngle?: Vector3 }
   actorLightingStrengths?: { key: number; fill: number; rim: number }
@@ -778,7 +748,7 @@ export const ENSEMBLE_PLAY_MODES = ['演出一次', '整场循环'] as const
 export const PLAYBACK_SPEEDS = [0.1, 0.2, 0.5, 0.8, 1.0, 1.2, 1.5, 2.0, 3.0] as const
 export const CAMERA_MODES = ['游戏', 'VMD', '跟随', '注视'] as const
 export const CAMERA_QUICK_MODES = ['镜头: 游戏', '镜头: VMD', '镜头: 跟随', '镜头: 注视'] as const
-export const PHYSICS_BACKENDS = ['关闭', '内建物理', '原生物理（默认，实验性）'] as const
+export const PHYSICS_BACKENDS = [{ value: 0, label: '关闭' }, { value: 2, label: '原生物理（默认，实验性）' }] as const
 export const CAMERA_FOLLOW_TARGETS = ['髋部', '胸部', '头部'] as const
 
 export const DEFAULT_CAMERA_SETTINGS: CameraSettings = {
@@ -945,7 +915,6 @@ export const DEFAULT_EXPERIMENT_SETTINGS: ExperimentSettings = {
   mikuEyeFit: true,
   mikuFitAllowUnverified: false,
   waistSupport: true,
-  beforeQuartz: false,
   muteNativeSoundEffects: true,
 }
 
@@ -1117,22 +1086,4 @@ export function symmetricalHid(hid: number): number {
   if (hid >= 24 && hid <= 38) return hid + 15
   if (hid >= 39 && hid <= 53) return hid - 15
   return -1
-}
-
-export type StagePropCue = {
-  prop: number
-  place: number
-  left: boolean
-  first: number
-  last: number
-  position: { x: number; y: number; z: number }
-  rotation: Vector3
-  anchor?: number
-  movement?: number
-  bone?: number
-  blendFrames?: number
-  endPosition?: Vector3
-  endRotation?: Vector3
-  arcHeight?: number
-  hideAfter?: boolean
 }

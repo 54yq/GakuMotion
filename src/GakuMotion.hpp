@@ -4,6 +4,8 @@
 #include "GkLog.hpp"
 #include "GkIdolController.hpp"
 #include "GkMotionPlayer.hpp"
+#include "GkSoleIk.hpp"
+#include "GkSoleContactRig.hpp"
 #include "GkEnsembleRuntime.hpp"
 #include "GkNumberedMotion.hpp"
 #include "GkFolderLibrary.hpp"
@@ -18,7 +20,6 @@
 #include "GkLiveObservation.hpp"
 #include "GkCaptureSafety.hpp"
 #include "GkStageLoadSettings.hpp"
-#include "GkStagePropTimeline.hpp"
 #include "GkDataLayout.hpp"
 #include "GkVisualHandoff.hpp"
 #include "GkCameraHandoff.hpp"
@@ -161,10 +162,6 @@ namespace GakuMotion
         bool photographyFixedActorLighting{};
         int photographyLightingScene{};
 
-        bool PhotographyLightingFollowsStage(bool builtin) const
-        {
-            return externalStageEnabled.load() && builtin && externalStageActorAmbient.load();
-        }
 		std::string fixedActorLightingNotice;
 		bool liveTakeoverFault{false};
 		uint64_t liveAlignmentLoggedSession{~uint64_t{0}}, liveAlignmentLoggedMotion{~uint64_t{0}};
@@ -204,10 +201,7 @@ namespace GakuMotion
 		bool (*fnBeforeInjection)(){nullptr};
 		bool ShouldDisableLiveDof() const
 		{
-			if (!liveTakeoverActive) return false;
-			return liveDepthOfFieldOverride < 0
-				? camera.settings.enabled && camera.settings.mode == CameraMode::Track
-				: liveDepthOfFieldOverride != 0;
+			return liveTakeoverActive && liveDepthOfFieldOverride != 0;
 		}
 
 		bool InjectionAllowed() const { return !enforceInjectionPolicy || injectionPolicy.CanInject(); }
@@ -392,10 +386,28 @@ namespace GakuMotion
 		void* experimentalSolePitchConsumedActor{nullptr}; // identity only, never dereferenced
 		bool solePitchSnapshotPending{false};
 		long long solePitchSnapshotCommandSeq{0};
-		long long burstTraceRequestedSeq{0}; // Consumed by the Unity main-thread plugin after physics dispatch.
 		std::string soleNotice;
 		void* soleObservedActor{nullptr};
 		uint64_t soleCalibrationGeneration{0};
+		bool sleeveCorrectionEnabled{true}, sleeveCorrectionAvailable{false};
+		static constexpr bool SoleIkDeveloperExperimentAvailable = true;
+		foot_ik::SolveFn fnSolveSoleIk{nullptr};
+		foot_ik::Settings experimentalSoleIk;
+		std::array<foot_ik::Trace, 2> soleIkTraces{};
+		void* soleIkActor{nullptr};
+		std::array<void*, 2> soleIkFeet{};
+		uint64_t soleIkMotionGeneration{}, soleIkSceneSession{}, soleIkPlaybackCalibration{};
+		foot_ik::ContactRig soleIkRig;
+		foot_ik::ContactPlan soleIkPlan;
+		std::array<std::vector<float>, 2> soleIkBlockedTimes;
+		Vector3 soleIkPlacementOffset;
+		float soleIkPlacementYaw{}, soleIkReachGuardSeconds{};
+		bool soleIkPlanAttempted{}, soleIkPlanReady{};
+		bool SoleIkReady() const;
+		void ClearSoleIk();
+		bool SetSoleIkSettings(const foot_ik::Settings& settings);
+		bool BuildSoleIkPlan(void* actor);
+		void ApplyExperimentalSoleIk(void* actor, uint64_t priorPoseSerial);
 		bool importBusy{false};
 		ImportProgressState importProgress;
 		ImportProgressState guiImportProgressSnapshot;
@@ -412,10 +424,6 @@ namespace GakuMotion
 		int (*fnPollCameraImport)(std::string&){nullptr};
 		// Fresh active actors in the admitted owner scene; managed reads stay on Unity thread.
 		std::vector<void*> sceneActors;
-		bool traceExternalStageCamera{false};
-		uint64_t cameraTraceMotion{0};
-		int cameraTraceSeek{-1};
-		bool cameraTracePaused{};
 		SceneActorRegistry sceneActorRegistry;
 		std::unordered_set<std::string> actorPropHidden;
 		bool CanControlActorProps() const
@@ -424,11 +432,15 @@ namespace GakuMotion
 				!visual_handoff::Requested() && !captureSuspended && !ensembleRestoreUnconfirmed;
 		}
 		std::unordered_map<uint64_t, bool> actorModelHidden;
-		std::unordered_set<uint64_t> stageHiddenActorModels;
+		std::unordered_set<uint64_t> unboundHiddenActorModels;
+		bool hideUnboundPhotographyActors = true;
+		bool disablePhotographyDof = true;
+		bool photographyDofAvailable = false;
 
 		bool IsActorModelHidden(uint64_t token) const
 		{
-			return actorModelHidden.contains(token) || stageHiddenActorModels.contains(token);
+			return actorModelHidden.contains(token) ||
+				unboundHiddenActorModels.contains(token);
 		}
 		bool (*fnApplyActorModelHidden)(uint64_t, uint64_t, bool){nullptr};
 		std::vector<GuiActorProp> actorProps;
@@ -490,18 +502,6 @@ namespace GakuMotion
 		std::string localRoot;
 		std::string motionsRoot;
 		std::string configRoot;
-		struct StagePropSample { int frame{}; Vector3 position{}, rotation{}; };
-		std::array<std::optional<StagePropSample>, 11> stagePropSamples{};
-		std::chrono::steady_clock::time_point localMeniPollAt{};
-		std::string localMeniLastRequest;
-		std::vector<stage_prop_timeline::Cue> stagePropCues = stage_prop_timeline::meniDefaults;
-		std::optional<std::vector<stage_prop_timeline::Cue>> stagePropPreview;
-		std::optional<uint64_t> sourcePropTrialGeneration;
-		bool SourcePropTrialActive() const noexcept
-		{
-			return sourcePropTrialGeneration == loadedMotionGeneration && !player.sourcePropTrialCues.empty() &&
-				player.state != PlaybackState::Stopped && externalStageFollow.load();
-		}
 		std::string logsRoot, diagnosticsRoot, transactionRoot;
 		DataLayout dataLayout;
 		std::string globalOverridePath;
@@ -559,7 +559,7 @@ namespace GakuMotion
 			InitialPosition, InitialYaw, SaveInitialPosition, SaveFacialWeights, MusicVolume, SaveMusicVolume, PhysicsBackend,
 			CameraSettings, SaveCameraSettings, CameraImport, ReloadCamera,
 			SoleSettings, SaveSoleSettings, LoadSoleSettings, ExperimentalSolePitch, ExperimentalWaistSupport,
-			BeforeQuartzExperiment, CostumePhysicsCapture, AuxDriveMode, WristDiagnostic, WristTwistShare, ForearmAxisAdjustment, ForearmAxisLock,
+			CostumePhysicsCapture, AuxDriveMode, WristDiagnostic, WristTwistShare, ForearmAxisAdjustment, ForearmAxisLock,
 			StageSettings, StagePreset, ToggleStageCandidate, ScanStageCandidates,
 			MountCustomStage, UnloadCustomStage, RestoreCameraSkybox,
 			SeekFrame, StepFrame, ReloadMotion, DeleteFiles, StageLoadReplacement, SelectTarget, SetActorPropHidden, SetActorModelHidden, InitializeBeforeMotion,
@@ -570,7 +570,6 @@ namespace GakuMotion
 		CostumeCaptureStatus costumeCaptureStatus{};
 		std::atomic_bool guiTextInputActive{false};
 		std::atomic<bool> placementResetExperiment{true};
-		std::atomic<bool> guiBeforeQuartzExperiment{false};
 		std::atomic<bool> guiExperimentalWaistSupport{true};
 
 		struct GuiCommand
@@ -738,7 +737,7 @@ namespace GakuMotion
 
 		void QueuePhysicsBackend(int backend)
 		{
-			if (backend >= 0 && backend <= 2) QueueGui({GuiAction::PhysicsBackend, static_cast<float>(backend)});
+			if (backend == 0 || backend == 2) QueueGui({GuiAction::PhysicsBackend, static_cast<float>(backend)});
 		}
 
 		void QueueAuxDriveMode(int mode)
@@ -749,11 +748,6 @@ namespace GakuMotion
 		void QueueExperimentalWaistSupport(bool enabled)
 		{
 			QueueGui({GuiAction::ExperimentalWaistSupport, 0, enabled});
-		}
-
-		void QueueBeforeQuartzExperiment(bool enabled)
-		{
-			QueueGui({GuiAction::BeforeQuartzExperiment, 0, enabled});
 		}
 
 		void QueueStageSettings(const StageSettings& settings)
@@ -1042,10 +1036,6 @@ namespace GakuMotion
 				case GuiAction::ForearmAxisLock:
 					SaveForearmAxisLock(cmd.flag);
 					break;
-				case GuiAction::BeforeQuartzExperiment:
-					config.beforeQuartzExperiment = cmd.flag && config.secondaryPhysicsBackend == 2;
-					ApplyDeclarativeConfig();
-					break;
 				case GuiAction::CostumePhysicsCapture:
 					if (costumeCaptureStatus != CostumeCaptureStatus::Recording)
 						costumeCaptureStatus = CostumeCaptureStatus::Requested;
@@ -1057,7 +1047,8 @@ namespace GakuMotion
                     if (InjectionAllowed() && injectionPolicy.Read().captureDepth == 0 &&
                         sceneActorRegistry.Resolve(cmd.actorToken, cmd.actorEpoch) && fnApplyActorModelHidden &&
                         fnApplyActorModelHidden(cmd.actorToken, cmd.actorEpoch,
-                            cmd.flag || stageHiddenActorModels.contains(cmd.actorToken))) {
+                            cmd.flag ||
+                                unboundHiddenActorModels.contains(cmd.actorToken))) {
                         if (cmd.flag) actorModelHidden[cmd.actorToken] = true;
                         else actorModelHidden.erase(cmd.actorToken);
                         ensembleNotice = cmd.flag ? "角色模型已隐藏" : "角色模型已恢复";
@@ -1228,12 +1219,12 @@ namespace GakuMotion
 				case GuiAction::PhysicsBackend:
 					{
 						const int backend = static_cast<int>(cmd.value);
-						if (backend < 0 || backend > 2) break;
+						if (backend != 0 && backend != 2) break;
 						config.secondaryPhysicsBackend = backend;
 						config.preserveAnimatorForSecondaryPhysics = backend == 2 ? 1 : 0;
 						ApplyDeclarativeConfig();
 						LogInfo(detail::FormatMsg("[GakuMotion][Physics] GUI selected %s",
-						                          backend == 2 ? "native(experimental)" : backend == 1 ? "fallback" : "off"));
+						                          backend == 2 ? "native(experimental)" : "off"));
 						break;
 					}
 				case GuiAction::StageSettings:
@@ -1362,14 +1353,12 @@ namespace GakuMotion
 			LoadInitialPosition();
 			LoadFacialWeights();
 			LoadMusicVolume();
-			LoadExternalStageStrengths();
 			LoadForearmAxisLock();
 			globalOverridePath = configRoot + "/bone_overrides.json";
 
 			gui.motionsRoot = motionsRoot;
 
 			// 1. 控制文件：首次运行生成模板，随后立即读取一次
-			stagePropCues = stage_prop_timeline::Load(MotionPathFromUtf8(configRoot + "/meni_stage_props.txt"));
 			config.rootDir = configRoot;
 			config.path = configRoot + "/control.json";
 			const bool createdConfig = config.EnsureFileExists();
@@ -1456,6 +1445,8 @@ namespace GakuMotion
 			ResetSoleObservation();
 			sceneActors.clear();
 			sceneActorRegistry.Clear();
+			sceneRest.clear();
+			player.controller.sceneRestPose.reset();
 			actorPropHidden.clear(); actorProps.clear(); actorModelHidden.clear();
 			currentActor = nullptr;
 			currentActorBoundBones = currentActorTotalBones = 0;
@@ -1479,6 +1470,8 @@ namespace GakuMotion
 			ResetSoleObservation();
 			sceneActors.clear();
 			sceneActorRegistry.Clear();
+			sceneRest.clear();
+			player.controller.sceneRestPose.reset();
 			actorPropHidden.clear(); actorProps.clear(); actorModelHidden.clear();
 			currentActor = nullptr;
 			currentActorBoundBones = currentActorTotalBones = 0;
@@ -1489,7 +1482,6 @@ namespace GakuMotion
 		// =========================================================================
 		// 每帧驱动入口（由插件在 OnLateUpdate 中调用）
 		// =========================================================================
-#include "GkLocalMeniControl.inl"
 
 		void OnLateUpdate(void* actor, void* animator = nullptr,
 		                  void* playableDirector = nullptr, float deltaTime = 0.0333f,
@@ -1502,7 +1494,6 @@ namespace GakuMotion
 			if (advanceClock)
 			{
 				ProcessPendingGuiCommands();
-				PollLocalMeniControl();
 			}
 
 			// 1. 配置轮询（低频，内部自带时间累加；无变化时几乎零开销）
@@ -1540,6 +1531,18 @@ namespace GakuMotion
 			player.controller.eyePoseWriteStamp.mask = 0;
 			player.controller.eyePoseWriteStamp.transforms = {};
 			player.controller.rebaseLiveMotionStart = liveTakeoverActive;
+			if (const auto* entry = sceneActorRegistry.Find(actor); entry && !liveTakeoverActive && player.state != PlaybackState::Stopped)
+			{
+				auto attach = [&](IdolController& c) {
+					auto& pose = sceneRest[entry->token];
+					if (!pose) pose = std::make_shared<SceneRestPose>();
+					c.sceneRestPose = pose;
+				};
+				if (actor == player.controller.targetActor) attach(player.controller);
+				else for (const auto& slot : ensemble.Followers())
+					if (slot.player && slot.actorToken == entry->token) attach(slot.player->controller);
+			}
+			const auto priorFootPoseSerial = player.controller.footPoseWriteStamp.serial;
 			player.Tick(deltaTime, actor, animator, playableDirector, advanceClock, limitPoseAdvance);
 			if (player.state == PlaybackState::Stopped) RestoreEnsemble();
 			else ensemble.Tick(actor, animator, playableDirector, player, sceneActorRegistry);
@@ -1563,7 +1566,13 @@ namespace GakuMotion
                 }
             }
 			ObserveSoles(actor); // Read-only Unity queries, on the same main-thread frame.
-			ApplyExperimentalSolePitch(actor); // Opt-in demo, separate from #078 evidence.
+			if (actor == player.controller.targetActor)
+			{
+				if (config.soleIk.enabled && SoleIkReady()) SetSoleIkSettings(config.soleIk);
+				else if (experimentalSoleIk.enabled) ClearSoleIk();
+				if (experimentalSoleIk.enabled) ApplyExperimentalSoleIk(actor, priorFootPoseSerial);
+			}
+			ApplyExperimentalSolePitch(actor);
 			WriteRequestedSolePitchSnapshot(actor);
 			if (advanceClock && player.finished)
 			{
@@ -1621,36 +1630,12 @@ namespace GakuMotion
 						groupCenter = {groupCenter.x / count, groupCenter.y / count, groupCenter.z / count};
 					}
 				}
-                const float cameraTime = player.meniSourceMotion && externalStageEnabled.load() && externalStageFollow.load()
-                    ? player.AppliedMotionSourceTime() : player.CameraSourceTime();
+                    const float cameraTime = player.CameraSourceTime();
 				camera.Tick(player.state == PlaybackState::Playing || player.state == PlaybackState::Paused || player.state == PlaybackState::Preview,
 				            cameraTime, cameraDeltaTime >= 0.0f ? cameraDeltaTime : deltaTime,
-				            actor, physicalFrame, player.controller.initialYawDegrees, liveTrackAnchor, groupCount ? &groupCenter : nullptr);
-				const bool paused = player.state == PlaybackState::Paused;
-				const bool justPaused = paused && !cameraTracePaused;
-				cameraTracePaused = paused;
-				if (traceExternalStageCamera && camera.owned && camera.settings.mode == CameraMode::Track &&
-					camera.fnFollowTarget &&
-					(cameraTraceMotion != loadedMotionGeneration || cameraTraceSeek != player.SeekCount() || justPaused))
-				{
-					CameraFrame trackFrame;
-					if (camera.track.Sample(player.CameraSourceTime(), trackFrame))
-					{
-						cameraTraceMotion = loadedMotionGeneration;
-						cameraTraceSeek = player.SeekCount();
-						const auto& pos = camera.desired.position;
-						LogInfo(detail::FormatMsg("[GakuMotion][ExternalStageCamera] t=%.3f track=(%.3f,%.3f,%.3f) world=(%.3f,%.3f,%.3f) placement_yaw=%.2f scale=%.3f fov=%.2f",
-							player.CameraSourceTime(), trackFrame.position.x, trackFrame.position.y, trackFrame.position.z,
-							pos.x, pos.y, pos.z, player.controller.initialYawDegrees, camera.settings.vmdRangeScale, camera.desired.fov));
-						for (void* candidate : sceneActors)
-						{
-							Vector3 head;
-							if (camera.fnFollowTarget(candidate, CameraFollowTarget::Head, head))
-								LogInfo(detail::FormatMsg("[GakuMotion][ExternalStageCamera] actor=%p head=(%.3f,%.3f,%.3f) camera_distance=%.3f",
-									candidate, head.x, head.y, head.z, std::hypot(head.x - pos.x, head.y - pos.y, head.z - pos.z)));
-						}
-					}
-				}
+				            actor, physicalFrame, player.controller.initialYawDegrees, liveTrackAnchor, groupCount ? &groupCenter : nullptr,
+				            !liveTakeoverActive && ensemble.HasFollowers() && actor == player.controller.targetActor
+				                ? &player.controller.initialPositionOffset : nullptr);
 				// One local diagnostic per session/clip/actor. These values let us
 				// distinguish a bad baseline from a mismatched imported camera.
 				if (liveTakeoverActive && player.controller.currentBinding.actor == actor &&
@@ -2066,6 +2051,19 @@ namespace GakuMotion
                     playlistNotice=importProgress.statusText; return;
                 }
 				request.editDir = motions[idx].dir;
+				// Re-check at execution time. Playback may have started after Web validation.
+				if ((player.state == PlaybackState::Playing || player.state == PlaybackState::Paused) &&
+					(loadedMotionKey == request.editKey || (!player.currentMotionDir.empty() &&
+					 DataLayout::SamePath(player.currentMotionDir, request.editDir))))
+				{
+					importProgress.active = false;
+					importProgress.finished = true;
+					importProgress.succeeded = false;
+					importProgress.statusText = "当前曲目正在播放";
+					importProgress.errorDetail = "当前曲目正在播放，无法替换其资源文件。请停止播放后重试。";
+					playlistNotice = importProgress.errorDetail;
+					return;
+				}
 				activeImportEditDir = request.editDir;
 			}
 			else
@@ -2379,6 +2377,7 @@ namespace GakuMotion
 
 		void ResetSoleObservation()
 		{
+			ClearSoleIk();
 			solePitchSnapshotPending = false;
 			experimentalSolePitchSettings.experimentalSolePitchCorrection = false;
 			experimentalSolePitchSnapshot = {};
@@ -2701,60 +2700,6 @@ namespace GakuMotion
 			return true;
 		}
 
-		bool ReadExternalStageStrengths(float& savedGrade, float& savedAmbient) const
-		{
-			jsonlite::Value root;
-			std::string error;
-			if (!jsonlite::ParseFile(configRoot + "/external_stage_strengths.json", root, error) ||
-				root.IntPath("version", 0) != 1) return false;
-			const auto* grade = root.Find("gradeStrength");
-			const auto* ambient = root.Find("actorAmbientStrength");
-			if (!grade || !grade->IsNumber() || !ambient || !ambient->IsNumber()) return false;
-			const float gradeValue = grade->AsFloat(-1.0f), ambientValue = ambient->AsFloat(-1.0f);
-			if (!std::isfinite(gradeValue) || gradeValue < 0 || gradeValue > 2 ||
-				!std::isfinite(ambientValue) || ambientValue < 0 || ambientValue > 2) return false;
-			savedGrade = gradeValue;
-			savedAmbient = ambientValue;
-			return true;
-		}
-
-		bool LoadExternalStageStrengths()
-		{
-			float grade = 1, ambient = 1;
-			if (!ReadExternalStageStrengths(grade, ambient)) return false;
-			externalStageGradeStrength.store(grade);
-			externalStageActorAmbientStrength.store(ambient);
-			return true;
-		}
-
-		bool SaveExternalStageStrengths(bool saveGrade = true, bool saveAmbient = true) const
-		{
-			float grade = 1, ambient = 1;
-			if (!saveGrade || !saveAmbient) ReadExternalStageStrengths(grade, ambient);
-			if (saveGrade) grade = externalStageGradeStrength.load();
-			if (saveAmbient) ambient = externalStageActorAmbientStrength.load();
-			if (!std::isfinite(grade) || grade < 0 || grade > 2 ||
-				!std::isfinite(ambient) || ambient < 0 || ambient > 2) return false;
-			std::error_code ec;
-			std::filesystem::create_directories(MotionPathFromUtf8(configRoot), ec);
-			if (ec) return false;
-			const auto path = MotionPathFromUtf8(configRoot + "/external_stage_strengths.json");
-			const auto temp = MotionPathFromUtf8(configRoot + "/external_stage_strengths.json.tmp");
-			std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-			out << "{\n  \"version\": 1,\n  \"gradeStrength\": " << jsonlite::FormatNumber(grade, 6)
-				<< ",\n  \"actorAmbientStrength\": " << jsonlite::FormatNumber(ambient, 6) << "\n}\n";
-			out.close();
-			if (out) {
-#ifdef _WIN32
-				if (MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
-#else
-				std::filesystem::rename(temp, path, ec);
-				if (!ec) return true;
-#endif
-			}
-			std::filesystem::remove(temp, ec);
-			return false;
-		}
 
 		bool LoadMusicVolume()
 		{
@@ -3117,11 +3062,23 @@ namespace GakuMotion
 		// =========================================================================
 		// 声明式配置应用
 		// =========================================================================
+		void LoadRealtimeClock()
+		{
+			if (configRoot.empty()) return;
+			jsonlite::Value root;
+			std::string error;
+			if (!jsonlite::ParseFile(configRoot + "/clock.json", root, error) || !root.IsObject()) return;
+			const auto source = root.StringPath("source", "audio");
+			const auto* automatic = root.Find("auto");
+			const bool useAuto = automatic && automatic->IsBool() ? automatic->boolValue : source == "audio";
+			// Fixed stepping belongs to the recording lease, never a stale settings file.
+			player.ConfigureRealtimeClock(useAuto, source == "engine_delta");
+		}
+
 		void ApplyDeclarativeConfig()
 		{
-			if (config.secondaryPhysicsBackend != 2) config.beforeQuartzExperiment = false;
+			LoadRealtimeClock();
 			guiPhysicsBackend.store(config.secondaryPhysicsBackend);
-			guiBeforeQuartzExperiment.store(config.beforeQuartzExperiment);
 			if (config.cameraDeclared && (!cameraConfigApplied || !(config.camera == appliedCamera)))
 			{
 				camera.settings = config.camera;
@@ -3224,14 +3181,19 @@ namespace GakuMotion
 			if (preserveAnimator >= 0 && preserveAnimator != applied.preserveAnimatorForSecondaryPhysics)
 			{
 				applied.preserveAnimatorForSecondaryPhysics = preserveAnimator;
-				player.controller.preserveAnimatorForSecondaryPhysics =
-					preserveAnimator != 0;
+				player.controller.preserveAnimatorForSecondaryPhysics = preserveAnimator != 0;
+                for (const auto& follower : ensemble.Followers())
+                    if (follower.player)
+                        follower.player->controller.preserveAnimatorForSecondaryPhysics = preserveAnimator != 0;
 				LogInfo(detail::FormatMsg(
 					"[GakuMotion][SecondaryPhysics] preserve_animator=%s (experimental; device validation required)",
 					player.controller.preserveAnimatorForSecondaryPhysics ? "ON" : "off"));
 			}
 
 			// ---- Auxiliary bone drive mode ----
+			player.controller.forearmHContinuity = config.forearmHContinuity;
+			player.controller.wristHelperContinuity = config.wristHelperContinuity;
+			player.controller.SetSourceMatchedGrounding(config.sourceMatchedGrounding);
 			if (config.auxMode >= 0 && config.auxMode != applied.auxMode)
 			{
 				applied.auxMode = config.auxMode;
@@ -3342,7 +3304,6 @@ namespace GakuMotion
 			if (!config.HasPendingCommands()) return;
 			if (!InjectionAllowed() || ((config.cmdPlay || config.cmdSeek || config.cmdSolePitchCheck) &&
 				!PrepareInjection())) { config.ClearCommands(); return; }
-			if (config.cmdBurstTrace) burstTraceRequestedSeq = config.appliedCommandSeq;
 
 			if (config.cmdSolePitchCheck)
 			{
@@ -3510,7 +3471,8 @@ namespace GakuMotion
 				const Vector3 forward = out.rotation.Rotate({0,0,1});
 				if (!std::isfinite(forward.x) || !std::isfinite(forward.z) || forward.x*forward.x + forward.z*forward.z < 1e-8f) return false;
 				out.heading = std::atan2(forward.x, forward.z) * (180.0f / 3.14159265358979323846f);
-				const Vector3 r = p.clip.root_positions.front();
+				Vector3 r = p.clip.root_positions.front();
+				if (!b.compensatedRootY.empty()) r.y = b.compensatedRootY.front();
 				const Vector3 local{b.restRootPos.x + (c.rebaseLiveMotionStart ? 0.0f : r.x),
 					(b.clipGroundAnchored ? 0.0f : b.restRootPos.y) + r.y + b.groundLift +
 					(c.rootHeightCalibrationEnabled ? b.calibratedRootHeight : 0.0f), b.restRootPos.z + (c.rebaseLiveMotionStart ? 0.0f : r.z)};
@@ -3731,12 +3693,61 @@ namespace GakuMotion
 			ensembleNotice = "已按主角色恢复分轨初始站位并统一朝向与走位；可继续微调站位";
 		}
 
+		std::unordered_map<uint64_t, std::shared_ptr<SceneRestPose>> sceneRest;
+
+		// Called only after physics has been detached from all departed actors.
+		// Do not restore a destroyed actor, or select a second departing actor.
+		bool PromotePhotographySurvivor(const std::vector<SceneActorObservation>& observations)
+		{
+			const auto* old = sceneActorRegistry.Find(player.controller.targetActor);
+			if (!old || ObservedSceneActor(observations, *old) || !ensemble.HasFollowers()) return true;
+			const SceneActorEntry* next = nullptr;
+			const auto& slots = ensemble.Followers();
+			size_t release = slots.size();
+			for (const auto& entry : sceneActorRegistry.Entries())
+			{
+				if (!ObservedSceneActor(observations, entry)) continue;
+				size_t i = 0;
+				while (i < slots.size() && (!slots[i].player || slots[i].actorToken != entry.token)) ++i;
+				if (!next || i == slots.size()) { next = &entry; release = i; }
+				if (i == slots.size()) break;
+			}
+			if (!next) return true;
+			if (release < slots.size() && !ensemble.Clear(release, sceneActorRegistry)) return false;
+			camera.Release(false);
+			player.controller.DiscardBindings();
+			player.controller.sceneRestPose.reset();
+			SelectSurvivingPrimary(next->actor, next->token);
+			++injectionSession;
+			currentActor = nullptr;
+			ResetSoleObservation();
+			return true;
+		}
+
+		void SelectSurvivingPrimary(void* actor, uint64_t token)
+		{
+			EnsembleRuntime::ArmCalibration arm;
+			ensemble.GetArmCalibration(token, arm);
+			player.controller.wristTwistShare = arm.share;
+			player.controller.forearmAxisAdjustmentDeg = arm.degrees;
+			forearmAxisLocked = arm.locked;
+			EnsembleRuntime::Placement placement;
+			ensemble.GetPlacement(token, placement);
+			player.controller.SetInitialPositionOffset(placement.position);
+			player.controller.SetInitialYawDegrees(placement.yawDegrees);
+			player.controller.SetTargetActor(actor);
+		}
+
 		bool PublishSceneActors(const std::vector<SceneActorObservation>& observations, bool preserveExisting = false)
 		{
 			const uint64_t previousEpoch = sceneActorRegistry.Epoch();
 			const auto* old = sceneActorRegistry.Find(player.controller.targetActor);
 			const uint64_t oldToken = old ? old->token : 0;
 			sceneActorRegistry.Publish(observations);
+			if (previousEpoch != sceneActorRegistry.Epoch())
+				std::erase_if(sceneRest, [&](const auto& item) {
+					return !sceneActorRegistry.Resolve(item.first, sceneActorRegistry.Epoch());
+				});
 			const bool resetBindings = previousEpoch != sceneActorRegistry.Epoch() && !preserveExisting;
 			if (resetBindings) { actorPropHidden.clear(); actorProps.clear(); actorModelHidden.clear(); }
 			if (resetBindings && ensemble.HasFollowers() && !ensembleRestoreUnconfirmed)
@@ -3976,20 +3987,7 @@ namespace GakuMotion
 						return false;
 					}
 				}
-				EnsembleRuntime::ArmCalibration savedArm;
-				if (ensemble.GetArmCalibration(nextPrimaryToken, savedArm))
-				{
-					player.controller.wristTwistShare = savedArm.share;
-					player.controller.forearmAxisAdjustmentDeg = savedArm.degrees;
-					forearmAxisLocked = savedArm.locked;
-				}
-				EnsembleRuntime::Placement savedPlacement;
-				if (ensemble.GetPlacement(nextPrimaryToken, savedPlacement))
-				{
-					player.controller.SetInitialPositionOffset(savedPlacement.position);
-					player.controller.SetInitialYawDegrees(savedPlacement.yawDegrees);
-				}
-				player.controller.SetTargetActor(nextPrimary);
+				SelectSurvivingPrimary(nextPrimary, nextPrimaryToken);
 			}
 
 			PublishSceneActors(remaining, /*preserveExisting=*/true);
@@ -4051,9 +4049,7 @@ namespace GakuMotion
 				gui.probeScrubBegin, gui.probeScrubUpdate, gui.probeScrubEnd,
 				player.lastClockSource ? player.lastClockSource : "none",
 				config.secondaryPhysicsBackend == 2
-					? "native(optional; fallback on failure)"
-					: config.secondaryPhysicsBackend == 1
-					? "fallback"
+					? "native"
 					: "off");
 		}
 
@@ -4520,11 +4516,6 @@ namespace GakuMotion
 			ctx.placementResetExperiment = placementResetExperiment.load();
 			ctx.fnSetPlacementResetExperiment = [](void* self, bool enabled)
 			{ static_cast<Core*>(self)->placementResetExperiment.store(enabled); };
-			ctx.beforeQuartzExperiment = guiBeforeQuartzExperiment.load();
-			ctx.fnSetBeforeQuartzExperiment = [](void* self, bool enabled)
-			{
-				static_cast<Core*>(self)->QueueBeforeQuartzExperiment(enabled);
-			};
 			ctx.experimentalWaistSupport = guiExperimentalWaistSupport.load();
 			ctx.fnSetExperimentalWaistSupport = [](void* self, bool enabled)
 			{
@@ -4830,3 +4821,5 @@ namespace GakuMotion
 } // namespace GakuMotion
 
 using GakuMotion::VmdProbeInfo;
+
+#include "core/GkCoreSoleIk.inl"

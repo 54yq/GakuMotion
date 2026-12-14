@@ -202,7 +202,8 @@ describe('TransportBar', () => {
     const methods = spy.mock.calls.map((call) => call[0])
     expect(methods).toContain('player.setVolume')
     expect(methods).toContain('player.saveVolume')
-    expect(motionStore.getState().player.volume).toBeLessThan(1)
+    // Player state is published asynchronously after the command has been sent.
+    await waitFor(() => expect(motionStore.getState().player.volume).toBeLessThan(1))
   })
 
   it('opens speed popover and applies speed preset', async () => {

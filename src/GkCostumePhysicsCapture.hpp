@@ -1,5 +1,5 @@
 #pragma once
-#include "GkFallbackPhysics.hpp"
+#include "GkSecondaryBoneSampler.hpp"
 #include "GakuBurstBridge.h"
 #include "GkJsonLite.hpp"
 #include <filesystem>
@@ -25,7 +25,6 @@ namespace GakuMotion
 			out_.str({});
 			out_.clear();
 			out_.imbue(std::locale::classic());
-			state_ = {};
             poseSampler_.Clear();
             swingStatus_ = {};
             lastInputs_ = {};
@@ -55,69 +54,6 @@ namespace GakuMotion
 			return submitted && saved && out_.good();
 		}
 
-		void Record(unsigned slot, const void* actor, int frame, float time, float dt, int transport, int seeks,
-		            bool scrubbing, const FallbackPhysics& solver, const FallbackPhysics::CostumeFrame& sample)
-		{
-			if (!Active() || slot == 0 || slot > state_.size()) return;
-			const auto now = Clock::now();
-			auto& role = state_[slot - 1];
-			const auto actorId = reinterpret_cast<uintptr_t>(actor);
-			if (role.actor != actorId || sample.rebound || (role.scrubbing && !scrubbing))
-				role.pendingRest = true;
-			if (role.pendingRest && sample.garments && (!scrubbing || role.actor != actorId))
-			{
-				out_ << "{\"event\":\"rest\"";
-				Identity(slot, actorId, frame, time);
-				out_ << ",\"bones\":[";
-				bool first = true;
-				solver.VisitCostumeRest([&](const std::string& bone, float length, Vector3 axis, Quaternion rest) {
-					if (!first) out_ << ',';
-					first = false;
-					out_ << "{\"bone\":";
-					Name(bone);
-					out_ << ",\"length_m\":" << length << ",\"axis\":";
-					Vector(axis);
-					out_ << ",\"rest_local\":";
-					Rotation(rest);
-					out_ << '}';
-				});
-				out_ << "]}\n";
-				role.pendingRest = false;
-			}
-			role.actor = actorId;
-			role.scrubbing = scrubbing;
-
-			out_ << "{\"event\":\"frame\"";
-			Identity(slot, actorId, frame, time);
-			out_ << ",\"dt_s\":";
-			Number(dt);
-			out_ << ",\"wall_s\":" << std::chrono::duration<float>(now - started_).count()
-			     << ",\"transport\":" << transport << ",\"seeks\":" << seeks << ",\"scrubbing\":" << scrubbing
-			     << ",\"rebound\":" << sample.rebound << ",\"time_reset\":" << sample.timeReset
-			     << ",\"initial_resets\":" << sample.initialResets << ",\"pose_resets\":" << sample.poseResets
-			     << ",\"angle_clamps\":" << sample.angleClamps << ",\"speed_clamps\":" << sample.speedClamps
-			     << ",\"substeps\":" << sample.substeps << ",\"garment_bones\":" << sample.garments
-			     << ",\"solved\":" << sample.solved << ",\"invalid\":" << sample.invalid
-			     << ",\"spring_s_inv2\":" << sample.spring << ",\"damping_s_inv\":" << sample.damping
-			     << ",\"gravity_m_s2\":" << sample.gravity << ",\"cone_deg\":" << sample.coneDegrees;
-			static constexpr const char* labels[]{"anchor_delta_m", "base_delta_deg", "prewrite_delta_deg",
-				"spring_gravity_accel_m_s2", "tip_speed_m_s", "output_from_rest_deg"};
-			out_ << ",\"peaks\":{";
-			for (size_t i = 0; i < sample.peaks.size(); ++i)
-			{
-				if (i) out_ << ',';
-				out_ << '"' << labels[i] << "\":";
-				if (sample.maxima[i] < 0.f) { out_ << "null"; continue; }
-				WritePeak(sample.maxima[i], sample.peaks[i]);
-			}
-			out_ << "}}\n";
-			++frames_;
-			if (now >= nextFlush_)
-			{
-				Flush();
-				nextFlush_ = now + std::chrono::seconds(1);
-			}
-		}
 
         struct SwingTarget {
             const char* name;
@@ -281,57 +217,6 @@ namespace GakuMotion
             prior={binding.actor,sample};
         }
 
-        void RecordSwingSteps(const char* bone,const IdolBoneBinding& binding,int frame,float time,
-                              const GbbSwingStateSample& state,const GbbSwingStepSample* sample)
-        {
-            if (!Active()) return;
-            out_ << "{\"event\":\"swing_steps\",\"bone\":";
-            Name(bone);
-            Identity(1,reinterpret_cast<uintptr_t>(binding.actor),frame,time);
-            out_ << ",\"source_frame\":" << state.source_frame << ",\"stream_dt_s\":";
-            Number(state.delta_time);
-            out_ << ",\"reason\":";
-            Name(sample ? sample->reason : "native_step_sample_unavailable");
-            out_ << ",\"dropped\":" << (sample ? sample->dropped : 0) << ",\"steps\":[";
-            const unsigned count = sample ? (std::min)(sample->count,GBB_SWING_STEP_LIMIT) : 0;
-            static constexpr const char* phases[]{
-                "anchor_ready","global_force_gate","velocity_stored","contact_result","translation_stored"};
-            const auto vector = [&](const char* name,const GbbVector3& value) {
-                out_ << ','; Name(name); out_ << ':'; Vector({value.x,value.y,value.z});
-            };
-            const auto integer = [&](const char* name,int value) {
-                out_ << ','; Name(name); out_ << ':';
-                if (value>=0) out_ << value; else out_ << "null";
-            };
-            for (unsigned i=0;i<count;++i) {
-                if (i) out_ << ',';
-                const auto& step=sample->steps[i];
-                out_ << "{\"phase\":";
-                Name(step.phase<std::size(phases) ? phases[step.phase] : "unknown");
-                out_ << ",\"site_rva\":" << step.site_rva << ",\"index\":" << step.index;
-                integer("child_index",step.child_index);
-                vector("self_position",step.self_position);
-                vector("child_position",step.child_position);
-                vector("child_speed",step.child_speed);
-                if (step.phase==GBB_SWING_GLOBAL_FORCE_GATE) {
-                    integer("use_global_force",step.use_global_force);
-                    vector("resolved_global_force",step.force);
-                }
-                if (step.phase==GBB_SWING_VELOCITY_STORED) {
-                    integer("child_type",step.child_type);
-                    vector("predicted_position",step.predicted_position);
-                }
-                if (step.phase==GBB_SWING_CONTACT_RESULT) {
-                    integer("pending_hits",step.pending_hits);
-                    vector("candidate_position",step.predicted_position);
-                    vector("contact_point",step.contact_point);
-                    vector("contact_normal",step.contact_normal);
-                }
-                out_ << '}';
-            }
-            out_ << "]}\n";
-        }
-
         void RecordSwingRender(const char* bone, void* actor, int frame, float time, float sampleTime,
                                Quaternion raw, Quaternion shown, Quaternion restored, const char* phase, bool success)
         {
@@ -377,7 +262,7 @@ namespace GakuMotion
             if (poseTime>=0.f) { out_ << ",\"pose_s\":"; Number(poseTime); }
             out_ << ",\"head_world\":";
             Quaternion head{};
-            if (FallbackPhysics::SampleHeadWorld(binding, controller, head)) Rotation(head); else out_ << "null";
+            if (SecondaryBoneSampler::SampleHeadWorld(binding, controller, head)) Rotation(head); else out_ << "null";
             out_ << ",\"swing_output\":";
             if (swingOutput) {
                 out_ << "{\"bone\":";
@@ -412,18 +297,12 @@ namespace GakuMotion
 	private:
         struct LastInputs { void* actor{}; GbbSwingInputSample sample{}; };
         std::array<LastInputs,2> lastInputs_{};
-        FallbackPhysics poseSampler_;
+        SecondaryBoneSampler poseSampler_;
         static constexpr const char* swingTargetNames_[2][2]{
             {"LeftFrontHair1_S","LeftAddHair1_S"},
             {"RigntBackCloth1_S","LeftFrontSideSkirt1_S"}
         };
         std::array<std::string,2> swingStatus_{};
-		struct Role
-		{
-			uintptr_t actor{};
-			bool pendingRest{}, scrubbing{};
-		};
-		std::array<Role, 16> state_{};
 		CaptureFileWriter writer_;
 		std::ostringstream out_;
 
@@ -454,20 +333,6 @@ namespace GakuMotion
 			out_ << ",\"slot\":" << slot << ",\"actor\":" << actor
 			     << ",\"unity_frame\":" << frame << ",\"motion_s\":";
 			Number(time);
-		}
-		void WritePeak(float value, const FallbackPhysics::CostumeSample& sample)
-		{
-			out_ << "{\"value\":" << value << ",\"bone\":";
-			Name(std::string(sample.bone));
-			out_ << ",\"anchor_m\":"; Vector(sample.anchor);
-			out_ << ",\"parent_world\":"; Rotation(sample.parent);
-			out_ << ",\"input_local\":";
-			if (sample.inputKnown) Rotation(sample.input); else out_ << "null";
-			out_ << ",\"rest_local\":"; Rotation(sample.rest);
-			out_ << ",\"output_local\":"; Rotation(sample.output);
-			out_ << ",\"accel_m_s2\":"; Vector(sample.acceleration);
-			out_ << ",\"velocity_m_s\":"; Vector(sample.velocity);
-			out_ << '}';
 		}
 	};
 }

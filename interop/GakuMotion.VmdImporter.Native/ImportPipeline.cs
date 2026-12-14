@@ -42,7 +42,7 @@ internal static class ImportPipeline
 
     private static readonly string[] EyeOnlyBones = { "両目", "左目", "右目" };
     private const double DefaultCameraFps = 60.0;
-    private const double DefaultCameraScale = 0.083;
+    private const double DefaultCameraScale = 0.080;
 
     public static ImportOutcome Run(ImportRequest request, ImportLog log)
     {

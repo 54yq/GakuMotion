@@ -42,6 +42,14 @@ int main(int argc, char** argv) {
     CHECK(api.get_status(&status) == GBB_OK && status.state == GBB_STATE_UNAVAILABLE && status.sequence == 0);
     GbbPerf perf{}; perf.size = sizeof(perf); perf.version = GBB_API_VERSION;
     CHECK(api.get_perf(&perf) == GBB_OK && perf.publish_calls == 3 && perf.qpc_frequency > 0);
+    for (uint32_t bit : {4u, 8u}) {
+        frame.flags = GBB_FRAME_INJECT | bit;
+        CHECK(api.publish(&frame) == GBB_E_ARGUMENT);
+    }
+    frame.flags = 0;
+    using LegacyRead = int32_t (GBB_CALL *)(void*,void*,uint32_t,int32_t,void*);
+    auto legacy = reinterpret_cast<LegacyRead>(GetProcAddress(dll,"GakuBurstBridge_ReadSwingSteps"));
+    CHECK(legacy && legacy(nullptr,nullptr,0,0,nullptr)==GBB_E_UNAVAILABLE);
     CHECK(perf.solver_calls == 0 && perf.native_passes == 0 && perf.delta_probe_calls == 0);
     CHECK(api.clear(2) == GBB_E_ARGUMENT);
     CHECK(api.clear(GBB_CLEAR_RESET_FAULT) == GBB_OK);
@@ -63,8 +71,27 @@ int main(int argc, char** argv) {
     CHECK(api3.create_context(nullptr)==GBB_E_ARGUMENT);
     GbbContext contexts[8]{};
     for (auto& context:contexts) CHECK(api3.create_context(&context)==GBB_OK && context);
+    const auto sampleObserved = reinterpret_cast<GbbSampleObservedSwingFn>(
+        GetProcAddress(dll, "GakuBurstBridge_SampleObservedSwing"));
+    CHECK(sampleObserved);
+    const auto observe = [&](GbbContext context) {
+        GbbSwingStateSample state{}; state.size = sizeof(state);
+        return sampleObserved(context, frame.actor, frame.bones[0].transform, 0, 1, &state, nullptr, nullptr);
+    };
+    CHECK(observe(0) == GBB_E_CONTEXT);
+    CHECK(observe(contexts[0]) == GBB_PENDING);
+    int observationThreadResult{};
+    std::thread observationThread([&]{ observationThreadResult = observe(contexts[0]); });
+    observationThread.join();
+    CHECK(observationThreadResult == GBB_E_THREAD);
     GbbContext extra=0;
     CHECK(api3.publish_context(contexts[0],&frame)==GBB_E_UNAVAILABLE);
+    frame.flags = GBB_FRAME_FILTER_AUTHORED_SCENE_FORCES | GBB_FRAME_INJECT;
+    CHECK(api3.publish_context(contexts[7],&frame)==GBB_E_ARGUMENT);
+    frame.flags = GBB_FRAME_FILTER_AUTHORED_SCENE_FORCES;
+    CHECK(api.publish(&frame)==GBB_E_ARGUMENT);
+    CHECK(api3.publish_context(contexts[7],&frame)==GBB_E_UNAVAILABLE);
+    frame.flags = 0;
     CHECK(api3.get_context_status(contexts[1],&status)==GBB_OK && status.state==GBB_STATE_UNINITIALIZED);
     CHECK(api3.clear_context(contexts[0],0)==GBB_OK);
     CHECK(api3.destroy_context(contexts[0])==GBB_OK);

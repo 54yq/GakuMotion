@@ -1,6 +1,25 @@
 # 构建与验证
 
-GakuMotion 由 C++ 插件 `GakuMotion.dll` 和 C# NativeAOT 导入器 `GakuMotion.VmdImporter.Native.dll` 组成。日常使用预编译文件不需要开发工具，安装位置见[安装指南](docs/INSTALLATION.md)。当前运行时基于上游 v0.1.1，分支版本见[更新记录](docs/CHANGELOG.md)。
+GakuMotion 由 C++ 插件 `GakuMotion.dll` 和 C# NativeAOT 导入器 `GakuMotion.VmdImporter.Native.dll` 组成。日常使用预编译文件不需要开发工具，安装位置见[安装指南](docs/INSTALLATION.md)。当前运行时版本为 `0.2.0-rc.4+fork.5.0.12`，选择性移植上游 v0.2.0-rc.4 的修正。详情见[更新记录](docs/CHANGELOG.md)。运行时与测试使用仓库中的 ozz-animation 双骨 IK 源码，构建已启用 /bigobj。请配套使用同版导入器，以提供手臂扭转采样。
+
+## RC4 分支 5.0.4 原生 Swing
+
+使用 tools/GakuBurstBridge/build.ps1 -RunTests 构建配套 0.1.0.18。验证已停用的标志位被拒绝，旧采样入口返回不可用。三人 Live 预览默认关闭，摄影与 Live 需在实际播放时核对角色、原生写入和发束、裙摆响应。
+
+
+## RC4 分支 5.0.3 渲染通知
+
+配套 5.0.2 的 GakuBurstBridge 0.1.0.17。相机回调采用 [GakuLoader 1.2.1 的渲染协调接口](https://github.com/Gaku-Mod-Tools/GakuLoader/blob/v1.2.1/include/GakuRenderCoordination.h)。视线诊断采用 RC4 的共享帧通知。2026-12-14 本地构建、角色图与渲染订阅测试、网页桥接和前端测试通过。
+
+重启后检查 RenderEvents 的 route=render-coordination、LiveAspectPreview 的 wrote_16x9=1 和 horizontal framing。验证原生镜头与 Motion 运镜的主体横向比例，暂停拖动、切镜、移交 Stage 后检查 aspect_restored、退出后相机和界面比例。实机画面待确认。
+
+## RC4 分支 5.0.2 原生物理
+
+运行时配套 GakuBurstBridge 0.1.0.17（本地扩展版）。在 tools/GakuBurstBridge 下为本次构建创建独立的 build 子目录，将 TEMP 和 TMP 指向其中的 tmp，再运行 .\build.ps1 -RunTests -OutputDirectory <本次构建绝对路径>。Runtime、Contracts、离线网页与桥接库分别构建。桥接库保留 C ABI v2/v3 及 Stage 接口，旧模拟计数器为零。
+
+静态核对的游戏 Burst 文件 SHA-256 为 2C7808F1292D1E7D571F5BA51A2A7FE5C103FDFF311A3FF914C9F65B553A5011。三处调用对应两个 Swing 实现，子任务偏移 240，时间字段 556。运行时仍要求类型、大小、身份和实际调用匹配。两个场景外力读取函数独立核验完整指纹、调用参数、返回位置、输出字段与长度。旧版专用的 Quartz、袖部探针和 Stage 特殊时钟功能仍需各自通过验证。
+
+2026-12-13 本地构建及合成测试通过。未部署或加载游戏。验收要分别查看摄影、Live 的主副角色，确认日志出现 requested=2、actual=2，native_passes 和 solver_calls 持续增加。暂停、拖动、换曲和交还 Stage 后还需确认动作、发束、衣摆与退出恢复。
 
 ## 环境与依赖
 

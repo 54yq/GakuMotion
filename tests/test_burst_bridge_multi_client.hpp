@@ -17,6 +17,7 @@ namespace MultiBridgeFixture {
     }
     inline int GBB_CALL Destroy(GbbContext token) { auto* c=Find(token); if (!c) return GBB_E_CONTEXT; ++c->destroys; if (refuseDestroy) return GBB_E_FAULT; c->token=0; return GBB_OK; }
     inline int GBB_CALL Publish(GbbContext token,const GbbFrame* frame) {
+        Check(frame && frame->flags == GBB_FRAME_INJECT, "followers request native injection only");
         auto* c=Find(token); if (!c) return GBB_E_CONTEXT;
         const auto index=static_cast<int>(c-contexts.data()); ++c->publishes;
         if (index==fail) return GBB_E_FAULT;
@@ -59,17 +60,21 @@ static void TestBurstBridgeMultiClient() {
     IdolController ctrl;
     ctrl.fnGetLocalRotation=[](void*,float* q) { q[0]=q[1]=q[2]=0; q[3]=1; };
     ctrl.fnGetLocalPosition=[](void*,float* p) { p[0]=p[1]=p[2]=0; };
+    static int accepted;
+    accepted=0;
+    auto onPose=+[](const GbbFrame& f){++accepted; return f.actor && f.animator && f.unity_frame==60;};
     std::array<IdolBoneBinding,5> bindings;
     for (size_t i=0;i<bindings.size();++i) {
         auto& b=bindings[i]; b.actor=reinterpret_cast<void*>(uintptr_t(i+1));
         b.cachedAnimator=reinterpret_cast<void*>(uintptr_t(i+11));
         b.boneTransforms={reinterpret_cast<void*>(0x20),reinterpret_cast<void*>(0x21)}; b.boneHids={0,10};
-        Check(client.Publish(i,b,ctrl,1.f,60),"each actor consumes only its own confirmed native context");
+        Check(client.Publish(i,b,ctrl,1.f,60,false,false,onPose),"each actor consumes only its own confirmed native context");
     }
     const auto a=client.State(0).token,b=client.State(1).token,c=client.State(2).token;
     Check(a && b && c && a!=b && b!=c && a!=c && client.State(3).token && client.State(4).token,"five actors have distinct opaque context tokens");
     fail=1;
-    Check(!client.Publish(1,bindings[1],ctrl,1.1f,61) && client.State(1).faulted,"native failure latches only the matching actor");
+    Check(!client.Publish(1,bindings[1],ctrl,1.1f,61,false,false,onPose) && client.State(1).faulted,"native failure latches only the matching actor");
+    Check(accepted==5,"each accepted actor can initialize, rejected packets never reset");
     Check(!client.State(0).faulted && !client.State(2).faulted && Find(a)->status.actor==bindings[0].actor && Find(c)->status.actor==bindings[2].actor,
         "one actor's failure leaves the other stream inputs intact");
     Check(client.Publish(0,bindings[0],ctrl,1.1f,61) && client.Publish(2,bindings[2],ctrl,1.1f,61),"unaffected actors keep consuming native data");

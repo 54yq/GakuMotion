@@ -83,14 +83,6 @@ namespace GakuMotion
 				ImGui::Separator();
 				ImGui::Spacing();
 
-				// 实验性底层物理开关
-				ImGui::Text("实验性底层特性:");
-				bool bq = ctx.beforeQuartzExperiment;
-				if (ImGui::Checkbox("BeforeQuartz 实验 (优先于 Quartz 阶段估算)", &bq))
-				{
-					if (ctx.fnSetBeforeQuartzExperiment) ctx.fnSetBeforeQuartzExperiment(ctx.self, bq);
-				}
-
 				ImGui::EndTabItem();
 			}
 

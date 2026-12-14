@@ -11,6 +11,8 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <atomic>
 #include <cstdio>
 #include <mutex>
@@ -25,6 +27,7 @@ namespace GakuMotion::csharp_import
 {
 	using RunFn = int32_t (*)(const char* requestUtf8Json, char* responseUtf8Json, int32_t responseCapacity);
 	using AbiFn = int32_t (*)();
+	using ArmTwistSourceFn = int32_t (*)(const char*, float, float, int32_t, const float*, float*, int32_t);
 	using MouthSourceFn = int32_t (*)(const char*, float, float, int32_t, float*, int32_t);
 
 	namespace detail
@@ -68,6 +71,12 @@ namespace GakuMotion::csharp_import
 		inline RunFn& CameraRun()
 		{
 			static RunFn fn{nullptr};
+			return fn;
+		}
+
+		inline ArmTwistSourceFn& ArmTwistSourceRead()
+		{
+			static ArmTwistSourceFn fn{};
 			return fn;
 		}
 
@@ -264,6 +273,9 @@ namespace GakuMotion::csharp_import
 				auto cameraAbi = reinterpret_cast<AbiFn>(GetProcAddress(module, "GkCameraImporter_AbiVersion"));
 				CameraRun() = cameraAbi && cameraAbi() == 1
 					? reinterpret_cast<RunFn>(GetProcAddress(module, "GkCameraImport_Run")) : nullptr;
+				auto twistAbi = reinterpret_cast<AbiFn>(GetProcAddress(module, "GkArmTwistSource_AbiVersion"));
+				ArmTwistSourceRead() = twistAbi && twistAbi() == 1
+					? reinterpret_cast<ArmTwistSourceFn>(GetProcAddress(module, "GkArmTwistSource_Read")) : nullptr;
 				auto mouthAbi = reinterpret_cast<AbiFn>(GetProcAddress(module, "GkMouthSource_AbiVersion"));
 				MouthSourceRead() = mouthAbi && mouthAbi() == 1
 					? reinterpret_cast<MouthSourceFn>(GetProcAddress(module, "GkMouthSource_Read")) : nullptr;
@@ -309,6 +321,26 @@ namespace GakuMotion::csharp_import
 	{
 		std::lock_guard<std::mutex> lock(detail::Mutex());
 		return detail::Detail();
+	}
+
+	inline bool ReadArmTwistSource(const std::string& sourceVmdUtf8, float sourceFps, float clipFps,
+		int32_t clipFrames, const std::array<float, 12>& axes, std::vector<float>& values)
+	{
+		if (sourceVmdUtf8.empty() || clipFrames <= 0 || clipFrames > 4'000'000 ||
+			!std::isfinite(sourceFps) || sourceFps <= 0.0f || !std::isfinite(clipFps) || clipFps <= 0.0f)
+			return false;
+		ArmTwistSourceFn read = nullptr;
+		{
+			std::lock_guard<std::mutex> lock(detail::Mutex());
+			if (detail::LoadLocked(detail::PluginsRoot())) read = detail::ArmTwistSourceRead();
+		}
+		if (!read) return false;
+
+		std::vector<float> result(static_cast<size_t>(clipFrames) * 4);
+		if (read(sourceVmdUtf8.c_str(), sourceFps, clipFps, clipFrames, axes.data(), result.data(),
+			static_cast<int32_t>(result.size())) != 0) return false;
+		values.swap(result);
+		return true;
 	}
 
 	inline int32_t ReadMouthSource(const char* path, float sourceFps, float clipFps,
@@ -497,7 +529,7 @@ namespace GakuMotion::csharp_import
 		json += ",\"camera_fps\":";
 		json += cameraFpsBuffer;
 		char cameraScaleBuffer[64]{};
-		std::snprintf(cameraScaleBuffer, sizeof(cameraScaleBuffer), "%.6f", request.cameraScale > 0.0f ? request.cameraScale : 0.083f);
+		std::snprintf(cameraScaleBuffer, sizeof(cameraScaleBuffer), "%.6f", request.cameraScale > 0.0f ? request.cameraScale : 0.080f);
 		json += ",\"camera_scale\":";
 		json += cameraScaleBuffer;
 		json += ",\"camera_root_registration\":";

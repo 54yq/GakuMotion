@@ -83,10 +83,9 @@ namespace GakuMotion
 		case PhysicsMonitorState::NoSample: ImGui::TextWrapped("等待动作播放，尚无监控数据。"); break;
 		case PhysicsMonitorState::Stale: ImGui::TextWrapped("当前没有新的播放数据；下方为上次记录。"); break;
 		case PhysicsMonitorState::Off: ImGui::TextWrapped("物理已关闭。"); break;
-		case PhysicsMonitorState::Builtin: ImGui::TextWrapped("当前使用内建物理。"); break;
 		case PhysicsMonitorState::Native: ImGui::TextWrapped("原生物理正在处理当前角色。"); break;
-		case PhysicsMonitorState::Waiting: ImGui::TextWrapped("原生物理尚未确认生效，当前回退到内建物理。"); break;
-		case PhysicsMonitorState::Fault: ImGui::TextWrapped("原生物理接口发生错误，当前回退到内建物理。"); break;
+		case PhysicsMonitorState::Waiting: ImGui::TextWrapped("原生物理尚未确认生效。"); break;
+		case PhysicsMonitorState::Fault: ImGui::TextWrapped("原生物理接口发生错误。"); break;
 		}
 		if (monitor.observed)
 		{
@@ -129,43 +128,26 @@ namespace GakuMotion
 		// =========================================================================
 		ImGui::TextUnformatted("物理引擎");
 
-		// 与 RuntimeConfig / Core 使用相同的后端编号。
+		// 下拉菜单索引 1 对应原生后端编号 2。
 		static const char* kPhysicsOptions[] = {
 			"关闭",
-			"内建物理",
 			"原生物理（默认，实验性）"
 		};
 
-		int currentChoice = (std::clamp)(ctx.physicsBackend, 0, 2);
+		int currentChoice = ctx.physicsBackend == 2 ? 1 : 0;
 
 		ImGui::SetNextItemWidth((std::min)(240.0f, ImGui::GetContentRegionAvail().x));
 		if (ImGui::Combo("##physics_engine_select", &currentChoice, kPhysicsOptions, IM_ARRAYSIZE(kPhysicsOptions)))
 		{
-			if (ctx.fnSetPhysicsBackend) ctx.fnSetPhysicsBackend(ctx.self, currentChoice);
+			if (ctx.fnSetPhysicsBackend) ctx.fnSetPhysicsBackend(ctx.self, currentChoice ? 2 : 0);
 		}
 		ImGui::TextWrapped("选择在本次运行中生效；重启或控制文件变更后读取 control.json 的设置。");
 		if (ctx.physicsBackend == 2)
 		{
-			bool beforeQuartz = ctx.beforeQuartzExperiment;
-			ImGui::BeginDisabled(!ctx.fnSetBeforeQuartzExperiment);
-			if (ImGui::Checkbox("BeforeQuartz 同源输入 [实验性]", &beforeQuartz) && ctx.fnSetBeforeQuartzExperiment)
-				ctx.fnSetBeforeQuartzExperiment(ctx.self, beforeQuartz);
-			ImGui::EndDisabled();
-			ImGui::TextWrapped("让 Quartz 与 Swing 使用同一份 MMD 姿势。在本次运行中生效。");
-			if (ctx.beforeQuartzExperiment)
-			{
-				const bool current = ctx.physicsMonitorFresh && ctx.physicsMonitor.beforeQuartzRequested;
-				const auto state = ClassifyPhysicsMonitor(ctx.physicsMonitor, current);
-				ImGui::TextUnformatted(state == PhysicsMonitorState::Native ? "同源输入已确认（主角色）" :
-					state == PhysicsMonitorState::Fault ? "同源输入未生效，当前使用内建物理" :
-					"等待主角色原生任务确认");
-			}
 			ImGui::PushStyleColor(ImGuiCol_Text, GuiTheme::WarningColor());
-			ImGui::TextWrapped("已选择原生物理实验；原生接口不可用时回退到内建物理。选择后端不代表原生物理已实际运行。");
+			ImGui::TextWrapped("已选择原生物理实验；原生接口不可用时停止物理注入。选择后端不代表原生物理已实际运行。");
 			ImGui::PopStyleColor();
 		}
-		else if (ctx.physicsBackend == 1)
-			ImGui::TextWrapped("内建弹簧骨为保底方案，不包含官方碰撞模型。");
 
 		ImGui::Spacing();
 

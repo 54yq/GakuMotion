@@ -107,6 +107,11 @@ describe('StagePage', () => {
 })
 
 describe('DeveloperPage', () => {
+  it('omits the retired physics control', () => {
+    render(<DeveloperPage />)
+    expect(screen.queryByRole('checkbox', { name: 'BeforeQuartz' })).toBeNull()
+  })
+
   it('toggles the current native sound-effects setting via experiments.set', async () => {
     const user = userEvent.setup()
     render(<DeveloperPage />)
@@ -118,6 +123,11 @@ describe('DeveloperPage', () => {
 })
 
 describe('SettingsPage', () => {
+  it('shows the effective primary physics backend separately from the preference', () => {
+    render(<SettingsPage primaryPhysics="原生异常" />)
+    expect(screen.getByText('原生异常')).toBeInTheDocument()
+  })
+
   it('lists the static hotkey table and switches physics backend', async () => {
     const user = userEvent.setup()
     render(<SettingsPage />)
@@ -125,8 +135,12 @@ describe('SettingsPage', () => {
     expect(screen.getByText('F9')).toBeInTheDocument()
     expect(screen.getByText('Shift + F11')).toBeInTheDocument()
     await user.click(screen.getByRole('combobox', { name: '物理引擎' }))
-    await user.click(await screen.findByRole('option', { name: '内建物理' }))
-    await waitFor(() => expect(motionStore.getState().physicsBackend).toBe(1))
+    expect(screen.queryByRole('option', { name: '内建物理' })).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('option', { name: '关闭' }))
+    await waitFor(() => expect(motionStore.getState().physicsBackend).toBe(0))
+    await user.click(screen.getByRole('combobox', { name: '物理引擎' }))
+    await user.click(await screen.findByRole('option', { name: '原生物理（默认，实验性）' }))
+    await waitFor(() => expect(motionStore.getState().physicsBackend).toBe(2))
   })
 })
 

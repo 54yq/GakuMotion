@@ -72,15 +72,17 @@ if ($Target -eq 'Runtime' -or $Target -eq 'All') {
         $nativeObjects = Join-Path $OutputRoot 'obj\native'
         New-Item -ItemType Directory -Path $nativeOutput,$nativeObjects -Force | Out-Null
         $compiler = Join-Path $msvc.FullName 'bin\Hostx64\x64\cl.exe'
-        $sources = @('src/GakuMotionPlugin.cpp', 'deps/imgui/imgui.cpp', 'deps/imgui/imgui_draw.cpp',
+        $sources = @('src/GakuMotionPlugin.cpp', 'src/GkOzzTwoBoneIk.cpp', 'deps/imgui/imgui.cpp', 'deps/imgui/imgui_draw.cpp',
             'deps/imgui/imgui_widgets.cpp', 'deps/imgui/imgui_tables.cpp', 'include/minhook/src/buffer.c',
             'include/minhook/src/hook.c', 'include/minhook/src/trampoline.c',
             'include/minhook/src/hde/hde32.c', 'include/minhook/src/hde/hde64.c') | ForEach-Object { Join-Path $repo $_ }
-        $args = @('/nologo', '/LD', '/std:c++20', '/utf-8', '/O2', '/EHsc', '/MT', '/W3',
+        $args = @('/nologo', '/LD', '/std:c++20', '/utf-8', '/O2', '/bigobj', '/EHsc', '/MT', '/W3',
             '/DWIN32', '/DNDEBUG', '/D_WINDOWS', '/D_USRDLL', '/DGKMOTION_ENABLE_IMGUI',
             "/I$(Join-Path $repo 'include')", "/I$(Join-Path $repo 'src')",
             "/I$(Join-Path $repo 'deps/KineTexture/src')", "/I$(Join-Path $repo 'deps/imgui')",
-            "/Fo$nativeObjects/") + $sources + @('winmm.lib', 'user32.lib', 'comdlg32.lib', 'shell32.lib',
+            "/I$(Join-Path $repo 'deps/ozz-animation/include')",
+            "/Tp$(Join-Path $repo 'deps/ozz-animation/src/animation/runtime/ik_two_bone_job.cc')",
+            'bcrypt.lib', "/Fo$nativeObjects/") + $sources + @('winmm.lib', 'user32.lib', 'comdlg32.lib', 'shell32.lib',
             '/link', "/OUT:$(Join-Path $nativeOutput 'GakuMotion.dll')",
             "/IMPLIB:$(Join-Path $nativeObjects 'GakuMotion.lib')", '/SUBSYSTEM:WINDOWS', '/OPT:REF', '/OPT:ICF')
         & $compiler @args
@@ -195,7 +197,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw ('Model renderer fallback contract tests failed: ' + $fallback) }
     }
     $visibilityExe = Join-Path $OutputRoot 'actor_visibility_contracts.exe'
-    & $compiler /nologo /std:c++20 /utf-8 /EHsc /MT /W4 "/I$(Join-Path $repo 'src')" (Join-Path $repo 'tests/test_actor_model_visibility.cpp') "/Fe:$visibilityExe" "/Fo:$(Join-Path $OutputRoot 'actor_visibility_contracts.obj')"
+    & $compiler /nologo /std:c++20 /utf-8 /EHsc /MT /W4 "/I$(Join-Path $repo 'src')" "/I$(Join-Path $repo 'include')" "/I$(Join-Path $repo 'deps/KineTexture/src')" (Join-Path $repo 'tests/test_actor_model_visibility.cpp') winmm.lib user32.lib "/Fe:$visibilityExe" "/Fo:$(Join-Path $OutputRoot 'actor_visibility_contracts.obj')"
     if ($LASTEXITCODE -ne 0) { throw 'Actor visibility contract build failed.' }
     & $visibilityExe
     if ($LASTEXITCODE -ne 0) { throw 'Actor visibility contract tests failed.' }
@@ -209,6 +211,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Costume physics contract build failed.' }
     & $costumeExe
     if ($LASTEXITCODE -ne 0) { throw 'Costume physics contract tests failed.' }
+    $ikExe = Join-Path $OutputRoot 'synthetic_ozz.exe'
+    & $compiler /nologo /std:c++20 /utf-8 /EHsc /MT /W3 "/I$repo/src" "/I$repo/include" "/I$repo/deps/ozz-animation/include" `
+        "/Tp$repo/deps/ozz-animation/src/animation/runtime/ik_two_bone_job.cc" `
+        "$repo/src/GkOzzTwoBoneIk.cpp" "$repo/tests/test_ozz_two_bone.cpp" "/Fo$OutputRoot/" "/Fe:$ikExe"
+    if ($LASTEXITCODE -ne 0) { throw 'Ozz IK build failed.' }
+    & $ikExe
+    if ($LASTEXITCODE -ne 0) { throw 'Ozz IK checks failed.' }
     $coreExe = Join-Path $OutputRoot 'synthetic_core.exe'
     $coreObj = Join-Path $OutputRoot 'synthetic_core.obj'
     $coreArgs = @('/nologo', '/std:c++20', '/utf-8', '/EHsc', '/MT', '/W3',
@@ -220,12 +229,6 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $OutputRoot $fixture) -Force | Out-Null
     & $coreExe $fixture
     if ($LASTEXITCODE -ne 0) { throw ('Synthetic core tests failed: ' + $LASTEXITCODE) }
-    $propTimelineExe = Join-Path $OutputRoot 'stage_prop_timeline_contracts.exe'
-    & $compiler /nologo /std:c++20 /utf-8 /EHsc /MT "/I$repo/src" "/I$repo/deps/KineTexture/src" `
-        (Join-Path $repo 'tests/test_stage_prop_timeline.cpp') "/Fe:$propTimelineExe" "/Fo:$(Join-Path $OutputRoot 'stage_prop_timeline_contracts.obj')"
-    if ($LASTEXITCODE -ne 0) { throw 'Stage prop timeline contract compile failed.' }
-    & $propTimelineExe $OutputRoot
-    if ($LASTEXITCODE -ne 0) { throw 'Stage prop timeline contract failed.' }
     $webForkExe = Join-Path $OutputRoot 'fork_web_panel_contracts.exe'
     & $compiler /nologo /std:c++20 /utf-8 /EHsc /MT /W3 `
         "/I$(Join-Path $repo 'src')" "/I$(Join-Path $repo 'include')" "/I$(Join-Path $repo 'deps/KineTexture/src')" `

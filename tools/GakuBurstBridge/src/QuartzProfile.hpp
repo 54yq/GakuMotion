@@ -58,24 +58,33 @@ inline constexpr SwingPropertyReaderVariant SwingPropertyReaders[]{
     {0x280b0,0x100f0,0x11369,0x282ca,0x6fe5efa5a3a6e6deull,
      {0x4d,0xb8,0x48,0x8d,0x95,0x8c,0,0,0,0x4c,0x8d,0x85,0xe0,1,0,0}},
     {0xcc8e0,0xade00,0xaeddb,0xcca83,0x7c92f037b1f1b135ull,
+     {0x8d,0x95,0x8c,0,0,0,0x4c,0x8d,0x85,0xf8,1,0,0,0xc5,0xf8,0x77}},
+    // 2026-12-11 x64, Burst SHA-256 2C7808F1292D1E7D571F5BA51A2A7FE5C103FDFF311A3FF914C9F65B553A5011.
+    // Require exact unwind range, call target, arguments and complete reader fingerprint.
+    {0x2d3d0,0x11320,0x12599,0x2d5ea,0x0e88e6195a8623fdull,
+     {0x4d,0xb8,0x48,0x8d,0x95,0x8c,0,0,0,0x4c,0x8d,0x85,0xe0,1,0,0}},
+    {0xd9d80,0xb7e70,0xb8e4b,0xd9f23,0x2a95cbdf71ec97b0ull,
      {0x8d,0x95,0x8c,0,0,0,0x4c,0x8d,0x85,0xf8,1,0,0,0xc5,0xf8,0x77}}
 };
-inline const SwingPropertyReaderVariant* VerifySwingPropertyReader(HMODULE module,uintptr_t swing) {
+inline bool MatchesSwingPropertyReader(uintptr_t base, uint32_t size, const SwingPropertyReaderVariant& v) {
     __try {
-        const auto base = reinterpret_cast<uintptr_t>(module);
-        const auto size = ImageSize(module);
-        for (const auto& v:SwingPropertyReaders) {
-            if (swing != base+v.swing) continue;
-            const auto* bytes = reinterpret_cast<const unsigned char*>(base+v.reader);
-            if (v.end>size || v.callReturn>size || !Executable(bytes) ||
-                !ExactFunction(base,v.reader,v.end) || !RelativeCall(base,v.callReturn,v.reader) ||
-                std::memcmp(reinterpret_cast<void*>(base+v.callReturn-5-sizeof(v.callArguments)),
-                            v.callArguments,sizeof(v.callArguments))) return nullptr;
-            uint64_t hash = 14695981039346656037ull;
-            for (uint32_t i=0;i<v.end-v.reader;++i) hash = (hash^bytes[i])*1099511628211ull;
-            return hash==v.fingerprint ? &v : nullptr;
-        }
-        return nullptr;
-    } __except(EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+        if (!base || v.reader >= v.end || v.end > size || v.callReturn > size ||
+            v.callReturn < 5 + sizeof(v.callArguments)) return false;
+        const auto* bytes = reinterpret_cast<const unsigned char*>(base + v.reader);
+        if (!Executable(bytes) || !ExactFunction(base, v.reader, v.end) ||
+            !RelativeCall(base, v.callReturn, v.reader) ||
+            std::memcmp(reinterpret_cast<void*>(base + v.callReturn - 5 - sizeof(v.callArguments)),
+                        v.callArguments, sizeof(v.callArguments))) return false;
+        uint64_t hash = 14695981039346656037ull;
+        for (uint32_t i = 0; i < v.end - v.reader; ++i) hash = (hash ^ bytes[i]) * 1099511628211ull;
+        return hash == v.fingerprint;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+inline const SwingPropertyReaderVariant* VerifySwingPropertyReader(HMODULE module, uintptr_t swing) {
+    const auto base = reinterpret_cast<uintptr_t>(module);
+    const auto size = ImageSize(module);
+    for (const auto& v : SwingPropertyReaders)
+        if (swing == base + v.swing && MatchesSwingPropertyReader(base, size, v)) return &v;
+    return nullptr;
 }
 } // namespace gbb::profile

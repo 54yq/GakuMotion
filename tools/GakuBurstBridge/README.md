@@ -1,5 +1,10 @@
 # 本仓库配套源码说明
 
+本地 0.1.0.18 保留原生 Swing、多角色上下文、场景外力过滤与 Stage 时钟校验。旧实验标志 4 和 8 不再接受。仅保留旧分步读取的二进制入口，调用返回 GBB_E_UNAVAILABLE。
+
+
+本地 0.1.0.17 沿用配套 0.1.0.15 源码的多角色与 Stage 扩展，移植 [上游结构发现分支](https://github.com/crested-ezios/GakuBurstBridge/commit/f6bac026cfd3be2fdac0da15ca6e3ed892f4ed13) 的作业字段验证、Swing 调用匹配、属性读取校验与合成测试。场景外力读取指纹增加 2026-12-11 游戏版本。未经独立验证的实验接口仍会拒绝请求。下文保留早期版本来源。
+
 本目录包含独立构建的 GakuBurstBridge 源码，基于上游 dev 提交 `8536b659fa569812273fc8d037917111b3ca04b1`，并整合本地动态上下文修改（准备提交 `c83756fc6281b5f41ae3a7a8eb845fd5bc7982ac`）。它是独立伴生库，并非 GakuMotion 主插件。
 
 `SOURCE_PROVENANCE.json` 和 `SOURCE_REVIEW.md` 是早期来源与审阅记录，不是本目录当前版本的逐文件校验清单。MinHook 已包含许可和来源说明；其精确 fork/修改来源尚未确认，详见 `deps/minhook/UPSTREAM.md` 和既有来源记录。

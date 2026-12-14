@@ -11,6 +11,25 @@ namespace GakuMotion::live_physics_clock
         return destroy();
     }
 
+    inline bool ValidEmptyTrack(int ports,bool forward,bool reverse,float weight)
+    {
+        return ports==1 && forward && reverse && weight==1.f;
+    }
+
+    // Only a running GameTime graph may be borrowed. Never resume it
+    // until the replacement has finished releasing the rig.
+    template<class Read, class SetGameTime, class Play>
+    bool RestoreRunningGraph(Read read, SetGameTime setGameTime, Play play)
+    {
+        int mode{};
+        unsigned char playing{};
+        if (!read(mode,playing)) return false;
+        if (mode!=3 && mode!=1) return true; // another owner changed the clock
+        if (mode==3 && !setGameTime()) return false;
+        if (!playing && !play()) return false;
+        return read(mode,playing) && mode==1 && playing;
+    }
+
     // Keep transport/audio authoritative. A hitch can leave the visual sample
     // briefly behind, with a bounded deficit when the frame rate stays low.
     struct PoseClock
@@ -48,10 +67,10 @@ namespace GakuMotion::live_physics_clock
     }
 
     inline bool ShouldRun(bool takeover, bool fault, int backend, bool playing, bool paused,
-                          bool hasInput, bool ownsClock = false, bool preview = false)
+                          bool hasInput, bool ownsClock = false, bool preview = false, bool independent = false)
     {
         return takeover && !fault && backend == 2 &&
-            !IsTransportPaused(takeover, paused) && (playing || (preview && ownsClock)) && (hasInput || ownsClock);
+            (paused ? (independent && ownsClock) : ((playing || (preview && ownsClock)) && (hasInput || ownsClock)));
     }
 
     inline bool CanPublish(bool playing, bool paused, bool hasInput, bool ownsClock, bool preview = false)

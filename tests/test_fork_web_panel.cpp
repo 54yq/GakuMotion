@@ -46,7 +46,46 @@ int main()
 			[action](const auto& command) { return command.action == action; });
 	};
 
-	const auto snapshot = request("fork.get");
+	{
+		Core libraryCore;
+		Bridge panel(libraryCore, {});
+		std::vector<std::string> events;
+		panel.SetEventSink([](void* data, const char* json) {
+			if (std::strstr(json, "\"name\":\"library.changed\""))
+				static_cast<std::vector<std::string>*>(data)->emplace_back(json);
+		}, &events);
+		panel.OnShow();
+		panel.OnUiTick();
+		libraryCore.player.currentTime = 8.0f;
+		panel.OnUiTick();
+		check(events.size() == 1, "playback ticks do not resend the library");
+		libraryCore.motions.push_back(track);
+		panel.OnUiTick();
+		check(events.size() == 2 && events.back().find("Synthetic ensemble") != std::string::npos, "library count invalidates the snapshot");
+		libraryCore.motions.front().title = "Revised title";
+		++libraryCore.libraryRevision;
+		panel.OnUiTick();
+		check(events.size() == 3 && events.back().find("Revised title") != std::string::npos, "same-size replacement publishes new titles");
+		libraryCore.playlistNotice = "Scan queued";
+		panel.OnUiTick();
+		check(events.size() == 4 && events.back().find("Scan queued") != std::string::npos, "notices are independent of the revision");
+		std::promise<decltype(libraryCore.libraryScan.get())> scan;
+		libraryCore.libraryScan = scan.get_future();
+		panel.OnUiTick();
+		check(events.size() == 5 && events.back().find("\"refreshing\":true") != std::string::npos, "scan start refreshes state");
+		libraryCore.libraryScan = {};
+		panel.OnUiTick();
+		check(events.size() == 6 && events.back().find("\"refreshing\":false") != std::string::npos, "scan completion refreshes state");
+		panel.OnHide();
+		panel.OnShow();
+		panel.OnUiTick();
+		check(events.size() == 7, "reopening always sends a complete library");
+		panel.SetEventSink(nullptr, nullptr);
+	}
+
+    check(!request("experiments.get").FindPath("result.settings.beforeQuartz"), "retired setting absent");
+    check(!ok(request("experiments.setBeforeQuartz",R"({"enabled":true})")), "legacy method also rejects");
+    const auto snapshot = request("fork.get");
 	check(ok(snapshot) && snapshot.IntPath("result.owner", 0) == 19, "Live state exposes its opaque owner token");
 	check(snapshot.StringPath("result.primaryPhysics", "") == "等待播放", "Primary physics waits for a runtime sample");
 	core.player.state = PlaybackState::Playing;
@@ -58,9 +97,9 @@ int main()
 	core.physicsMonitorAt = std::chrono::steady_clock::now();
 	check(request("fork.get").StringPath("result.primaryPhysics", "") == "原生物理运行中",
 		"Primary physics reflects a current native sample");
-	core.physicsMonitor.actual = 1;
-	check(request("fork.get").StringPath("result.primaryPhysics", "") == "原生待确认，当前内建",
-		"Primary physics reports the current fallback while native is pending");
+	core.physicsMonitor.actual = 0;
+	check(request("fork.get").StringPath("result.primaryPhysics", "") == "原生待确认",
+		"Primary physics reports pending until injection is confirmed");
 	core.player.state = PlaybackState::Stopped;
 	check(request("fork.get").StringPath("result.primaryPhysics", "") == "暂无当前数据",
 		"Primary physics stops reporting a sample when playback stops");
@@ -97,7 +136,7 @@ int main()
 	check(ok(request("fork.command", R"({"action":"live.depthOfField","session":12,"owner":19,"value":false})")) &&
 		!core.ShouldDisableLiveDof(), "Manual override can restore depth of field in VMD mode");
 	check(ok(request("fork.command", R"({"action":"live.depthOfFieldAuto","session":12,"owner":19})")) &&
-		core.ShouldDisableLiveDof() && core.liveDepthOfFieldOverride < 0, "Automatic VMD depth of field behavior can be restored");
+		core.ShouldDisableLiveDof() && core.liveDepthOfFieldOverride < 0, "Default Live depth of field suppression can be restored");
 	check(ok(request("fork.command", R"({"action":"live.actorLightingColor","session":12,"owner":19,"channel":"key","value":{"x":1,"y":0.5,"z":0.25}})")) &&
 		core.actorLightingStyle.colors[0].y == .5f && core.actorLightingStyle.colors[1].y == 1.f,
 		"Only the chosen lighting channel receives the custom color");
@@ -231,92 +270,6 @@ int main()
 		"The upstream Web library can select a track from an external folder");
 	check(!ok(request("library.delete", R"({"key":"fixture","revision":)" + libraryRevision + "}")) &&
 		!queued(Core::GuiAction::DeleteFiles), "The Web library cannot delete an imported external track");
-    check(ok(request("fork.command", R"({"action":"externalStage.gradeColor","session":12,"value":11061247})")) &&
-        request("fork.get").IntPath("result.externalStageGradeColor", -1) == 11061247,
-        "Stage palette color is reported by the runtime");
-    check(!ok(request("fork.command", R"({"action":"externalStage.gradeColor","session":12,"value":16777216})")) &&
-        !ok(request("fork.command", R"({"action":"externalStage.gradeStrength","session":12,"value":2.01})")),
-        "Stage palette rejects out-of-range settings");
-    check(ok(request("fork.command", R"({"action":"externalStage.gradeStrength","session":12,"value":0})")) &&
-        externalStageGradeStrength.load() == 0, "Stage palette accepts zero strength");
-    check(ok(request("fork.command", R"({"action":"externalStage.gradeStrength","session":12,"value":2})")) &&
-        externalStageGradeStrength.load() == 2, "Stage palette accepts 200 percent strength");
-    check(externalStageActorAmbientStrength.load() == 1 &&
-        ok(request("fork.command", R"({"action":"externalStage.actorAmbientStrength","session":12,"value":2})")) &&
-        externalStageActorAmbientStrength.load() == 2 &&
-        !ok(request("fork.command", R"({"action":"externalStage.actorAmbientStrength","session":12,"value":2.01})")),
-        "Actor ambient defaults to 100 percent and accepts strength up to 200 percent");
-    const auto previousConfigRoot = core.configRoot;
-    const auto strengthsFixture = std::filesystem::temp_directory_path() /
-        ("gakumotion-strength-settings-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    core.configRoot = MotionPathToUtf8(strengthsFixture);
-    externalStageActorAmbientStrength.store(0.25f);
-    check(ok(request("fork.command", R"({"action":"externalStage.saveStrengths","session":12})")),
-        "Save persists both stage strengths");
-    check(ok(request("fork.command", R"({"action":"externalStage.resetStrengths","session":12})")) &&
-        externalStageGradeStrength.load() == 1 && externalStageActorAmbientStrength.load() == 1,
-        "Reset previews the default for both stage strengths");
-    check(core.LoadExternalStageStrengths() && externalStageGradeStrength.load() == 2 &&
-        externalStageActorAmbientStrength.load() == 0.25f,
-        "Reload restores the explicitly saved pair");
-    externalStageActorAmbientStrength.store(1.75f);
-    check(ok(request("fork.command", R"({"action":"externalStage.resetStrengths","session":12,"target":"grade"})")) &&
-        externalStageGradeStrength.load() == 1 && externalStageActorAmbientStrength.load() == 1.75f,
-        "Reset only changes the selected strength");
-    check(ok(request("fork.command", R"({"action":"externalStage.saveStrengths","session":12,"target":"grade"})")) &&
-        core.LoadExternalStageStrengths() && externalStageGradeStrength.load() == 1 &&
-        externalStageActorAmbientStrength.load() == 0.25f,
-        "Saving one row preserves the other row's last saved strength");
-    std::filesystem::remove(strengthsFixture / "external_stage_strengths.json");
-    std::filesystem::remove(strengthsFixture);
-    core.configRoot = previousConfigRoot;
-    core.photographyLightingScene = 42;
-    externalStageEnabled.store(true);
-    externalStageActorAmbient.store(false);
-    const auto enablePhotoLighting = R"({"action":"photography.fixedActorLighting","session":12,"value":true})";
-    check(ok(request("fork.command", enablePhotoLighting)) && core.photographyFixedActorLighting &&
-        request("fork.get").BoolPath("result.photographyLightingAvailable", false),
-        "Photography can enable fixed light without a Live owner");
-    check(ok(request("fork.command", R"({"action":"externalStage.actorAmbient","session":12,"value":true})")) &&
-        !core.photographyFixedActorLighting &&
-        request("fork.get").BoolPath("result.photographyLightingFollowsStage", false) &&
-        !ok(request("fork.command", enablePhotoLighting)),
-        "Stage-follow cancels Photography fixed light and blocks re-enabling it");
-    check(ok(request("fork.command", R"({"action":"externalStage.actorAmbient","session":12,"value":false})")) &&
-        !core.photographyFixedActorLighting && ok(request("fork.command", enablePhotoLighting)),
-        "Turning stage-follow off allows a manual restart without restoring the previous toggle");
-    core.photographyLightingScene = 0;
-    core.photographyFixedActorLighting = false;
-    externalStageEnabled.store(false);
-    externalStageActorAmbient.store(true);
-	externalStageStatus.store(1);
-	externalStageFollow.store(true);
-	core.player.state = PlaybackState::Preview;
-	core.player.clip.duration_seconds = 120;
-	core.player.timing.motion = {2.0f, 0.5f};
-	const auto enableTrial = R"({"action":"externalStage.sourcePropTrial","session":12,"value":true})";
-	check(!ok(request("fork.command", enableTrial)), "A missing curve file cannot activate the trial");
-	stage_prop_timeline::Cue trial{1, 1, false, 1293, 1353};
-	trial.movement = stage_prop_timeline::Movement::SourceAttachment;
-	core.player.sourcePropTrialCues = {trial};
-	core.stagePropCues.clear();
-	check(ok(request("fork.command", enableTrial)) && core.SourcePropTrialActive() && core.stagePropCues.empty(),
-		"Source trial starts independently of the saved stage cue list");
-	check(ok(request("fork.command", R"({"action":"externalStage.sourcePropTrialSeek","session":12,"frame":1293})")) &&
-		core.guiCommands.back().action == Core::GuiAction::Seek &&
-		std::abs(core.guiCommands.back().value - (1293.f / 60.f + .5f)) < .0001f,
-		"Jumping to an original source frame respects the motion speed and offset");
-	const float firstTime = core.guiCommands.back().value;
-	core.player.currentTime = firstTime;
-	check(request("fork.get").BoolPath("result.sourcePropTrial.active", false) &&
-		request("fork.get").IntPath("result.sourcePropTrial.frame", -1) == 1293,
-		"The bridge reports the current source frame");
-	++core.loadedMotionGeneration;
-	check(!core.SourcePropTrialActive(), "A new clip invalidates the old trial");
-	check(ok(request("fork.command", enableTrial)) &&
-		ok(request("fork.command", R"({"action":"externalStage.sourcePropTrial","session":12,"value":false})")) &&
-		!core.SourcePropTrialActive() && core.stagePropCues.empty(),
-		"Ending the trial leaves saved stage cues empty");
 	std::printf("Web/fork bridge: %d checks, %d failures\n", cases, failures);
 	return failures ? 1 : 0;
 }

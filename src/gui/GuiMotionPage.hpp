@@ -26,7 +26,7 @@ namespace GakuMotion
 		controller.useRestRotations = true; // 静息姿态对齐自动保持启用
 
 		ImGui::TextUnformatted("驱动角色");
-		if (ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize("物理：原生待确认，当前内建").x + ImGui::GetStyle().ItemSpacing.x) ImGui::SameLine();
+		if (ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize("物理：原生待确认").x + ImGui::GetStyle().ItemSpacing.x) ImGui::SameLine();
 		ImGui::TextDisabled("物理：%s", PrimaryPhysicsLabel(ctx));
 		const std::string targetLabel = ctx.sceneActors.empty() ? "当前场景没有可驱动角色" :
 			(ctx.targetActorLabel.empty() ? "正在识别角色" : ctx.targetActorLabel);

@@ -3,6 +3,7 @@
 #endif
 #include "GkNativeSwingRenderFilter.hpp"
 #include "GakuLocalifyCameraRender.h"
+#include "GkRenderEvents.hpp"
 #include "GkCaptureGuard.hpp"
 #include "GkCaptureSafety.hpp"
 #include "GkGmlClient.hpp"
@@ -37,7 +38,7 @@
 #include "GkBurstBridgeClient.hpp"
 #include "GkBurstBridgeMultiClient.hpp"
 #include "GkLiveProbeSummary.hpp"
-#include "GkFallbackPhysics.hpp"
+#include "GkSecondaryBoneSampler.hpp"
 #include "GkCostumePhysicsCapture.hpp"
 #include "GkPlacementResetDebounce.hpp"
 #include "GakuPhysicsDiagnostics.h"
@@ -66,6 +67,10 @@
 #include <locale>
 #include "GkWindowsPaths.hpp"
 #include "GkDofRenderGate.hpp"
+#include "GkOzzTwoBoneIk.hpp"
+#include "sleeve/GkUpperTwistTrial.hpp"
+#include "sleeve/GkSleeveCorrection.hpp"
+#include "sleeve/GkSleeveAutoRecipe.hpp"
 
 static bool RefreshSceneActors(GakuMotion::Core& core, bool force = false, bool refreshProps = true);
 
@@ -163,7 +168,6 @@ namespace
 	bool g_groundShadowProbeAttempted = false;
 	bool g_bodyShadowProbeAttempted = false;
 	GakuMotion::BurstBridgeClient g_burstBridge;
-	GakuMotion::FallbackPhysics g_fallbackPhysics;
     struct LivePhaseTimes {
         using Clock = std::chrono::steady_clock;
         Clock::duration presenterScan{}, protection{}, roster{}, clock{}, diagnostics{}, smooth{}, renderApply{}, renderRestore{};
@@ -261,34 +265,10 @@ namespace
 		if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][CostumePhysics] file=%s automatic=%d", label.c_str(), int(automatic));
 	}
 
-	void PublishFallbackPhysics(GakuMotion::Core& core, GakuMotion::FallbackPhysics& solver,
-		const GakuMotion::IdolBoneBinding& binding, const GakuMotion::MotionPlayer& player,
-		unsigned slot, float dt, int frame)
-	{
-		if (!g_costumeCapture.Active() || !CostumeCaptureMatches(core))
-		{
-			solver.Publish(binding, player.controller, dt, frame);
-			return;
-		}
-		GakuMotion::FallbackPhysics::CostumeFrame costume;
-		solver.Publish(binding, player.controller, dt, frame, &costume);
-		g_costumeCapture.Record(slot, binding.actor, frame, player.currentTime, dt, static_cast<int>(core.player.state),
-			core.player.SeekCount(), core.player.scrubbing, solver, costume);
-	}
-
-	void ReleaseFallbackToNative(GakuMotion::FallbackPhysics& solver,
-		const GakuMotion::IdolBoneBinding& binding, const GakuMotion::IdolController& controller, unsigned role)
-	{
-		const auto result = solver.ReleaseToNative(binding, controller);
-		if (g_hostContext.logInfo && (result.restored || result.preserved || result.unreadable))
-			g_hostContext.logInfo("[GakuMotion][PhysicsHandoff] slot=%u actor=%p restored=%zu preserved=%zu unverified=%zu",
-				role, binding.actor, result.restored, result.preserved, result.unreadable);
-	}
 	GakuPhysicsDiagnosticSnapshot g_physicsDiagnostic{};
 	int g_physicsBackend = -1, g_physicsActual = 0, g_physicsFrame = -1;
 	uint64_t g_physicsMotionGeneration = 0;
 	int g_physicsSeeks = -1;
-	bool g_physicsBeforeQuartz = false, g_physicsSleeveDiagnostics = false;
 	float g_physicsTime = -1.0f;
 	void* g_physicsActor = nullptr;
 	std::string g_physicsReason;
@@ -298,49 +278,42 @@ namespace
 	GakuMotion::BurstBridgeMultiClient g_followerBridge;
 	struct FollowerPhysics
 	{
-		GakuMotion::FallbackPhysics fallback;
 		void* actor{};
 		uint64_t bindingGeneration{};
 		int backend{-1}, frame{-1}, seeks{-1}, actual{};
 		float time{-1};
-		bool quartz{}, diagnostics{};
-		std::chrono::steady_clock::time_point lastTick{};
 		std::string reason;
 	};
 	std::deque<FollowerPhysics> g_followerPhysics;
 	bool RestoreFollowerClock(size_t index);
 	void ResetFollowerClock(size_t index);
 
-	bool ClearFollowerPhysics(size_t index, GakuMotion::MotionPlayer* player, bool abandoned = false)
+	bool OnMotionPosePublished(const GbbFrame& packet);
+	void ForgetMotionPose(void* actor);
+	bool ReleaseAllPhotoClips(bool departed = false);
+	bool ReleasePhotoClips(void* actor, bool departed = false);
+	void UpdatePhotoClips(void* actor);
+	bool ClearFollowerPhysics(size_t index, bool abandoned = false)
 	{
 		if (index >= g_followerPhysics.size()) return true;
 		auto& slot = g_followerPhysics[index];
-		if (!abandoned && slot.fallback.HasCaptureWrites())
-		{
-			if (!player || player->controller.targetActor != slot.actor ||
-			    !slot.fallback.RestoreForCapture(player->controller))
-			{ g_capturePhysicsUnconfirmed = true; return false; }
-		}
+		if (!ReleasePhotoClips(slot.actor, abandoned)) return false;
 		if (!abandoned && !g_followerBridge.ClearForCapture(index))
 		{ g_capturePhysicsUnconfirmed = true; return false; }
 		if (!g_followerBridge.Clear(index))
 		{ g_capturePhysicsUnconfirmed = true; return false; }
+		ForgetMotionPose(slot.actor);
 		slot = FollowerPhysics{};
 		GakuMotion::Core::Instance().followerPhysicsStatus[index].clear();
 		return true;
 	}
 	bool RestoreFollowerPhysics()
 	{
-		auto& core = GakuMotion::Core::Instance();
 		bool clean = true;
 		for (size_t i = 0; i < g_followerPhysics.size(); ++i)
 		{
 			clean = RestoreFollowerClock(i) && clean;
-			const auto& follower = core.ensemble.Followers()[i];
-			const bool identity = follower.player && follower.actorToken &&
-				core.sceneActorRegistry.Resolve(follower.actorToken, core.sceneActorRegistry.Epoch()) ==
-				follower.player->controller.targetActor;
-			clean = ClearFollowerPhysics(i, identity ? follower.player.get() : nullptr) && clean;
+			clean = ClearFollowerPhysics(i) && clean;
 		}
 		return clean;
 	}
@@ -349,7 +322,7 @@ namespace
 		bool clean = true;
 		for (size_t i = 0; i < g_followerPhysics.size(); ++i) {
 			clean = RestoreFollowerClock(i) && clean;
-			clean = ClearFollowerPhysics(i, nullptr, true) && clean;
+			clean = ClearFollowerPhysics(i, true) && clean;
 		}
 		return clean;
 	}
@@ -373,15 +346,12 @@ namespace
 			if (slot.frame == frame && slot.actor == actor) return;
             const bool paused = GakuMotion::live_physics_clock::IsTransportPaused(
                 core.liveTakeoverActive, core.player.state == GakuMotion::PlaybackState::Paused);
-            const int requested = paused ? 0 : photography ? 2 : core.config.secondaryPhysicsBackend;
-            const bool quartz = !photography && core.config.beforeQuartzExperiment;
-            const bool diagnostics = !photography && core.config.sleeveMuscleDiagnostics;
+            const int requested = paused ? 0 : core.config.secondaryPhysicsBackend;
 			if (slot.actor != actor || slot.bindingGeneration != follower.bindingGeneration || slot.backend != requested ||
-			    slot.quartz != quartz || slot.diagnostics != diagnostics ||
 			    (!paused && (!photography || !core.player.scrubbing) &&
                     (slot.seeks != core.player.SeekCount() || core.player.scrubbing || player.currentTime + .001f < slot.time)))
 			{
-				if (!ClearFollowerPhysics(i, &player))
+				if (!ClearFollowerPhysics(i))
 				{
 					core.ensembleRestoreUnconfirmed = true;
 					core.ensembleNotice = "副角色物理恢复未确认，已停止动作注入";
@@ -390,28 +360,19 @@ namespace
 					return;
 				}
 				slot.actor = actor; slot.bindingGeneration = follower.bindingGeneration; slot.backend = requested;
-				slot.quartz = quartz; slot.diagnostics = diagnostics;
 			}
 			slot.frame = frame; slot.seeks = core.player.SeekCount(); slot.time = player.currentTime;
-			const auto now = std::chrono::steady_clock::now();
-			const float dt = slot.lastTick.time_since_epoch().count() ? std::chrono::duration<float>(now - slot.lastTick).count() : 0.f;
-			slot.lastTick = now;
 			const bool started = photography || core.player.state == GakuMotion::PlaybackState::Playing || g_followerBridge.State(i).outstanding;
-			const bool native = requested == 2 && started && g_followerBridge.Publish(i, binding->second, ctrl, player.currentTime, frame, slot.quartz, slot.diagnostics,
-                hasUnityFrame && core.liveTakeoverActive && core.player.state == GakuMotion::PlaybackState::Playing, filterSceneForces);
-			const std::string reason = paused ? "transport_paused" : requested == 0 ? "off" : requested == 1 ? "fallback" :
+			const bool native = requested == 2 && started && g_followerBridge.Publish(i, binding->second, ctrl, player.AppliedPoseTime(), frame,
+                GakuMotion::ShouldAlignSwingPose(hasUnityFrame, core.liveTakeoverActive, photography,
+                    core.player.state == GakuMotion::PlaybackState::Playing, core.player.scrubbing || player.scrubbing),
+                filterSceneForces, OnMotionPosePublished);
+			const std::string reason = paused ? "transport_paused" : requested == 0 ? "off" :
 				!started ? "native_waiting_for_playback" : g_followerBridge.State(i).reason == "not_requested" ? g_followerBridge.reason : g_followerBridge.State(i).reason;
-			const int actual = photography && !native ? 0 :
-                GakuMotion::SelectSecondaryPhysicsBackend(requested, native, core.liveTakeoverActive, reason);
-			if (requested == 2 && actual != 1 && slot.actual == 1)
-				ReleaseFallbackToNative(slot.fallback, binding->second, ctrl, static_cast<unsigned>(i + 2));
-			slot.actual = actual;
-			if (slot.actual == 1) PublishFallbackPhysics(core, slot.fallback, binding->second, player, static_cast<unsigned>(i + 2), dt, frame);
+			if (!photography || !started || requested!=2 || g_followerBridge.State(i).faulted) ReleasePhotoClips(actor);
+			slot.actual = GakuMotion::SelectSecondaryPhysicsBackend(requested, native);
 			core.followerPhysicsStatus[i] = paused ? "动作已暂停" : slot.actual == 2 ? "原生运行中" :
-				slot.actual == 0 ? (requested == 2 ? "等待原生任务" : "已关闭") :
-				reason == "native_pending_stale" ? "内建（等待原生任务）" :
-				reason == "native_pending" || reason == "native_waiting_for_playback" ? "内建（原生待确认）" :
-				reason == "fallback" ? "内建运行中" : "内建（" + reason + "）";
+				requested == 0 ? "已关闭" : g_followerBridge.State(i).faulted ? "原生异常" : "等待原生任务";
 
 			if (reason != slot.reason)
 			{
@@ -438,31 +399,27 @@ namespace
         static auto next = std::chrono::steady_clock::time_point{};
         static uint64_t previousSession{};
         static int previousSeeks = -1;
-        static bool previousQuartz = false;
-        const bool requestedQuartz = core.config.beforeQuartzExperiment;
         const int seeks = core.player.SeekCount();
         const bool changed = !wasPlaying || previousSession != core.injectionSession ||
-            previousSeeks != seeks || previousQuartz != requestedQuartz;
+            previousSeeks != seeks;
         const auto now = std::chrono::steady_clock::now();
         if (!changed && now < next) return;
         wasPlaying = true;
         previousSession = core.injectionSession;
         previousSeeks = seeks;
-        previousQuartz = requestedQuartz;
         next = now + std::chrono::seconds(10);
         SYSTEMTIME wall{};
         GetLocalTime(&wall);
         auto log = [&](size_t role, bool observed, bool active, int actual, const char* reason,
-                       const GbbStatus& status, const GbbPerf& perf, bool identity, bool publishedQuartz, bool aligned) {
-            const bool paired = publishedQuartz && actual == 2 && identity && status.injected && status.writes;
-            g_hostContext.logInfo("[GakuMotion][EnsemblePhysicsHealth] slot=%zu observed=%d active=%d actual=%d reason=%s state=%u injected=%u writes=%u sequence=%llu matched=%llu failed=%llu swing=%llu native=%llu expired=%llu identity_skips=%llu actor_matches=%d clock_active=%d clock_fault=%d live_paused=%d before_quartz_requested=%d paired=%d source_frame=%d render_pose_aligned=%d seeks=%d motion_time=%.3f live_time=%.3f time=%04u-%02u-%02uT%02u:%02u:%02u.%03u",
+                       const GbbStatus& status, const GbbPerf& perf, bool identity, bool aligned) {
+            g_hostContext.logInfo("[GakuMotion][EnsemblePhysicsHealth] slot=%zu observed=%d active=%d actual=%d reason=%s state=%u injected=%u writes=%u sequence=%llu matched=%llu failed=%llu swing=%llu native=%llu expired=%llu identity_skips=%llu actor_matches=%d clock_active=%d clock_fault=%d live_paused=%d source_frame=%d render_pose_aligned=%d seeks=%d motion_time=%.3f live_time=%.3f time=%04u-%02u-%02uT%02u:%02u:%02u.%03u",
                 role, int(observed), int(active), actual, reason, status.state, status.injected, status.writes,
                 static_cast<unsigned long long>(status.sequence), static_cast<unsigned long long>(status.matched_passes),
                 static_cast<unsigned long long>(status.failed_passes), static_cast<unsigned long long>(status.swing_calls),
                 static_cast<unsigned long long>(perf.native_passes), static_cast<unsigned long long>(perf.expired_skips),
                 static_cast<unsigned long long>(perf.identity_skips), int(identity), int(core.liveActorClockActive),
-                int(core.liveActorClockFault), int(core.liveObservation.paused), int(requestedQuartz),
-                int(requestedQuartz && paired), actual == 2 && identity ? status.source_frame : -1,
+                int(core.liveActorClockFault), int(core.liveObservation.paused),
+                actual == 2 && identity ? status.source_frame : -1,
                 int(actual == 2 && identity && aligned), seeks, core.player.currentTime, core.liveObservation.time, wall.wYear, wall.wMonth, wall.wDay,
                 wall.wHour, wall.wMinute, wall.wSecond, wall.wMilliseconds);
         };
@@ -474,7 +431,7 @@ namespace
             const auto& perf = observed ? g_burstBridge.perf : emptyPerf;
             log(1, observed, observed, observed ? g_physicsActual : 0,
                 observed ? g_burstBridge.reason.c_str() : "awaiting_callback", status, perf,
-                observed && status.actor == primary, observed && g_physicsBeforeQuartz, g_burstBridge.renderPoseAligned);
+                observed && status.actor == primary, g_burstBridge.renderPoseAligned);
         }
         const auto& followers = core.ensemble.Followers();
         for (size_t i=0; i<followers.size(); ++i) {
@@ -490,24 +447,24 @@ namespace
             log(i+2, observed, follower.active, observed ? g_followerPhysics[i].actual : 0,
                 observed ? g_followerPhysics[i].reason.c_str() : "awaiting_callback", status, perf,
                 observed && status.actor == follower.player->controller.targetActor,
-                observed && g_followerPhysics[i].quartz, bridge.renderPoseAligned);
+                bridge.renderPoseAligned);
         }
     }
 
 	void ClearSecondaryPhysics(bool abandonedScene = false)
 	{
-		if (abandonedScene) g_capturePhysicsUnconfirmed = !AbandonFollowerPhysics();
-		else if (g_fallbackPhysics.HasCaptureWrites() || g_burstBridge.HasCaptureInput())
+		if (abandonedScene) { ReleaseAllPhotoClips(true); g_capturePhysicsUnconfirmed = !AbandonFollowerPhysics(); }
+		else if (g_burstBridge.HasCaptureInput())
 			g_capturePhysicsUnconfirmed = true;
+		if (!ReleasePhotoClips(g_physicsActor, abandonedScene)) g_capturePhysicsUnconfirmed = true;
 		g_burstBridge.Clear();
-		g_fallbackPhysics.Clear();
 		g_physicsDiagnostic = {};
 		g_physicsActual = 0;
 		g_physicsFrame = -1;
+		ForgetMotionPose(g_physicsActor);
 		g_physicsActor = nullptr;
 		g_physicsMotionGeneration = 0;
 		g_physicsSeeks = -1;
-		g_physicsBeforeQuartz = g_physicsSleeveDiagnostics = false;
 		g_physicsTime = -1.0f;
 		g_physicsLastTick = {};
 	}
@@ -537,10 +494,10 @@ namespace
 			{
 				ResetFollowerClock(i);
 			}
-			GakuMotion::MotionPlayer* followerPlayer = hasFollowerSlot ? followers[i].player.get() : nullptr;
+
 			if (hasPhysicsSlot)
 			{
-				clean = ClearFollowerPhysics(i, followerPlayer, departed) && clean;
+				clean = ClearFollowerPhysics(i, departed) && clean;
 			}
 			else
 			{
@@ -558,32 +515,29 @@ namespace
 			}
 		}
 
-		const bool hasSoloPhysics = g_physicsActor != nullptr || g_fallbackPhysics.HasCaptureWrites() ||
-			g_burstBridge.HasCaptureInput();
+		const bool hasSoloPhysics = g_physicsActor != nullptr || g_burstBridge.HasCaptureInput();
 		const bool matchesSolo = (actor && g_physicsActor == actor) ||
 			(actor && core.IsTargetActor(actor) && hasSoloPhysics);
 		if (matchesSolo)
 		{
+			if (!ReleasePhotoClips(g_physicsActor, departed)) return false;
 			if (!departed)
 			{
-				const bool fallbackClean = !g_fallbackPhysics.HasCaptureWrites() ||
-					g_fallbackPhysics.RestoreForCapture(core.player.controller);
 				const bool bridgeClean = !g_burstBridge.HasCaptureInput() || g_burstBridge.ClearForCapture();
-				if (!fallbackClean || !bridgeClean)
+				if (!bridgeClean)
 				{
 					g_capturePhysicsUnconfirmed = true;
 					return false;
 				}
 			}
 			if (g_burstBridge.HasCaptureInput()) g_burstBridge.Clear();
-			g_fallbackPhysics.Clear();
 			g_physicsDiagnostic = {};
 			g_physicsActual = 0;
 			g_physicsFrame = -1;
+			ForgetMotionPose(g_physicsActor);
 			g_physicsActor = nullptr;
 			g_physicsMotionGeneration = 0;
 			g_physicsSeeks = -1;
-			g_physicsBeforeQuartz = g_physicsSleeveDiagnostics = false;
 			g_physicsTime = -1.0f;
 			g_physicsReason.clear();
 			g_physicsLastTick = {};
@@ -1182,7 +1136,7 @@ namespace
 	std::string g_importPendingLine;
 	uint64_t g_fileDialogTicket{0};
 
-	constexpr char kPluginVersion[] = "0.2.2+fork.4.6.27-web";
+	constexpr char kPluginVersion[] = "0.2.0-rc.4+fork.5.0.12";
 	GakuMotion::webpanel::Bridge* g_webPanelBridge = nullptr;
 	void ReleasePendingFileDialog()
 	{
@@ -1525,15 +1479,22 @@ namespace
 			if (!g_audioPlugin.Stop()) return;
 			g_usingPluginAudio = false;
 		}
-		if (g_audioPlugin.Available() && g_audioPlugin.ActivePresetId() != "off")
+		// "off" is the dry preset. Keep PCM playback out of DirectShow even
+		// without effects. Only close MCI if we actually own an open alias.
+		if (g_audioPlugin.Available())
 		{
-			const auto close = g_sendMciAudio("close mmd_song", nullptr, 0, nullptr);
-			if (!close || HelperAudioMissingAlias(close))
+			if (g_audioObservation.sourceOpen)
 			{
-				g_audioPlugin.SetVolume(g_musicVolume);
-				g_usingPluginAudio = g_audioPlugin.OpenAndPlay(path, startMs / 1000.0);
-				if (g_usingPluginAudio) return;
+				const auto close = g_sendMciAudio("close mmd_song", nullptr, 0, nullptr);
+				if (close && !HelperAudioMissingAlias(close)) { HelperAudioRecordCommand(close); return; }
+				g_audioObservation.sourceOpen = false;
+				g_audioUsesDigitalVideo = false;
+				g_musicVolumeSupport = 0;
 			}
+			g_audioPlugin.SetVolume(g_musicVolume);
+			g_usingPluginAudio = g_audioPlugin.OpenAndPlay(path, startMs / 1000.0);
+			if (g_usingPluginAudio) return;
+			if (g_hostContext.logWarn) g_hostContext.logWarn("[GakuMotion][PlaybackStart] GakuAudio open failed, trying MCI");
 		}
 		const MCIERROR closeError = g_sendMciAudio("close mmd_song", NULL, 0, NULL);
 		if (closeError && !HelperAudioMissingAlias(closeError))
@@ -1589,7 +1550,12 @@ namespace
 	void HelperAudioPlay(const std::string& path)
 	{
 		g_lastAudioPath = path;
+		const auto started = std::chrono::steady_clock::now();
+		if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][PlaybackStart] audio begin");
 		HelperAudioOpenAndPlay(path, 0);
+		if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][PlaybackStart] backend=%s audio_ms=%.2f",
+			g_usingPluginAudio ? "GakuAudio" : (g_audioUsesDigitalVideo ? "mpegvideo" : (g_audioObservation.sourceOpen ? "waveaudio" : "failed")),
+			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
 	}
 
 	void HelperAudioPause()
@@ -1639,6 +1605,7 @@ namespace
 			if (g_audioPlugin.Stop()) g_usingPluginAudio = false;
 			return;
 		}
+		if (!g_audioObservation.sourceOpen) return;
 		MCIERROR stopError = g_sendMciAudio("stop mmd_song", NULL, 0, NULL);
 		const MCIERROR closeError = g_sendMciAudio("close mmd_song", NULL, 0, NULL);
 		if (HelperAudioMissingAlias(stopError)) stopError = 0;
@@ -1756,14 +1723,164 @@ static void ResetPlacementDynamicBone(void* actor)
 		if (index < g_followerClocks.size()) g_followerClocks[index] = {};
 	}
 #include "GkLiveAnimatorProbe.hpp"
-#ifdef GKMOTION_ENABLE_SHOE_MESH_PROBE
-#include "GkShoeMeshProbe.hpp"
-#endif
 
-#include "GkStageRuntime.hpp"
+	// Unity thread only. Never retain managed object pointers for invocation.
+	#include "GkStageRuntime.hpp"
 #include "GkLiveIndependentActorGraph.hpp"
+	std::unordered_map<void*, PhotoLease> g_photoClips;
+	bool ReleasePhotoClips(void* actor, bool departed)
+	{
+		auto it = g_photoClips.find(actor);
+		if (it == g_photoClips.end()) return true;
+		if (!it->second.ReleaseAll(departed)) {
+			if (g_hostContext.logWarn) g_hostContext.logWarn("[GakuMotion][PhotoInputs] restore pending actor=%p", actor);
+			return false;
+		}
+		if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][PhotoInputs] actor=%p departed=%d released=1", actor, int(departed));
+		ForgetMotionPose(actor);
+		g_photoClips.erase(it);
+		return true;
+	}
+
+	bool ReleaseAllPhotoClips(bool departed)
+	{
+		bool ok = true;
+		for (auto it = g_photoClips.begin(); it != g_photoClips.end();) {
+			void* actor = (it++)->first;
+			ok = ReleasePhotoClips(actor, departed) && ok;
+		}
+		return ok;
+	}
+
+	void UpdatePhotoClips(void* actor)
+	{
+		auto& lease = g_photoClips[actor];
+		const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		if (now < lease.next) return;
+		LiveAnimatorProbe::Resolve();
+		auto& graph=lease.native;
+        if (lease.pending) {
+            ForgetMotionPose(actor);
+            if (!lease.ReleaseAll()) return;
+        }
+        GbbStatus status=g_burstBridge.status;
+        for (size_t i=0;i<g_followerPhysics.size();++i)
+            if (g_followerPhysics[i].actor==actor) { status=g_followerBridge.State(i).status; break; }
+        if (graph.owned) {
+            if (status.actor==actor && status.injected && status.writes && status.matched_passes>lease.passes) {
+                if (!graph.confirmedSwing && g_hostContext.logInfo)
+                    g_hostContext.logInfo("[GakuMotion][PhotoGraph] actor=%p native_writes=%u",actor,status.writes);
+                graph.confirmedSwing=true;
+                lease.passes=status.matched_passes;
+                lease.started=now;
+            }
+            if (graph.Check(now) && now-lease.started<2.0) { lease.next=now+.25; return; }
+            ForgetMotionPose(actor);
+            if (!lease.ReleaseAll()) return;
+            if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][PhotoGraph] actor=%p restored=1 fallback=isolated_inputs",actor);
+        }
+        if (!lease.attempted) {
+            bool found=false;
+            lease.capture=true;
+            LiveAnimatorProbe::SampleActorGraph(actor,-1,0,nullptr,0,&lease,now,&found);
+            lease.capture=false;
+            if (!found) { lease.next=now+.5; return; }
+            lease.attempted=true;
+            const bool bound=graph.clock.Bind(lease,actor);
+            if (bound && graph.Start(actor,now)) {
+                lease.started=now;
+                lease.passes=status.matched_passes;
+                lease.next=now+.25;
+                if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][PhotoGraph] actor=%p playing=1 campus_jobs=1 clips=0",actor);
+                return;
+            }
+            if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][PhotoGraph] actor=%p start=0 reason=%s",actor,graph.reason?graph.reason:"ownership");
+            if (!lease.ReleaseAll() || graph.originalRigChanged) return;
+        }
+        if (graph.originalRigChanged) return;
+        bool isolatedInputs = false;
+		LiveAnimatorProbe::SampleActorGraph(actor, -1, 0, nullptr, 0, &lease, now, &isolatedInputs);
+		if (!isolatedInputs) { ForgetMotionPose(actor); if (lease.clips.ClipCount()) lease.Release(); }
+		lease.next = now + (isolatedInputs ? 0.5 : 2.0);
+	}
+// Shared renderer API for sleeve fitting. Keep diagnostic capture calls gated.
+#include "GkShoeMeshProbe.hpp"
+
+
 	IndependentLiveActorGraph g_independentActorGraph;
 	bool g_primaryUsesIndependentGraph{};
+
+	// Unity-thread only. A new binding, seek or graph handoff requires one reset.
+#include "GkMotionPoseStart.hpp"
+	std::unordered_map<void*, MotionPoseStart> g_motionPoseStarts;
+	void ForgetMotionPose(void* actor) { g_motionPoseStarts.erase(actor); }
+
+	bool ResetMotionSkin(void* actor, void* animator)
+	{
+		using namespace LiveIndependentGraphProbe;
+		if (!actor || !animator || !g_getComponentInChildrenNative || !il2cpp_class_get_type ||
+			!il2cpp_type_get_object || !il2cpp_class_get_parent || !g_faceRuntime.objectClass ||
+			!g_faceRuntime.invoke || !g_faceRuntime.findField || !g_faceRuntime.readField ||
+			!g_faceRuntime.fieldType || !g_faceRuntime.fieldFlags || !g_faceRuntime.typeCode ||
+			HelperGetActorAnimator(actor)!=animator) return false;
+		void* klass=FindClass("campus-submodule.Runtime.dll","Campus.Common","CampusActorAnimation");
+		if (!klass) klass=FindClass("Assembly-CSharp.dll","Campus.Common","CampusActorAnimation");
+		void* type=klass ? il2cpp_class_get_type(klass) : nullptr;
+		void* object=type ? il2cpp_type_get_object(type) : nullptr;
+		void* component=object ? g_getComponentInChildrenNative(actor,object) : nullptr;
+		if (!component || g_faceRuntime.objectClass(component)!=klass) return false;
+		void* rig=ReferenceField(component,"_actorAnimationRig");
+		if (!rig || ReferenceField(rig,"_animator")!=animator || !IndependentLiveActorGraph::RigInitialized(rig)) return false;
+		// Same native component method as Stage ResetActorPhysics. No raw Swing cache writes.
+		const auto metadata=GroundShadowProbeBootstrap::Resolve(g_gameAssembly).method;
+		const void* method=nullptr;
+		for (void* c=klass;c && !method;c=il2cpp_class_get_parent(c))
+			method=metadata.Find(c,"ResetDynamicSkin",false,{0x01},{});
+		if (!method) return false;
+		void* exception=nullptr;
+		g_faceRuntime.invoke(method,component,nullptr,&exception);
+		return !exception;
+	}
+
+	bool InitializeIsolatedPose(void* actor, double now)
+	{
+		auto it=g_motionPoseStarts.find(actor);
+		if (it==g_motionPoseStarts.end()) return false;
+		auto& state=it->second;
+		auto& core=GakuMotion::Core::Instance();
+		if (!state.Ready(now,core.player.scrubbing) || core.captureSuspended || !core.InjectionAllowed()) return false;
+		const bool ok=ResetMotionSkin(actor,state.animator);
+		state.Complete(ok,now);
+		if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][MotionPoseReset] actor=%p frame=%d time=%.4f live=%d isolated=1 ResetDynamicSkin=%d",
+			actor,state.frame,state.time,int(core.liveTakeoverActive),int(ok));
+		return ok;
+	}
+
+	bool OnMotionPosePublished(const GbbFrame& packet)
+	{
+		auto& core=GakuMotion::Core::Instance();
+		if (!packet.actor || !packet.animator || !packet.bone_count || !core.InjectionAllowed() ||
+			core.captureSuspended || core.player.state==GakuMotion::PlaybackState::Stopped) return false;
+		const bool photo=g_sceneOwner.AllowedContext()==GakuMotion::injection::Context::Photography;
+		bool isolated=false;
+		if (photo) {
+			UpdatePhotoClips(packet.actor);
+			const auto it=g_photoClips.find(packet.actor);
+			isolated=it!=g_photoClips.end() && !it->second.pending && !it->second.restoring && (it->second.native.owned || it->second.clips.ClipCount());
+		} else if (core.liveTakeoverActive) {
+			if (OwnsPrimaryMmdClock(packet.actor))
+				isolated=g_primaryUsesIndependentGraph || LiveActorClockMvp::inputIsolation.ClipCount();
+			else for (auto& clock:g_followerClocks)
+				if (clock.active && clock.mmdSession && clock.SameOwner() &&
+					clock.actor==reinterpret_cast<uintptr_t>(packet.actor) && clock.inputIsolation.ClipCount()) isolated=true;
+		} else return false;
+		auto& state=g_motionPoseStarts[packet.actor];
+		state.Accept(packet.animator,packet.unity_frame,packet.clip_time,
+			std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+			core.player.scrubbing,isolated);
+		if (!isolated) return core.liveTakeoverActive && !LiveActorClockMvp::active;
+		return InitializeIsolatedPose(packet.actor,state.published);
+	}
 #include "GkLiveLetterboxProbe.hpp"
 #include "GkLiveWindProbe.hpp"
 #include "GkLiveWindOverride.hpp"
@@ -1788,12 +1905,26 @@ static void ResetPlacementDynamicBone(void* actor)
 	}
 
 #include "GkSceneOwnerRuntime.hpp"
+#ifndef NT_SUCCESS
+#define NT_SUCCESS(status) (((NTSTATUS)(status)) >= 0)
+#endif
+#pragma comment(lib, "bcrypt.lib")
+#include "plugin/GkWristMeshIdentity.inl"
+namespace WristMeshProbe {
+	inline bool Active(void* renderer)
+	{
+		std::string error;
+		bool active = false, enabled = false;
+		Pin gameObject(Invoke(getGameObject, renderer, nullptr, error));
+		return gameObject.Get() && Primitive(getActive, gameObject.Get(), 0x02, &active, error) && active &&
+		       Primitive(getEnabled, renderer, 0x02, &enabled, error) && enabled;
+	}
+
+}
+#include "sleeve/GkSleeveMeshBinding.inl"
+#include "sleeve/GkSleeveGpuReadback.inl"
+#include "sleeve/GkSleeveCorrectionRuntime.inl"
 #include "GkFixedActorLighting.hpp"
-#include "GkExternalStageProfile.hpp"
-#include "GkExternalStage.hpp"
-#include "GkExternalStageLighting.hpp"
-#include "GkExternalStageProps.hpp"
-#include "GkExternalStageShadows.hpp"
 #include "GkPhotographyBgm.hpp"
 #include "GkStageLoadOverride.hpp"
 #include "GkPageObservation.hpp"
@@ -1883,6 +2014,7 @@ static void ResetPlacementDynamicBone(void* actor)
 		auto& core = GakuMotion::Core::Instance();
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
 		core.fixedActorLighting = false;
+		if (!SleeveCorrectionRuntime::ReleaseAll()) g_capturePhysicsUnconfirmed = true;
 		if (!FixedActorLighting::Release()) g_capturePhysicsUnconfirmed = true;
 		if (!LiveActorProps::RestoreAll(core)) g_capturePhysicsUnconfirmed = true;
         if (!ActorModelVisibility::RestoreAll(core)) g_capturePhysicsUnconfirmed = true;
@@ -1890,9 +2022,8 @@ static void ResetPlacementDynamicBone(void* actor)
 		if(LiveActorClockMvp::active)RestoreActorClockMvp("injection_revoke");
 		g_restoringNative = true;
 		const bool followersClean = RestoreFollowerPhysics();
-		const bool fallbackClean = g_fallbackPhysics.RestoreForCapture(core.player.controller);
 		const bool bridgeClean = g_burstBridge.ClearForCapture();
-		g_capturePhysicsUnconfirmed |= !followersClean || !fallbackClean || !bridgeClean;
+		g_capturePhysicsUnconfirmed |= !followersClean || !bridgeClean;
 		ClearSecondaryPhysics();
 		core.RevokeInjection();
 		NativeAudio::Release(GakuMotion::bgm::ReleaseReason::PolicyInactive);
@@ -1907,6 +2038,7 @@ static void ResetPlacementDynamicBone(void* actor)
 		auto& core = GakuMotion::Core::Instance();
 		std::lock_guard<std::recursive_mutex> lock(core.stateMutex);
 		RefreshProtectedContext(true);
+		if (!ReleaseAllPhotoClips()) return false;
 		if (!FixedActorLighting::Release() || !LiveActorProps::RestoreAll(core)) return false;
 		if (!LiveWindOverride::Restore(g_liveTakeoverOwner, g_liveTakeoverScene)) return false;
 		if(LiveActorClockMvp::active&&!RestoreActorClockMvp("capture_begin"))return false;
@@ -1932,17 +2064,16 @@ static void ResetPlacementDynamicBone(void* actor)
 			return false;
 		}
 		const bool orphansClean = StageLoader::EnsureNoOrphanedStages();
+		const bool sleevesClean = SleeveCorrectionRuntime::ReleaseAll();
 		g_motionSceneAllowed = false;
 		g_restoringNative = true;
-		bool physicsModified = g_fallbackPhysics.HasCaptureWrites() || g_burstBridge.HasCaptureInput() || g_followerBridge.HasCaptureInput();
-		for (const auto& follower : g_followerPhysics) physicsModified |= follower.fallback.HasCaptureWrites();
+		bool physicsModified = g_burstBridge.HasCaptureInput() || g_followerBridge.HasCaptureInput();
 		const bool followersClean = RestoreFollowerPhysics();
-		const bool fallbackClean = g_fallbackPhysics.RestoreForCapture(core.player.controller);
 		const bool bridgeClean = g_burstBridge.ClearForCapture();
-		g_capturePhysicsUnconfirmed |= !followersClean || !fallbackClean || !bridgeClean;
+		g_capturePhysicsUnconfirmed |= !followersClean || !bridgeClean;
 		// Preserve failed ownership in each checked provider; do not call the
 		// old blind Clear path and erase the evidence before the capture gate.
-		if (followersClean && fallbackClean && bridgeClean) ClearSecondaryPhysics();
+		if (followersClean && bridgeClean) ClearSecondaryPhysics();
 		const bool bgmModified = g_bgmLease.GetSnapshot().ownsMutation || g_bgmLease.GetSnapshot().recoveryPending ||
 			g_voiceLease.GetSnapshot().ownsMutation || g_voiceLease.GetSnapshot().recoveryPending ||
 			g_seLease.GetSnapshot().ownsMutation || g_seLease.GetSnapshot().recoveryPending;
@@ -1952,6 +2083,7 @@ static void ResetPlacementDynamicBone(void* actor)
 		report.physics = g_capturePhysicsUnconfirmed ? RestoreState::Unconfirmed :
 			physicsModified ? RestoreState::Confirmed : RestoreState::NotModified;
 		if (!orphansClean) report.stage = RestoreState::Unconfirmed;
+		if (!sleevesClean) report.body = RestoreState::Unconfirmed;
 		if (!g_sceneOwner.Valid() && core.customWasActivated) report.body = RestoreState::Unconfirmed;
 		if (!NativeAudio::ReleaseForCapture()) report.nativeAudio = RestoreState::Unconfirmed;
 		else if (bgmModified && report.nativeAudio != RestoreState::Unconfirmed) report.nativeAudio = RestoreState::Confirmed;
@@ -2067,9 +2199,9 @@ static void ResetPlacementDynamicBone(void* actor)
 			if (g_primaryUsesIndependentGraph)
 				clockMode = g_independentActorGraph.confirmedSwing ? "独立角色图运行中，已确认原生 Swing 求解" : "独立角色图运行中，等待确认原生 Swing";
 			else if (LiveActorClockMvp::mmdSession)
-				clockMode = LiveActorClockMvp::clipEnd.ClipCount()
-					? "原 Live 动画停在片段末尾，原生物理时钟运行中"
-					: "原生物理兼容模式，原 Live 动画未停在末尾";
+				clockMode = LiveActorClockMvp::inputIsolation.ClipCount()
+					? "原 Live 动画输入已隔离，原生物理时钟运行中"
+					: "原生物理兼容模式，原 Live 动画输入隔离未确认";
 			c.liveActorClockNotice=GakuMotion::detail::FormatMsg("%s；Swing 增量 %s；原生执行增量 %s；当前角色注入：%s。",
 				clockMode,
 				sd?std::to_string(s.swing_calls-g_clockStatusStart.swing_calls).c_str():"未知",
@@ -2087,7 +2219,7 @@ static void ResetPlacementDynamicBone(void* actor)
 			return Clock::Start(now, forMotion);
 		if (!graph.Start(actor, now)) {
 			if (g_hostContext.logInfo) g_hostContext.logInfo(
-				"[GakuMotion][IndependentActorGraph] start=0 fallback=past_last_frame reason=%s", graph.reason);
+				"[GakuMotion][IndependentActorGraph] start=0 fallback=isolated_inputs reason=%s", graph.reason);
 			graph.fallbackSession = core.injectionSession;
 			const bool mustCheckOriginal = graph.owned;
 			if (!graph.Release() || graph.originalRigChanged) {
@@ -2132,9 +2264,10 @@ static void ResetPlacementDynamicBone(void* actor)
 		graph.fallbackSession = core.injectionSession;
 		if (!graph.Release() || !graph.OriginalRestored()) return false;
 		g_primaryUsesIndependentGraph = LiveActorClockMvp::active = false;
+		ForgetMotionPose(reinterpret_cast<void*>(LiveActorClockMvp::actor));
 		const bool started = LiveActorClockMvp::Start(now, true);
 		if (g_hostContext.logInfo) g_hostContext.logInfo(
-			"[GakuMotion][IndependentActorGraph] fallback=past_last_frame started=%d reason=%s",
+			"[GakuMotion][IndependentActorGraph] fallback=isolated_inputs started=%d reason=%s",
 			int(started), healthy ? "swing_not_observed" : "graph_state_changed");
 		if (started) RecordActorClockPhysics(true, now);
 		else core.liveActorClockFault = true;
@@ -2173,7 +2306,7 @@ static void ResetPlacementDynamicBone(void* actor)
 			LiveActorClockMvp::borrowedRunningGraph = false;
 			LiveActorClockMvp::rootAdvancedKnown = false;
 			LiveActorClockMvp::nodes.clear();
-			LiveActorClockMvp::clipEnd = {};
+			LiveActorClockMvp::inputIsolation = {};
 		}
 		const bool graphRestored=detached || independent || LiveActorClockMvp::RestoreGraph();
 		bool timelineRestored=false;
@@ -2453,6 +2586,7 @@ static void ResetPlacementDynamicBone(void* actor)
 			// restore cached Unity instances here; orphan stages have a fresh scan.
             ActorModelVisibility::Abandon();
 			LiveActorProps::Abandon();
+			SleeveCorrectionRuntime::ReleaseAll();
 			ClearSecondaryPhysics(true);
 			core.AbandonScene();
 			HelperClearActorAnimatorCache();
@@ -3033,6 +3167,7 @@ void MotionRuntimeReady(void*)
 	ctrl.fnSetLocalPosition = HelperSetLocalPos;
 	ctrl.fnGetLocalRotation = HelperGetLocalRot;
 	ctrl.fnSetLocalRotation = HelperSetLocalRot;
+	GakuMotion::Core::Instance().fnSolveSoleIk = GakuMotion::foot_ik::SolveOzzTwoBone;
 	ctrl.fnGetWorldPosition = HelperGetWorldPos;
 	if (g_getLossyScaleNative)
 	{
@@ -3059,11 +3194,11 @@ void MotionRuntimeReady(void*)
 	ctrl.fnGetTransformName = HelperGetTransformName;
 	GakuMotion::Core::Instance().fnBeforeTargetChange = []
 	{
+		if (!ReleaseAllPhotoClips() || !SleeveCorrectionRuntime::ReleaseAll()) return false;
 		auto& controller = GakuMotion::Core::Instance().player.controller;
 		const bool followersClean = RestoreFollowerPhysics();
-		const bool fallbackClean = g_fallbackPhysics.RestoreForCapture(controller);
 		const bool bridgeClean = g_burstBridge.ClearForCapture();
-		if (g_capturePhysicsUnconfirmed || !followersClean || !fallbackClean || !bridgeClean)
+		if (g_capturePhysicsUnconfirmed || !followersClean || !bridgeClean)
 		{
 			g_capturePhysicsUnconfirmed = true;
 			return false; // Preserve failed ownership snapshots for the capture gate.
@@ -3073,13 +3208,16 @@ void MotionRuntimeReady(void*)
 	};
 	GakuMotion::Core::Instance().ensemble.fnReleaseDetached = [](size_t slot)
 	{
-		if (!ClearFollowerPhysics(slot, nullptr, true)) return false;
+		if (!ClearFollowerPhysics(slot, true)) return false;
 		if (slot < g_followerClocks.size()) g_followerClocks[slot] = {};
 		return true;
 	};
 	GakuMotion::Core::Instance().ensemble.fnBeforeRestore = [](size_t index, GakuMotion::MotionPlayer& player)
 	{
-		return RestoreFollowerClock(index) && ClearFollowerPhysics(index, &player);
+		const auto& roster = GakuMotion::Core::Instance().sceneActorRegistry;
+		const auto* entry = roster.Find(player.controller.targetActor);
+		if (entry && !SleeveCorrectionRuntime::Release(entry->token)) return false;
+		return RestoreFollowerClock(index) && ClearFollowerPhysics(index);
 	};
 	ctrl.fnLogInfo = g_hostContext.logInfo;
 	ctrl.fnLogWarn = g_hostContext.logWarn;
@@ -3391,7 +3529,7 @@ static const char* RestoreForLiveRosterChange(GakuMotion::Core& core,
 		~RestoreScope() { g_restoringNative = previous; }
 	} restoring;
 	if (!core.ensemble.ClearForLiveRosterChange(registry, loaded, [](size_t slot) {
-		if (!ClearFollowerPhysics(slot, nullptr, true)) return false;
+		if (!ClearFollowerPhysics(slot, true)) return false;
 		if (slot < g_followerClocks.size()) g_followerClocks[slot] = {};
 		return true;
 	})) return "follower_restore_or_release_unconfirmed";
@@ -3408,7 +3546,6 @@ static const char* RestoreForLiveRosterChange(GakuMotion::Core& core,
 		if (!g_burstBridge.ClearForCapture()) return "primary_physics_release_unconfirmed";
 		if (GakuMotion::ObservedSceneActor(loaded, *primary))
 		{
-			if (!g_fallbackPhysics.RestoreForCapture(controller)) return "primary_physics_restore_unconfirmed";
 			const auto restored = controller.RestoreForCapture();
 			if (!restored.bodyConfirmed || !restored.faceConfirmed || !restored.gazeConfirmed)
 				return "primary_pose_restore_unconfirmed";
@@ -3526,7 +3663,7 @@ static bool RefreshSceneActors(GakuMotion::Core& core, bool force, bool refreshP
 		for (const auto& actor : oldEntries)
 		{
 			if (GakuMotion::ObservedSceneActor(observations, actor)) continue;
-			if (!ReleaseActorSecondaryPhysics(core, actor.actor, actor.token, /*departed=*/true))
+			if (!SleeveCorrectionRuntime::Release(actor.token) || !ReleaseActorSecondaryPhysics(core, actor.actor, actor.token, /*departed=*/true))
 			{
 				core.ensembleRestoreUnconfirmed = true;
 				core.ensembleNotice = "离场角色的物理绑定未能释放；已暂停动作注入";
@@ -3565,6 +3702,15 @@ static bool RefreshSceneActors(GakuMotion::Core& core, bool force, bool refreshP
 		core.ensembleRestoreUnconfirmed=true;
 		core.ensembleNotice="角色道具恢复未确认，已暂停注入；请重新进入场景";
 		core.player.Pause(); g_motionSceneAllowed=false; return false;
+	}
+	if (preservePhotographyActors && anyPreviousSurvived && !core.PromotePhotographySurvivor(observations))
+	{
+		core.ensembleRestoreUnconfirmed = true;
+		core.ensembleNotice = "主角色离场，接替角色恢复未确认，已暂停动作注入";
+		core.player.Pause();
+		if (core.fnNotifyMotionPlaying) core.fnNotifyMotionPlaying(false);
+		g_motionSceneAllowed = false;
+		return false;
 	}
 	const bool lostTarget = core.PublishSceneActors(observations, addedLiveActors || preservePhotographyActors);
 	if (preservePhotographyActors)
@@ -3655,7 +3801,16 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 	ResolveDeferredManagedTypes();
 	StageLoader::ResolveDeferredTypeObjects();
 	auto& core = GakuMotion::Core::Instance();
+	auto phaseStart = PluginTickClock::now();
+	auto checkpoint = [&](const char* label) {
+		const auto end = PluginTickClock::now();
+		const double ms = std::chrono::duration<double, std::milli>(end - phaseStart).count();
+		if (ms >= 100 && g_hostContext.logWarn)
+			g_hostContext.logWarn("[GakuMotion][ActorWait] phase=%s elapsed_ms=%.2f", label, ms);
+		phaseStart = end;
+	};
 	std::lock_guard<std::recursive_mutex> stateLock(core.stateMutex);
+	checkpoint("state_lock");
 	RefreshProtectedContext();
 	auto& player = core.player;
 	if (g_developerDiagnostics && activeActor && !g_bodyShadowProbeAttempted)
@@ -3806,6 +3961,7 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 		core.stageManager.SetInjectionEnabled(false);
         ActorModelVisibility::Abandon();
 		LiveActorProps::Abandon();
+		SleeveCorrectionRuntime::ReleaseAll();
 		core.AbandonScene();
 		HelperClearActorAnimatorCache();
 		g_currentSceneHandle = sceneHandle;
@@ -3861,11 +4017,12 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
         const bool wasOwned=core.camera.owned;
         // A new camera owner inherits the live pose. Restore the borrowed
         // virtual-camera settings, then stop all Motion pose and lens writes.
+        const bool aspectRestored = LiveAspectPreview::ReleaseForHandoff();
         const auto lensRestore=CameraBridge::ReleaseVirtualCamerasForCapture();
         core.camera.Release(false);
-        const bool ready=!core.camera.owned&&!core.camera.captureRestorePending;
+        const bool ready=aspectRestored && !core.camera.owned && !core.camera.captureRestorePending;
         if(ready)GakuMotion::camera_handoff::released.store(true,std::memory_order_release);
-        if(g_hostContext.logInfo)g_hostContext.logInfo("[GakuMotion][CameraHandoff] requested=1 owned_before=%d lens_restored=%d released=%d",int(wasOwned),int(lensRestore.confirmed),int(ready));
+        if(g_hostContext.logInfo)g_hostContext.logInfo("[GakuMotion][CameraHandoff] requested=1 owned_before=%d lens_restored=%d released=%d aspect_restored=%d",int(wasOwned),int(lensRestore.confirmed),int(ready),int(aspectRestored));
     }
     if (GakuMotion::visual_handoff::Requested() && !GakuMotion::visual_handoff::IsReleased() && visualHandoffNow>=nextVisualHandoffAttempt) {
         nextVisualHandoffAttempt=visualHandoffNow+std::chrono::milliseconds(500);
@@ -3995,7 +4152,9 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 		core.IsTargetActor(activeActor) && player.state == GakuMotion::PlaybackState::Playing)
 		LiveAnimatorProbe::SamplePhotography(activeActor);
 	StageLoader::BindContext(sceneHandle, activeActor);
+	checkpoint("scene_prepare");
 	if (isNewPhysicalFrame) core.ProcessPendingGuiCommands();
+	checkpoint("gui_commands");
 	void* anim = g_motionSceneAllowed && player.state != GakuMotion::PlaybackState::Stopped
 		             ? HelperGetActorAnimator(activeActor)
 		             : nullptr;
@@ -4208,7 +4367,8 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 			                                                 player.controller.useRestRotations ? "TRUE" : "FALSE");
 		}
 
-		// 状态心跳：结构变化立刻打，否则 30 s 一条。旧版固定 5 s，782 s 的会话里
+		checkpoint("actor_and_hotkeys");
+	// 状态心跳：结构变化立刻打，否则 30 s 一条。旧版固定 5 s，782 s 的会话里
 		// 142 条中 130 条内容完全相同；而切曲/暂停这些真正要看的事件反而淹没在里面。
 		static std::string s_lastStatusFingerprint;
 		static auto s_lastStatusEmit = std::chrono::steady_clock::now();
@@ -4278,10 +4438,6 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
                     const bool sampled = g_burstBridge.ReadSwingInputs(activeActor,transform,slot,unityFrame,input);
                     g_costumeCapture.RecordSwingInputs(bone,binding->second,unityFrame,player.currentTime,
                         slot,state,sampled ? &input : nullptr);
-                    GbbSwingStepSample steps{};
-                    const bool sampledSteps = g_burstBridge.ReadSwingSteps(activeActor,transform,slot,unityFrame,steps);
-                    g_costumeCapture.RecordSwingSteps(bone,binding->second,unityFrame,player.currentTime,
-                        state,sampledSteps ? &steps : nullptr);
                 }
             }
         }
@@ -4291,8 +4447,6 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
     };
     recordMainActorPose("before_plugin_pose", false);
 	EyeGazeProbe::Before(activeActor);
-	core.traceExternalStageCamera = ExternalStage::status.load() == 1 &&
-		g_sceneOwner.AllowedContext() == GakuMotion::injection::Context::Photography;
 	const bool recordingPose = PrepareRecordingPose(core, isNewPhysicalFrame, dtToPass);
 	if (player.controller.targetActor)
 		GakuMotion::OnLateUpdate(activeActor, anim, nullptr, dtToPass, isNewPhysicalFrame && !recordingPose,
@@ -4302,6 +4456,10 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 	if (recordingPose && player.controller.targetActor == activeActor)
 		FinishRecordingPose(core);
 	EyeGazeProbe::After(activeActor);
+	if (!core.liveTakeoverActive && !core.captureSuspended)
+		SleeveCorrectionRuntime::Tick(core, activeActor, unityFrame >= 0 ? unityFrame : s_fallbackFrame);
+	else if (!SleeveCorrectionRuntime::actors.empty())
+		SleeveCorrectionRuntime::ReleaseAll();
     // Only observed Motion-owned actors can trigger this. Each role has its own
     // identity, scene epoch and follower generation; never retain managed rigs.
     if (!core.placementResetExperiment.load() || !core.InjectionAllowed() || core.captureSuspended ||
@@ -4355,9 +4513,8 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 		{
 			if (canDrive)
 			{
-				const bool fallbackClean = g_fallbackPhysics.RestoreForCapture(player.controller);
 				const bool bridgeClean = g_burstBridge.ClearForCapture();
-				g_capturePhysicsUnconfirmed |= !fallbackClean || !bridgeClean;
+				g_capturePhysicsUnconfirmed |= !bridgeClean;
 			}
 			if (g_physicsActor) ClearSecondaryPhysics();
 		}
@@ -4365,27 +4522,21 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 		{
             const bool photography = g_sceneOwner.AllowedContext() == GakuMotion::injection::Context::Photography;
             const bool paused = GakuMotion::live_physics_clock::IsTransportPaused(
-                core.liveTakeoverActive, player.state == GakuMotion::PlaybackState::Paused);
-            const int requested = paused ? 0 : photography ? 2 : core.config.secondaryPhysicsBackend;
-            const bool quartz = !photography && core.config.beforeQuartzExperiment;
-            const bool diagnostics = !photography && core.config.sleeveMuscleDiagnostics;
-			if (requested != g_physicsBackend || quartz != g_physicsBeforeQuartz ||
-				diagnostics != g_physicsSleeveDiagnostics ||
+                core.liveTakeoverActive && !g_primaryUsesIndependentGraph, player.state == GakuMotion::PlaybackState::Paused);
+            const int requested = paused ? 0 : core.config.secondaryPhysicsBackend;
+			if (requested != g_physicsBackend ||
 				activeActor != g_physicsActor || core.loadedMotionGeneration != g_physicsMotionGeneration ||
 				(!paused && (!photography || !player.scrubbing) &&
                     (player.SeekCount() != g_physicsSeeks || player.scrubbing || player.currentTime + .001f < g_physicsTime)))
 			{
 				if (g_physicsActor == activeActor)
 				{
-					const bool fallbackClean = g_fallbackPhysics.RestoreForCapture(player.controller);
 					const bool bridgeClean = g_burstBridge.ClearForCapture();
-					g_capturePhysicsUnconfirmed |= !fallbackClean || !bridgeClean;
+					g_capturePhysicsUnconfirmed |= !bridgeClean;
 				}
 				ClearSecondaryPhysics();
 				g_burstBridge.RetryUnavailable();
 				g_physicsBackend = requested;
-				g_physicsBeforeQuartz = quartz;
-				g_physicsSleeveDiagnostics = diagnostics;
 				g_physicsMotionGeneration = core.loadedMotionGeneration;
 				g_physicsActor = activeActor;
 			}
@@ -4410,24 +4561,12 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 				player.state == GakuMotion::PlaybackState::Preview && player.clip.total_frames > 0);
 			bool native = requested == 2 && nativeReadyToStart && g_burstBridge.Publish(binding->second, player.controller,
 			                                                      player.AppliedPoseTime(), frame,
-			                                                      quartz,
-			                                                      diagnostics,
-                                                          unityFrame >= 0 && core.liveTakeoverActive &&
-                                                          player.state == GakuMotion::PlaybackState::Playing, filterSceneForces);
-			const std::string reason = paused ? "transport_paused" : requested == 2 ? (nativeReadyToStart ? g_burstBridge.reason : "native_waiting_for_playback") : requested == 1 ? "fallback" : "off";
-			const int actual = photography && !native ? 0 :
-                GakuMotion::SelectSecondaryPhysicsBackend(requested, native, core.liveTakeoverActive, reason);
-			if (requested == 2 && actual != 1 && g_physicsActual == 1)
-			{
-				ReleaseFallbackToNative(g_fallbackPhysics, binding->second, player.controller, 1);
-			}
-			g_physicsActual = actual;
-			if (g_physicsActual == 1)
-			{
-				// Original engine jobs have completed at this LateUpdate callback.
-				// Override only secondary local rotations after MMD body writes.
-				PublishFallbackPhysics(core, g_fallbackPhysics, binding->second, player, 1, physicalDt, frame);
-			}
+                                                          GakuMotion::ShouldAlignSwingPose(unityFrame >= 0, core.liveTakeoverActive, photography,
+                                                              player.state == GakuMotion::PlaybackState::Playing, player.scrubbing),
+                                                          filterSceneForces, OnMotionPosePublished);
+			const std::string reason = paused ? "transport_paused" : requested == 2 ? (nativeReadyToStart ? g_burstBridge.reason : "native_waiting_for_playback") : "off";
+			if (!photography || requested!=2 || g_burstBridge.Faulted() || g_burstBridge.lastPublishResult<0) ReleasePhotoClips(activeActor);
+			g_physicsActual = GakuMotion::SelectSecondaryPhysicsBackend(requested, native);
 			const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
 				std::chrono::steady_clock::now() - dispatchBegin).count();
 			++d.dispatch_calls;
@@ -4445,13 +4584,6 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 			d.actual_backend = g_physicsActual;
 			d.bridge_state = g_burstBridge.status.state;
 			d.bridge_fault = g_burstBridge.status.injection_fault;
-			const auto stats = g_fallbackPhysics.GetStats();
-			d.bound_bones = static_cast<uint32_t>(stats.boundBones);
-			d.solved_bones = static_cast<uint32_t>(stats.solvedBones);
-			d.fallback_calls = stats.publishCalls;
-			d.fallback_total_ns = stats.totalCpuNs;
-			d.fallback_clamps = stats.clamps;
-			d.fallback_resets = stats.resets;
 			const auto& perf = g_burstBridge.perf;
 			d.bridge_publish_calls = perf.publish_calls;
 			d.bridge_publish_total_ns = perf.publish_total_ns;
@@ -4466,7 +4598,6 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 			monitor.observed = true; monitor.live = core.liveTakeoverActive;
 			monitor.actor = reinterpret_cast<uintptr_t>(activeActor); monitor.session = core.injectionSession;
 			monitor.requested = requested; monitor.actual = g_physicsActual;
-			monitor.beforeQuartzRequested = g_physicsBeforeQuartz;
 			monitor.fault = g_burstBridge.status.injection_fault != 0;
 			monitor.publishResult = g_burstBridge.lastPublishResult;
 			monitor.swingCalls = g_burstBridge.status.swing_calls;
@@ -4480,21 +4611,11 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 			if (player.state == GakuMotion::PlaybackState::Playing && g_hostContext.logInfo &&
 			    dispatchBegin - physicsTraceTime >= std::chrono::seconds(3))
 			{
-				static uint64_t reportedRebinds = 0;
-				if (stats.rebinds != reportedRebinds && stats.boundBones)
-				{
-					g_hostContext.logInfo("[GakuMotion][PhysicsRest] live=%d rebinds=%llu sampled=%s",
-					    int(core.liveTakeoverActive), static_cast<unsigned long long>(stats.rebinds),
-					    g_fallbackPhysics.RestSamples().c_str());
-					reportedRebinds = stats.rebinds;
-				}
-				g_hostContext.logInfo("[GakuMotion][PhysicsTrace] live=%d requested=%d actual=%d dt=%.5f reason=%s bridge_state=%d fault=%d publish_result=%d bridge_result=%d profile=%.64s detail=%.192s native_passes=%llu solver_calls=%llu fallback_resets=%llu fallback_clamps=%llu bones=%zu solved=%zu input_compared=%zu input_changed=%zu input_mean_deg=%.3f input_max_deg=%.3f",
+				g_hostContext.logInfo("[GakuMotion][PhysicsTrace] live=%d requested=%d actual=%d dt=%.5f reason=%s bridge_state=%d fault=%d publish_result=%d bridge_result=%d profile=%.64s detail=%.192s native_passes=%llu solver_calls=%llu",
 				    int(core.liveTakeoverActive), requested, g_physicsActual, physicalDt, reason.c_str(),
 				    int(d.bridge_state), int(d.bridge_fault), g_burstBridge.lastPublishResult, g_burstBridge.status.last_result,
 				    g_burstBridge.status.profile, g_burstBridge.status.detail, static_cast<unsigned long long>(d.bridge_native_calls),
-				    static_cast<unsigned long long>(d.native_solver_calls), static_cast<unsigned long long>(d.fallback_resets),
-				    static_cast<unsigned long long>(d.fallback_clamps), stats.boundBones, stats.solvedBones,
-				    stats.inputCompared, stats.inputChanged, stats.inputMeanDeltaDegrees, stats.inputMaxDeltaDegrees);
+				    static_cast<unsigned long long>(d.native_solver_calls));
 				// These bridge counters are cumulative for the process. Logging the
 				// raw hook, identity and expiry counts separately distinguishes an
 				// unscheduled Swing job from a job that rejected this actor's packet.
@@ -4523,29 +4644,8 @@ void MotionActorTick(void*, void* activeActor, float deltaTime)
 			}
 		}
 	}
-	if (core.burstTraceRequestedSeq > 0 && core.IsTargetActor(activeActor))
-	{
-		const auto seq = core.burstTraceRequestedSeq;
-		core.burstTraceRequestedSeq = 0;
-		const std::filesystem::path directory(core.diagnosticsRoot);
-		const int result = g_burstBridge.DumpTraces((directory / "before_quartz_trace.json").wstring().c_str());
-		LARGE_INTEGER qpc{}; QueryPerformanceCounter(&qpc);
-		char json[1024]{};
-		std::snprintf(json, sizeof(json),
-			"{\"command_seq\":%lld,\"pid\":%lu,\"actor\":\"0x%llx\",\"unity_frame\":%d,"
-			"\"clip_time\":%.6f,\"qpc_ticks\":%lld,\"enabled\":%s,\"sleeve_diagnostics\":%s,"
-			"\"requested_backend\":%d,\"actual_backend\":%d,\"result\":%d}\n",
-			seq, GetCurrentProcessId(), static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(activeActor)),
-			unityFrame, player.currentTime, qpc.QuadPart, core.config.beforeQuartzExperiment ? "true" : "false",
-			core.config.sleeveMuscleDiagnostics ? "true" : "false", core.config.secondaryPhysicsBackend,
-			g_physicsActual, result);
-		std::ofstream snapshot(directory / "before_quartz_snapshot.json", std::ios::binary | std::ios::trunc);
-		snapshot << json;
-		if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][BeforeQuartz] trace seq=%lld result=%d", seq, result);
-	}
 	// Native foot AO may have been derived before the post-actor callback.
 	// Consume the completed body + secondary pose in the same tick.
-    ExternalStage::UpdateHeldProps(core, activeActor);
 	ActorGroundShadow::RefreshAfterPose(activeActor, poseSerialBefore);
 	GroundShadowProbe::AfterPose(activeActor, poseSerialBefore);
     recordMainActorPose("after_plugin_pose", true);
@@ -4694,12 +4794,15 @@ void MotionShutdown(void*)
 	std::lock_guard<std::mutex> lifecycleLock(g_lifecycleMutex);
 	if (!g_pluginInitialized) return;
 	g_runtimeReady.store(false, std::memory_order_release);
+	GakuMotion::render_events::observer.Disconnect();
 	if (g_webPanelBridge) g_webPanelBridge->Invalidate("plugin-shutdown");
 	GakuMotion::host::UnregisterHotkey(kShowGuiActionId);
 	GakuMotion::host::UnregisterHotkey(kReloadOverridesActionId);
 	GakuMotion::host::UnregisterHotkey(kToggleOverridesActionId);
 	auto& core = GakuMotion::Core::Instance();
 	std::lock_guard<std::recursive_mutex> stateLock(core.stateMutex);
+	if (ProtectionOnUnityThread()) SleeveCorrectionRuntime::ReleaseAll();
+	SleeveCorrectionRuntime::JoinWorkers();
 	if (g_costumeCapture.Opened()) FinishCostumeCapture(core, "shutdown", false);
 	core.WaitForLibraryRefresh();
 	core.injectionPolicy.SetSceneAllowed(false);
@@ -4717,8 +4820,6 @@ void MotionShutdown(void*)
 	GakuMotion::capture::Shutdown();
 	StageLoadOverride::Shutdown();
 	PhotographyBgm::Release();
-	ExternalStage::ResetTimeline();
-	ExternalStage::Tick(false, 0, {}, nullptr);
 	SceneOwnerRuntime::Shutdown();
 	ReleasePendingFileDialog();
 	core.gui.browsePendingKind = -1;
@@ -4738,6 +4839,7 @@ void MotionShutdown(void*)
 	// for the process lifetime; unloading its runtime is unsupported.
 	GakuMotion::csharp_import::Shutdown();
 	ClearSecondaryPhysics();
+	ReleaseAllPhotoClips();
 	if (!g_followerBridge.Shutdown()) g_burstBridge.Shutdown();
 	EyeGazeProbe::Shutdown();
 	BodyShadowProbe::Shutdown();
@@ -4879,7 +4981,7 @@ static GakuStatus PublishActorReleaseApi()
 				const bool released = core.ReleaseActorByInstanceId(actorInstanceId, true,
 					[&](void* actor, uint64_t token) -> bool
 					{
-						if (!ReleaseActorSecondaryPhysics(core, actor, token, /*departed=*/false))
+						if (!SleeveCorrectionRuntime::Release(token) || !ReleaseActorSecondaryPhysics(core, actor, token, /*departed=*/false))
 							return false;
 						HelperEraseActorAnimatorCache(actor);
 						return true;
@@ -5030,8 +5132,16 @@ static void MotionTickImpl(const char*& phase)
         {
             phase = "camera-handoff";
             core.camera.RetryPendingHandoffRelease();
-            phase = "external-stage";
+            phase = "photography-settings";
             const bool photographyLightingContext = IsStagePhotography();
+            if (photographyLightingContext && core.disablePhotographyDof)
+                core.photographyDofAvailable = CameraBridge::InstallIndependentDof() &&
+                    CameraBridge::dofCameraOffset.load(std::memory_order_acquire) >= 0;
+            auto* photographyCamera = photographyLightingContext && core.disablePhotographyDof &&
+                core.photographyDofAvailable && CameraBridge::getMain ? CameraBridge::getMain(nullptr) : nullptr;
+            CameraBridge::photographyDofCamera.store(
+                photographyCamera && HelperGetObjectName(photographyCamera) == "Game3DManager" ? photographyCamera : nullptr,
+                std::memory_order_release);
             const int photographyScene = photographyLightingContext ? g_sceneOwner.sceneHandle : 0;
             if (photographyScene != core.photographyLightingScene)
             {
@@ -5040,75 +5150,9 @@ static void MotionTickImpl(const char*& phase)
                 core.actorLightingSampleActor = 0;
                 core.fixedActorLightingNotice.clear();
             }
-            if (photographyScene && core.PhotographyLightingFollowsStage(ExternalStage::SelectedBundle().empty()))
-            {
-                core.photographyFixedActorLighting = false;
-                core.actorLightingSampleActor = 0;
-            }
-            const bool externalStageAdmitted = photographyLightingContext && GakuMotion::externalStageEnabled.load() &&
-                !GakuMotion::visual_handoff::Requested() && !StageOwnsPhotographyBackground();
-            const int nativeBackground = externalStageAdmitted &&
-                SceneOwnerRuntime::cachedActiveScene.starts_with("env_3d_") &&
-                g_verifiedActiveSceneHandle != g_sceneOwner.sceneHandle ? g_verifiedActiveSceneHandle : 0;
-            void* stageActor = core.player.controller.targetActor;
-            if (!stageActor && !core.sceneActorRegistry.Entries().empty()) stageActor = core.sceneActorRegistry.Entries().front().actor;
-            ExternalStage::Tick(externalStageAdmitted, nativeBackground, g_sceneOwner, stageActor,
-                core.player.state == GakuMotion::PlaybackState::Stopped ? &core.player.controller : nullptr);
-            if (ExternalStage::status.load() == 1)
-            {
-                if (GakuMotion::externalStageLocate.exchange(false))
-                {
-                    GakuMotion::Core::ActorStart start{};
-                    const bool ready = GakuMotion::Core::ReadActorStart(core.player, start);
-                    if (ready)
-                    {
-                        const auto& anchor = ExternalStage::stageAnchor;
-                        auto offset = core.player.controller.initialPositionOffset;
-                        offset.x += anchor.x - start.world.x;
-                        offset.z += anchor.z - start.world.z;
-                        // The stage keeps the MMD X/Z basis, while GKClip negates both axes.
-                        // Rotate the character travel into the stage basis around its first frame.
-                        constexpr float radiansToDegrees = 57.2957795131f;
-                        const float yaw = std::remainder(
-                            ExternalStage::stageYaw * radiansToDegrees + 180.0f - start.heading, 360.0f);
-                        core.QueueInitialPosition(offset);
-                        core.QueueInitialYaw(yaw);
-                        core.QueuePause();
-                        core.QueueSeek(0);
-                        GakuMotion::externalStageSeek.store(0);
-                        GakuMotion::host::Info("[GakuMotion][ExternalStage] Place01 anchor=(%g,%g,%g) actor_start=(%g,%g,%g) offset=(%g,%g,%g) yaw=%g",
-                            anchor.x, anchor.y, anchor.z, start.world.x, start.world.y, start.world.z,
-                            offset.x, offset.y, offset.z, yaw);
-                    }
-                    GakuMotion::externalStageLocateResult.store(ready ? 1 : -1);
-                }
-                if (GakuMotion::externalStageMeasure.exchange(false))
-                {
-                    const auto height = ExternalStage::MeasureActorHeight(stageActor);
-                    GakuMotion::externalStageActorHeight.store(height);
-                    GakuMotion::host::Info("[GakuMotion][ExternalStage] actor bounds height=%g door=2.52 bench=0.885", height);
-                }
-            }
-            else
-            {
-                GakuMotion::externalStageLocate.store(false);
-                GakuMotion::externalStageMeasure.store(false);
-                GakuMotion::externalStageLocateResult.store(0);
-                GakuMotion::externalStageActorHeight.store(0);
-            }
-            ExternalStage::TickTimeline(core.player.meniSourceMotion ? core.player.AppliedMotionSourceTime() : core.player.currentTime,
-                                        core.player.clip.total_frames != 0);
-            ActorModelVisibility::UpdateMeniStage(core,
-                externalStageAdmitted && ExternalStage::UsingMeni() && ExternalStage::status.load() == 1 &&
-                !GakuMotion::visual_handoff::Requested() && core.injectionPolicy.Read().captureDepth == 0,
-                GakuMotion::externalStageVisibilityFirst.load(), GakuMotion::externalStageVisibilitySecond.load());
-            if (ExternalStage::UsingMeni())
-            {
-                ExternalStage::UpdateHeldProps(core);
-                ExternalStage::UpdateContactShadows(core);
-                ExternalStage::UpdateForegroundMask(core.camera);
-            }
-            GakuMotion::externalStageStatus.store(ExternalStage::status.load());
+            ActorModelVisibility::UpdateUnboundPhotography(core, photographyLightingContext &&
+                core.InjectionAllowed() && !core.captureSuspended && !core.ensembleRestoreUnconfirmed &&
+                !GakuMotion::visual_handoff::Requested() && core.injectionPolicy.Read().captureDepth == 0);
             bool mutePhotographyBgm = false;
             {
                 std::lock_guard<std::mutex> stageLock(core.stageManager.stageMutex);
@@ -5121,8 +5165,6 @@ static void MotionTickImpl(const char*& phase)
                 GakuMotion::stage_load::receipt.Context(SceneOwnerRuntime::cachedActiveScene,
                     g_verifiedOwnerSceneName, g_sceneOwner) == GakuMotion::injection::Context::Photography);
         }
-		phase = "actor-ambient";
-		ExternalStage::TickActorAmbient(core);
 		PollCostumeCapture(core);
         phase = "live-frame-monitor";
         const bool frameLog = core.liveFrameMonitor.Update(tickStarted,
@@ -5513,6 +5555,10 @@ static void MotionTickImpl(const char*& phase)
 				"未能确认 Live 状态，操作未完成；请检查场景或日志。";
 			RefreshProtectedContext(true);
 		}
+		if (!g_photoClips.empty() && (core.player.state == GakuMotion::PlaybackState::Stopped ||
+			!core.InjectionAllowed() || core.config.secondaryPhysicsBackend != 2 ||
+			g_sceneOwner.AllowedContext() != GakuMotion::injection::Context::Photography))
+			ReleaseAllPhotoClips();
 		phase = "actor-clock";
 		{
             const LivePhaseTimer timer{g_livePerf.clock};
@@ -5525,7 +5571,9 @@ static void MotionTickImpl(const char*& phase)
 				core.config.secondaryPhysicsBackend, core.player.state==GakuMotion::PlaybackState::Playing,
 				core.player.state==GakuMotion::PlaybackState::Paused, g_burstBridge.HasCaptureInput(),
 				OwnsPrimaryMmdClock(core.player.controller.targetActor),
-				core.player.state==GakuMotion::PlaybackState::Preview && core.player.clip.total_frames>0);
+				core.player.state==GakuMotion::PlaybackState::Preview && core.player.clip.total_frames>0, g_primaryUsesIndependentGraph);
+			const bool actorRecent=g_lastLiveActorOwner==core.liveOwnerToken&&g_lastLiveActorScene==core.liveOwnerScene&&
+					std::chrono::steady_clock::now()-g_lastLiveActorTime<std::chrono::seconds(2);
 			const bool mmdMatches=reinterpret_cast<void*>(LiveActorClockMvp::actor)==core.player.controller.targetActor;
 			const bool loopContext=LiveActorClockMvp::SameOwner()&&core.liveObservation.confirmed&&core.liveObservation.paused&&
 				std::abs(core.liveObservation.time-core.liveActorClockOrigin)<=0.1f&&core.injectionPolicy.Read().captureDepth==0&&GakuMotion::capture::LiveAutoPhotoIdle();
@@ -5541,12 +5589,10 @@ static void MotionTickImpl(const char*& phase)
 				RestoreActorClockMvp(loopOk?"stop_or_timeout_or_context":"actor_loop_failed");
 			if(!loopOk){core.liveActorClockFault=true;core.liveActorClockNotice="角色图状态或片段恢复未确认，独立时钟已停止；请退出接管并重新进入 Live。";}
 			}
-			else if(!LiveActorClockMvp::active&&((request==1&&requestMatches&&!core.liveTakeoverActive)||mmdWanted)&&
+			else if(!LiveActorClockMvp::active&&CanAttemptRoleClock(mmdWanted,actorRecent)&&((request==1&&requestMatches&&!core.liveTakeoverActive)||mmdWanted)&&
 				!core.liveActorClockFault&&!core.liveTakeoverFault&&core.injectionPolicy.Read().captureDepth==0&&
 				GakuMotion::capture::LiveAutoPhotoIdle()) {
 				core.liveActorClockOrigin=core.liveObservation.time;
-				const bool actorRecent=g_lastLiveActorOwner==core.liveOwnerToken&&g_lastLiveActorScene==core.liveOwnerScene&&
-					std::chrono::steady_clock::now()-g_lastLiveActorTime<std::chrono::seconds(2);
 				void* clockActor=mmdWanted?core.player.controller.targetActor:reinterpret_cast<void*>(LiveActorClockMvp::actor);
 				const bool actorValid=actorRecent&&clockActor&&CameraBridge::IsAlive(clockActor);
 				if(actorValid)
@@ -5558,9 +5604,11 @@ static void MotionTickImpl(const char*& phase)
 				if (!started) core.liveActorClockNotice = "角色图归属或启动未确认，独立时钟未启动。";
 				else if (!mmdWanted) core.liveActorClockNotice = "角色图使用 Unity 时钟运行中（最多 3 秒），接近结尾会仅循环角色图。";
 				else if (g_primaryUsesIndependentGraph) core.liveActorClockNotice = "原主角独立角色图已启动，等待原生 Swing 确认。";
-				else core.liveActorClockNotice = LiveActorClockMvp::clipEnd.ClipCount()
-					? "原 Live 动画停在片段末尾，原生物理时钟运行中。"
-					: "原生物理兼容模式，原 Live 动画未停在末尾。";
+				else core.liveActorClockNotice = LiveActorClockMvp::inputIsolation.ClipCount()
+					? "原 Live 动画输入已隔离，原生物理时钟运行中。"
+					: "原生物理兼容模式，原 Live 动画输入隔离未确认。";
+				if(started && mmdWanted && (g_primaryUsesIndependentGraph || LiveActorClockMvp::inputIsolation.ClipCount()))
+					InitializeIsolatedPose(clockActor,now);
 				if(started)RecordActorClockPhysics(true,now);
 				// Failed preparation must not be retried every tick without a user action.
 				if(!started&&LiveActorClockMvp::active)RestoreActorClockMvp("partial_start");
@@ -5568,9 +5616,9 @@ static void MotionTickImpl(const char*& phase)
 				if(g_hostContext.logInfo)g_hostContext.logInfo("[GakuMotion][ActorClockMVP] start=%d origin=%.3f",int(started),core.liveActorClockOrigin);
 				if(g_hostContext.logInfo)g_hostContext.logInfo("[GakuMotion][ActorClockLoop] mmd=%d prepared=%d nodes=%zu window=%.3f error=%s",int(mmdWanted),int(prepared),LiveActorClockMvp::nodes.size(),LiveActorClockMvp::loopWindow,LiveActorClockMvp::loopError?LiveActorClockMvp::loopError:"none");
 				if(started && mmdWanted && !g_primaryUsesIndependentGraph && g_hostContext.logInfo)
-					g_hostContext.logInfo("[GakuMotion][LiveActorClipEnd] slot=1 mode=%s parked_clips=%zu outputs=%u",
-						LiveActorClockMvp::clipEnd.ClipCount() ? "past_last_frame" : "native_compatibility",
-						LiveActorClockMvp::clipEnd.ClipCount(), LiveActorClockMvp::verifiedOutputs);
+					g_hostContext.logInfo("[GakuMotion][LiveActorInputs] slot=1 mode=%s detached_edges=%zu outputs=%u",
+						LiveActorClockMvp::inputIsolation.ClipCount() ? "isolated_inputs" : "native_compatibility",
+						LiveActorClockMvp::inputIsolation.ClipCount(), LiveActorClockMvp::verifiedOutputs);
 			}
 			if(LiveActorClockMvp::active&&now>=g_clockNextLog)RecordActorClockPhysics(false,now);
 			// Each bound follower must own an independently verified animation
@@ -5596,9 +5644,10 @@ static void MotionTickImpl(const char*& phase)
                     if (j != index && g_followerClocks[j].active && clock.graph == g_followerClocks[j].graph) sameOther = true;
                 const bool prepared = clock.offered && clock.SameOwner() && clock.actor == reinterpret_cast<uintptr_t>(actor) && !samePrimary && !sameOther;
                 const bool started = prepared && clock.Start(now, true);
+                if (started && clock.inputIsolation.ClipCount()) InitializeIsolatedPose(actor,now);
                 if (!started && clock.active && !RestoreFollowerClock(index)) core.ensembleRestoreUnconfirmed = true;
-                if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][FollowerClock] slot=%zu prepared=%d started=%d same_primary=%d same_other=%d parked_clips=%zu error=%s",
-                    index + 2, int(prepared), int(started), int(samePrimary), int(sameOther), clock.clipEnd.ClipCount(),
+                if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][FollowerClock] slot=%zu prepared=%d started=%d same_primary=%d same_other=%d detached_edges=%zu error=%s",
+                    index + 2, int(prepared), int(started), int(samePrimary), int(sameOther), clock.inputIsolation.ClipCount(),
                     clock.loopError ? clock.loopError : "none");
             }
 		}

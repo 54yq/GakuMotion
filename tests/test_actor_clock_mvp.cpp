@@ -22,9 +22,10 @@ struct Core {
 }
 HMODULE g_gameAssembly{};
 bool internalMissing{},internalThrows{},publicThrows{},throwPastEnd{},invalidOutput{};int publicReads{},outputCount=1,foreignIndex=-1,nonAnimationIndex=-1;
-bool gameClipFixture{};
+bool gameClipFixture{}, mixedBranch{};
 int emptyOutputIndex=-1, invalidOutputSourceIndex=-1;
-bool emptyInput{};
+bool emptyInput{}, detached{}, rejectPort{}, failDisconnect{}, failReconnect{};
+float edgeWeight=.75f;
 unsigned char emptyHandleVersion=0;
 void* g_animatorKlass=reinterpret_cast<void*>(99);
 void* HelperGetActorAnimator(void*){return reinterpret_cast<void*>(2);}
@@ -43,6 +44,8 @@ struct Metadata {
   if(owner==reinterpret_cast<void*>(33)&&!std::strcmp(name,"IsValid"))return reinterpret_cast<void*>(11);
   if(!std::strcmp(name,"op_Explicit"))return reinterpret_cast<void*>(12);
   if(!std::strcmp(name,"GetTarget"))return reinterpret_cast<void*>(13);
+  const char* isolationNames[]{"GetOutputHandle","ConnectInternal","DisconnectInternal","GetInputWeightFromIndex","SetInputWeightFromIndex"};
+  for(uintptr_t i=0;i<5;++i)if(!std::strcmp(name,isolationNames[i]))return reinterpret_cast<void*>(i+40);
   const char* loopNames[]{"GetRootPlayableCount","GetTime","GetRootPlayableInternal","GetInputCount","GetInputHandle","SetTime","SetDone"};
   for(uintptr_t i=0;i<7;++i)if(!std::strcmp(name,loopNames[i]))return reinterpret_cast<void*>(i+14);
   const char* clipNames[]{"GetSourcePlayable","GetPlayableType","GetDuration","GetSpeed","GetTimeWrapMode","IsDone","SetSpeed","SetTimeWrapMode",
@@ -77,6 +80,11 @@ void* HandleReply(unsigned char id, unsigned char version=0){
 void* Invoke(const void* m,void* self,void** args,void** ex){
  *ex=nullptr;
  switch(reinterpret_cast<uintptr_t>(m)){
+ case 40:return HandleReply(detached?0:rejectPort?8:mixedBranch?5:gameClipFixture?4:2);
+ case 41:reply=!failReconnect;if(reply)detached=false;return &reply;
+ case 42:detached=true;edgeWeight=0;if(failDisconnect)*ex=reinterpret_cast<void*>(1);break;
+ case 43:return &edgeWeight;
+ case 44:edgeWeight=*static_cast<float*>(args[1]);break;
  case 1:reply=*static_cast<unsigned char*>(self)==9?0:validValue;return &reply;
  case 2:reply=playingValue;return &reply;
  case 3:reply=modeValue;return &reply;
@@ -93,10 +101,13 @@ void* Invoke(const void* m,void* self,void** args,void** ex){
  case 14:reply=1;return &reply;
  case 15:{if(failNodeRead){*ex=reinterpret_cast<void*>(1);break;}int i{};std::memcpy(&i,self,4);return i<2?&times[i]:i==4?&wrapperTime:&clipTime;}
  case 16:{static std::array<unsigned char,16> h{};return h.data();}
- case 17:{const auto id=*static_cast<unsigned char*>(self);reply=id==2?(emptyInput?2:1):id==0||id==4;return &reply;}
+ case 17:{const auto id=*static_cast<unsigned char*>(self);reply=id==2?(emptyInput?2:1):id==0||id==4||(mixedBranch && id==5);return &reply;}
  case 18:{const auto id=*static_cast<unsigned char*>(self);
           if(id==2&&emptyInput&&*static_cast<int*>(args[0])==1)return HandleReply(0,emptyHandleVersion);
-          return HandleReply(id==2?(gameClipFixture?4:3):id==4?3:1);}
+          if(id==2) return HandleReply(gameClipFixture?4:detached?0:3);
+          if(id==4 && mixedBranch) return HandleReply(5);
+          if(id==4 || id==5) return HandleReply(detached?0:3);
+          return HandleReply(1);}
  case 19:{const auto id=*static_cast<unsigned char*>(self);const double value=*static_cast<double*>(args[0]);
           if(id==3||id==4){++clipWrites;if(failParkTime){failParkTime=false;*ex=reinterpret_cast<void*>(1);break;}(id==4?wrapperTime:clipTime)=value;}
           else {++nodeWrites;if(failNodeWrite){*ex=reinterpret_cast<void*>(1);break;}times[id]=value;}break;}
@@ -129,9 +140,28 @@ struct {void*(*unbox)(void*)=+[](void* p){return p;};}g_safeBones;
 struct {void(*logInfo)(const char*,...){};}g_hostContext;
 #define GetProcAddress FakeGetProcAddress
 #include "GkLiveActorClockMvp.hpp"
+#include "GkMotionPoseStart.hpp"
 #undef GetProcAddress
 #define CHECK(x) do{if(!(x)){std::printf("FAIL line %d\n",__LINE__);return 1;}}while(0)
 struct ClockTest : LiveActorClockMvp { static int Run(){
+ MotionPoseStart leader, follower;
+ auto* binding=reinterpret_cast<void*>(10);
+ leader.Accept(binding,12,2.f,1,false,true);CHECK(leader.Ready(1,false));
+ leader.Complete(true,1);leader.Accept(binding,13,2.01f,1.01,false,true);CHECK(!leader.Ready(1.01,false));
+ follower.Accept(binding,13,2.f,1.01,false,true);CHECK(follower.Ready(1.01,false));
+ leader.Accept(binding,14,5.f,1.02,true,true);CHECK(!leader.Ready(1.02,true));
+ leader.Accept(binding,15,6.f,1.03,false,true);CHECK(leader.Ready(1.03,false));
+ leader.Complete(false,1.03);CHECK(!leader.Ready(1.04,false));
+ CHECK(!leader.Ready(4,false));leader.Accept(binding,16,7.f,4,false,true);CHECK(leader.Ready(4,false));
+ leader.Complete(true,4);leader.Accept(reinterpret_cast<void*>(12),17,8.f,5,false,true);CHECK(leader.Ready(5,false));
+ using GakuMotion::live_physics_clock::ValidEmptyTrack;
+ CHECK(ValidEmptyTrack(1,true,true,1.f));
+ CHECK(!ValidEmptyTrack(0,true,true,1.f));
+ CHECK(!ValidEmptyTrack(2,true,true,1.f));
+ CHECK(!ValidEmptyTrack(1,false,true,1.f));
+ CHECK(!ValidEmptyTrack(1,true,false,1.f));
+ CHECK(!ValidEmptyTrack(1,true,true,0.f));
+ CHECK(!ValidEmptyTrack(1,true,true,std::numeric_limits<float>::quiet_NaN()));
  using GakuMotion::live_physics_clock::ShouldRun;
  CHECK(ShouldRun(true,false,2,true,false,true));
  CHECK(!ShouldRun(true,false,2,false,true,true));
@@ -140,6 +170,9 @@ struct ClockTest : LiveActorClockMvp { static int Run(){
  CHECK(!ShouldRun(false,false,2,false,true,true));
  CHECK(!ShouldRun(true,true,2,false,true,true));
  CHECK(!ShouldRun(true,false,1,false,true,true));
+ CHECK(ShouldRun(true,false,2,false,true,false,true,false,true));
+ CHECK(!ShouldRun(true,false,2,false,true,true,false,false,true));
+ CHECK(!ShouldRun(true,true,2,false,true,true,true,false,true));
  using GakuMotion::live_physics_clock::CanPublish;
  CHECK(!ShouldRun(true,false,2,false,true,false,true)); // An owned clock stops on transport pause.
  CHECK(ShouldRun(true,false,2,true,false,false,true));
@@ -154,6 +187,18 @@ struct ClockTest : LiveActorClockMvp { static int Run(){
  CHECK(!CanPublish(false,false,true,false,true));
  CHECK(!ShouldRun(true,true,2,false,false,false,true,true));
  CHECK(!ShouldRun(true,false,1,false,false,false,true,true));
+ {
+  int mode=3, plays=0, sets=0;
+  unsigned char playing=0;
+  bool fail=true;
+  auto restore=[&]{return GakuMotion::live_physics_clock::RestoreRunningGraph(
+    [&](int& m,unsigned char& p){m=mode;p=playing;return true;},
+    [&]{++sets;mode=1;return true;},
+    [&]{++plays;if(fail)return false;playing=1;return true;});};
+  CHECK(!restore() && mode==1 && !playing);
+  fail=false;CHECK(restore() && restore() && playing && sets==1 && plays==2);
+  mode=2;playing=0;CHECK(restore() && mode==2 && !playing && plays==2);
+ }
  using GakuMotion::live_physics_clock::StopBeforeDestroy;
  int independentPlaying = 1, stopCalls = 0, destroyCalls = 0;
  const auto independentState = [&] { return independentPlaying; };
@@ -223,46 +268,64 @@ struct ClockTest : LiveActorClockMvp { static int Run(){
  outputCount=33;offer();CHECK(!offered); // reject truncated enumeration
  outputCount=0;offer();CHECK(!offered);
  outputCount=2;offer();CHECK(offered&&c.liveActorClockNotice.find("不可用")==std::string::npos);
+ CHECK(!CanAttemptRoleClock(true,false) && CanAttemptRoleClock(true,true) && CanAttemptRoleClock(false,false));
+ {
+  PhotographyClips photo;
+  const auto graphWritesBefore=writes;
+  auto sample=[&](double t){return photo.Update(graph.data(),reinterpret_cast<void*>(1),reinterpret_cast<void*>(2),t);};
+  playingValue=1;modeValue=1;
+  foreignIndex=1;CHECK(!sample(1) && !photo.clips.ClipCount());foreignIndex=-1;
+  CHECK(sample(2) && photo.clips.ClipCount()==1 && detached && clipSpeed==1.5 && writes==graphWritesBefore);
+  CHECK(sample(3) && playingValue==1 && modeValue==1 && writes==graphWritesBefore);
+  foreignIndex=1;CHECK(!sample(4) && !detached && edgeWeight==.75f && clipSpeed==1.5 && clipTime==1.0);foreignIndex=-1;
+  CHECK(sample(5) && photo.Release() && photo.Release() && clipTime==1.0 && clipSpeed==1.5 && writes==graphWritesBefore);
+  rejectPort=true;CHECK(!sample(5.1) && !detached);rejectPort=false;
+  failDisconnect=true;CHECK(!sample(5.2) && !detached && edgeWeight==.75f);failDisconnect=false;
+  CHECK(sample(5.3));failReconnect=true;CHECK(!photo.Release() && detached);
+  failReconnect=false;CHECK(photo.Release() && !detached && edgeWeight==.75f);
+  gameClipFixture=true;mixedBranch=true;
+  CHECK(sample(5.5) && detached && photo.clips.ClipCount()==1 && writes==graphWritesBefore);
+  CHECK(sample(5.8) && photo.Release() && !detached && edgeWeight==.75f);
+  mixedBranch=false;gameClipFixture=false;
+  CHECK(sample(6));
+  clipTime=2.25;clipSpeed=0.75;
+  CHECK(photo.Release() && clipTime==2.25 && clipSpeed==0.75 && writes==graphWritesBefore);
+  clipTime=1.0;clipSpeed=1.5;
+  playingValue=0;modeValue=3;
+ }
  CHECK(CaptureLoop(10,2.0)&&nodes.size()==2&&std::abs(loopWindow-1.85)<0.001);
  c.liveTakeoverActive=true;
  CHECK(Start(10,true) && mmdSession && playingValue==1 && modeValue==1);
- CHECK(clipEnd.ClipCount()==1 && std::abs(clipTime-(4.0+1.0/60.0))<1e-8 && clipSpeed==0.0 && clipWrap==0);
+ CHECK(inputIsolation.ClipCount()==1 && detached && clipTime==1.0 && clipSpeed==1.5 && clipWrap==1);
  const bool ownsClock = active && mmdSession && SameOwner();
  CHECK(!ShouldRun(true,false,2,false,true,false,ownsClock));
  CHECK(CanPublish(false,true,false,ownsClock));
- CHECK(TickLoop(10.5) && clipEnd.ClipCount()==1 && clipSpeed==0.0 && playingValue==1);
- // Track selection clears the native packet. The same actor keeps its clock,
- // and Unity can clamp a held clip to its exact duration during evaluation.
- CHECK(ShouldRun(true,false,2,false,false,false,ownsClock,true));
- CHECK(CanPublish(false,false,false,ownsClock,true));
- const int clipWritesBeforeSwitch = clipWrites;
+ CHECK(TickLoop(10.5) && inputIsolation.ClipCount()==1 && detached && playingValue==1);
+ // Time changes upstream do not reattach an isolated clip.
+ const int clipWritesBeforeSwitch=clipWrites;
  clipTime=clipDuration;
- CHECK(TickLoop(11) && clipEnd.ClipCount()==1 && clipWrites==clipWritesBeforeSwitch && playingValue==1);
+ CHECK(TickLoop(11) && inputIsolation.ClipCount()==1 && clipWrites==clipWritesBeforeSwitch && playingValue==1);
  CHECK(ShouldRun(true,false,2,true,false,false,ownsClock));
  CHECK(CanPublish(true,false,false,ownsClock));
  times[0]+=1.9;times[1]+=1.9;
  CHECK(TickLoop(11.9) && loops==0 && nodeWrites==0);
  CHECK(!ShouldRun(true,false,2,false,false,true,ownsClock));
- CHECK(TickLoop(200) && RestoreGraph() && clipTime==1.0 && clipSpeed==1.5 && clipWrap==1 && modeValue==3);
- clipDuration=0.0;offer();const int writesBeforeUnsupported=clipWrites;
- CHECK(Start(17,true) && clipEnd.ClipCount()==0 && TickLoop(18) && RestoreGraph());
- CHECK(clipWrites==writesBeforeUnsupported && clipTime==1.0);
- clipDuration=4.0;offer();failParkTime=true;
- CHECK(Start(18,true) && clipEnd.ClipCount()==0 && clipTime==1.0 && clipSpeed==1.5 && clipWrap==1);
- CHECK(RestoreGraph());
- offer();CHECK(Start(18,true) && clipEnd.ClipCount()==1);
- clipTime=2.0;CHECK(TickLoop(18.5) && clipEnd.ClipCount()==0 && playingValue==1 && clipTime==1.0);
- CHECK(RestoreGraph());
- offer();CHECK(Start(18.6,true) && clipEnd.ClipCount()==1);
- clipTime=clipDuration;clipSpeed=1.0;
- CHECK(TickLoop(18.9) && clipEnd.ClipCount()==0 && clipTime==1.0 && clipSpeed==1.5);
- CHECK(RestoreGraph());
+ CHECK(TickLoop(200) && RestoreGraph() && !detached && clipTime==clipDuration && modeValue==3);
+ clipTime=1.0;clipDuration=0.0;offer();
+ CHECK(Start(17,true) && inputIsolation.ClipCount()==1 && detached && TickLoop(18) && RestoreGraph() && !detached);
+ clipDuration=4.0;offer();failDisconnect=true;
+ CHECK(Start(18,true) && inputIsolation.ClipCount()==0 && !detached && edgeWeight==.75f);
+ failDisconnect=false;CHECK(RestoreGraph());
+ offer();CHECK(Start(18,true) && detached);
+ detached=false;edgeWeight=.42f;
+ CHECK(TickLoop(18.5) && inputIsolation.ClipCount()==0 && playingValue==1 && edgeWeight==.42f);
+ CHECK(RestoreGraph());edgeWeight=.75f;
  modeValue=1;playingValue=1;offer();const int borrowedWrites=writes;
- CHECK(offered && Start(19,true) && borrowedRunningGraph && clipEnd.ClipCount()==1 && writes==borrowedWrites);
+ CHECK(offered && Start(19,true) && borrowedRunningGraph && inputIsolation.ClipCount()==1 && writes==borrowedWrites);
  CHECK(TickLoop(19.1) && RestoreGraph() && modeValue==1 && playingValue==1 && clipSpeed==1.5 && writes==borrowedWrites);
  offer();CHECK(Start(19.2,true) && borrowedRunningGraph);
  const int clipsBeforeLoss=clipWrites;
- c.liveOwnerToken=99;CHECK(!RestoreGraph() && writes==borrowedWrites && clipWrites==clipsBeforeLoss);c.liveOwnerToken=42;
+ c.liveOwnerToken=99;CHECK(!RestoreGraph() && writes==borrowedWrites && clipWrites==clipsBeforeLoss && detached);c.liveOwnerToken=42;detached=false;edgeWeight=.75f;
  clipTime=1.0;clipSpeed=1.5;clipWrap=1;
  c.liveTakeoverActive=false;offer();CHECK(!offered);
  modeValue=3;playingValue=0;offer();failNodeRead=true;const int oldWrites=nodeWrites;
@@ -282,21 +345,20 @@ struct ClockTest : LiveActorClockMvp { static int Run(){
  CHECK(later.offered && later.Start(27,true) && later.active && !LiveFollowerClock1::active);
  CHECK(later.RestoreGraph() && !later.active && modeValue==3 && playingValue==0 && clipTime==1.0);
  gameClipFixture=true;clipDuration=(std::numeric_limits<double>::max)();offer();
- CHECK(Start(28,true) && clipEnd.ClipCount()==2);
- CHECK(std::abs(wrapperTime-(8.0+1.0/60.0))<1e-8 && wrapperSpeed==0.0);
- CHECK(std::abs(clipTime-(9.0+1.0/60.0))<1e-8 && clipSpeed==0.0 && TickLoop(29));
+ CHECK(Start(28,true) && inputIsolation.ClipCount()==1 && detached);
+ CHECK(wrapperTime==2.0 && wrapperSpeed==1.25 && clipTime==1.0 && TickLoop(29));
  CHECK(RestoreGraph() && clipTime==1.0 && clipSpeed==1.5 && wrapperTime==2.0 && wrapperSpeed==1.25);
  outputCount=4;emptyOutputIndex=0;emptyInput=true;emptyHandleVersion=7;offer();
- CHECK(Start(30,true) && verifiedOutputs==4 && clipEnd.ClipCount()==2 && clipSpeed==0.0);
+ CHECK(Start(30,true) && verifiedOutputs==4 && inputIsolation.ClipCount()==1 && detached);
  emptyHandleVersion=8;
- CHECK(TickLoop(31) && clipEnd.ClipCount()==2);
+ CHECK(TickLoop(31) && inputIsolation.ClipCount()==1);
  emptyOutputIndex=-1;
- CHECK(TickLoop(32) && clipEnd.ClipCount()==0 && playingValue==1 && clipTime==1.0);
+ CHECK(TickLoop(32) && inputIsolation.ClipCount()==0 && playingValue==1 && clipTime==1.0);
  CHECK(RestoreGraph());
  invalidOutputSourceIndex=3;offer();
  const int beforeInvalidOutput=clipWrites;
- CHECK(Start(33,true) && clipEnd.ClipCount()==0 && playingValue==1 && clipWrites==beforeInvalidOutput);
+ CHECK(Start(33,true) && inputIsolation.ClipCount()==0 && playingValue==1 && clipWrites==beforeInvalidOutput);
  CHECK(RestoreGraph());
- std::puts("actor clock MVP: gating, animation clip end, physics clock, restoration and owner loss passed");return 0;
+ std::puts("actor clock MVP: gating, reversible clip isolation, physics clock, restoration and owner loss passed");return 0;
 }};
 int main(){ return ClockTest::Run(); }

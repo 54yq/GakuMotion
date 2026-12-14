@@ -1,82 +1,7 @@
 // SPDX-License-Identifier: MIT
+#include "GkRecordingPose.inl"
 namespace
 {
-	using GakuMotion::Core;
-	using GakuMotion::PlaybackState;
-
-	struct RecordingSession
-	{
-		uint64_t lease{};
-		uint64_t generation{};
-		uint32_t numerator{}, denominator{};
-		std::string owner;
-		bool active{}, waiting{}, touched{}, prepared{};
-		uint64_t frame{};
-		double start{}, duration{};
-		float originalTime{};
-		PlaybackState originalState{};
-	};
-
-	RecordingSession recording;
-	uint64_t nextRecordingLease{};
-	uint64_t evaluatedRecordingSerial{};
-	unsigned captureDepth{};
-
-	void ResetRecording()
-	{
-		recording = {};
-		captureDepth = 0;
-	}
-
-	bool PrepareRecordingPose(Core& core, bool newFrame, float& delta)
-	{
-		auto& player = core.player;
-		if (recording.generation != core.loadedMotionGeneration ||
-			(recording.touched && player.state != PlaybackState::Paused && player.state != PlaybackState::Preview))
-		{
-			recording.active = false;
-			recording.touched = false;
-		}
-		if (!recording.active)
-		{
-			if (recording.touched)
-			{
-				recording.touched = false;
-				player.Seek(recording.originalTime);
-				if (recording.originalState == PlaybackState::Playing) player.Resume();
-			}
-			return captureDepth != 0;
-		}
-		if (!recording.touched)
-		{
-			recording.touched = true;
-			recording.originalTime = player.currentTime;
-			recording.originalState = player.state;
-			player.Pause();
-			player.Seek(static_cast<float>(recording.start));
-		}
-		if (newFrame && !recording.waiting && captureDepth == 0)
-		{
-			const double step = static_cast<double>(recording.denominator) / recording.numerator;
-			player.currentTime = static_cast<float>(recording.start + static_cast<double>(recording.frame) * step);
-			recording.prepared = true;
-			delta = recording.frame ? static_cast<float>(step) : 0.0f;
-		}
-		else delta = 0.0f;
-		return true;
-	}
-
-	void FinishRecordingPose(Core& core)
-	{
-		if (!recording.active || !recording.prepared || recording.waiting || captureDepth != 0 || !core.InjectionAllowed()) return;
-		const auto binding = core.player.controller.bindings.find(core.player.controller.targetActor);
-		if (binding == core.player.controller.bindings.end() || !binding->second.bindPoseCaptured ||
-			binding->second.boundBoneCount == 0) return;
-		recording.prepared = false;
-		recording.waiting = true;
-		++evaluatedRecordingSerial;
-	}
-
 	template<class Function>
 	GakuStatus WithRecordingCore(void* context, Function function)
 	{
@@ -100,15 +25,17 @@ namespace
 					out->abiVersion = GAKU_MOTION_CLOCK_VERSION;
 					out->structSize = sizeof(*out);
 					out->runMode = active ? GAKUMOTION_RUN_RECORDING : GAKUMOTION_RUN_REALTIME;
-					out->configuredSource = active ? GAKUMOTION_CLOCK_FIXED_STEP : GAKUMOTION_CLOCK_AUDIO;
+					out->configuredSource = active ? GAKUMOTION_CLOCK_FIXED_STEP : static_cast<uint32_t>(player.clockConfig.source);
 					out->effectiveSource = active ? GAKUMOTION_CLOCK_FIXED_STEP :
-						player.audioStarted ? GAKUMOTION_CLOCK_AUDIO : GAKUMOTION_CLOCK_ENGINE_DELTA;
+						static_cast<uint32_t>(player.effectiveClock);
+					out->lastStepDeltaSeconds = active ? recording.lastDelta
+						: (player.state == PlaybackState::Playing ? player.lastClockDelta : 0.0);
 					out->playbackState = static_cast<uint32_t>(player.state);
-					out->fpsNumerator = recording.numerator;
-					out->fpsDenominator = recording.denominator;
+					out->fpsNumerator = recording.lease ? recording.numerator : player.clockConfig.fixedFrameRate.numerator;
+					out->fpsDenominator = recording.lease ? recording.denominator : player.clockConfig.fixedFrameRate.denominator;
 					out->currentTimeSeconds = player.currentTime;
 					out->timelineDurationSeconds = player.TimelineDuration();
-					out->fixedFrameIndex = static_cast<int64_t>(recording.frame);
+					out->fixedFrameIndex = active ? static_cast<int64_t>(recording.frame) : 0;
 					out->waitingForRenderComplete = active && recording.waiting;
 					out->evaluatedFrameSerial = evaluatedRecordingSerial;
 					out->leaseId = recording.lease;
@@ -129,7 +56,16 @@ namespace
 				});
 			},
 			[](void*, uint32_t) -> GakuStatus { return GAKU_E_UNAVAILABLE; },
-			[](void*, uint32_t, uint32_t, uint32_t) -> GakuStatus { return GAKU_E_UNAVAILABLE; },
+			[](void* ctx, uint32_t source, uint32_t num, uint32_t den) -> GakuStatus {
+				if (source > GAKUMOTION_CLOCK_EXTERNAL) return GAKU_E_INVALID_ARGUMENT;
+				if (source > GAKUMOTION_CLOCK_ENGINE_DELTA) return GAKU_E_UNAVAILABLE;
+				return WithRecordingCore(ctx, [&](Core& core) {
+					if (recording.lease || recording.touched) return GAKU_E_CONFLICT;
+					core.player.ConfigureRealtimeClock(false, source == GAKUMOTION_CLOCK_ENGINE_DELTA);
+					if (num && den) core.player.clockConfig.fixedFrameRate = {num, den};
+					return GAKU_OK;
+				});
+			},
 			[](void* ctx, const char* owner, uint32_t num, uint32_t den, uint64_t* id) -> GakuStatus {
 				if (!owner || !*owner || !id || !num || !den || double(num) / den > 240 ||
 					double(num) / den < 1) return GAKU_E_INVALID_ARGUMENT;
@@ -165,6 +101,7 @@ namespace
 					recording.start = start;
 					recording.duration = duration;
 					recording.frame = 0;
+					recording.lastDelta = 0;
 					recording.active = true;
 					return GAKU_OK;
 				});
@@ -179,13 +116,7 @@ namespace
 			[](void* ctx, uint64_t id, uint64_t serial, uint32_t count) -> GakuStatus {
 				if (count != 1) return GAKU_E_INVALID_ARGUMENT;
 				return WithRecordingCore(ctx, [&](Core&) {
-					if (!id || id != recording.lease || !recording.active || !recording.waiting ||
-						serial != evaluatedRecordingSerial) return GAKU_E_CONFLICT;
-					++recording.frame;
-					recording.waiting = false;
-					if (recording.start + static_cast<double>(recording.frame) * recording.denominator /
-						recording.numerator >= recording.duration) recording.active = false;
-					return GAKU_OK;
+					return ConfirmRecordingFrame(id, serial) ? GAKU_OK : GAKU_E_CONFLICT;
 				});
 			},
 			[](void* ctx) -> GakuStatus {

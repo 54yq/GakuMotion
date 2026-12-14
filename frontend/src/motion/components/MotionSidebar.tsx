@@ -1,7 +1,6 @@
 import {
   RiCameraFill,
   RiFlaskFill,
-  RiLandscapeFill,
   RiMusic2Fill,
   RiPlayList2Fill,
   RiSettings3Fill,
@@ -19,7 +18,6 @@ const PRIMARY_NAV: Array<{ page: MotionPage; label: string; icon: RemixiconCompo
   { page: 'motion', label: '动作', icon: RiMusic2Fill },
   { page: 'camera', label: '镜头', icon: RiCameraFill },
   { page: 'stage', label: '舞台', icon: RiSparkling2Fill },
-  { page: 'external-stage', label: '外部舞台', icon: RiLandscapeFill },
 ]
 
 export function MotionSidebar({ onNavigate }: { onNavigate?: () => void }) {

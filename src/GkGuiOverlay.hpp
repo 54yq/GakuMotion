@@ -56,7 +56,7 @@ namespace GakuMotion
 	struct CameraImportRequest
 	{
 		std::string source, python, motionKey, motionDirectory, script, log;
-		float fps{60}, scale{0.083f};
+		float fps{60}, scale{0.080f};
 		bool detectCuts{true};
 	};
 	struct GuiEnsembleFollower
@@ -141,8 +141,6 @@ namespace GakuMotion
 		bool physicsLiveObservationCurrent{false};
 		bool placementResetExperiment{true};
 		void (*fnSetPlacementResetExperiment)(void*, bool){nullptr};
-		bool beforeQuartzExperiment{true};
-		void (*fnSetBeforeQuartzExperiment)(void*, bool){nullptr};
 		bool experimentalWaistSupport{true};
 		void (*fnSetExperimentalWaistSupport)(void*, bool){nullptr};
 		int playlistMode{1};
@@ -282,9 +280,8 @@ namespace GakuMotion
 		switch (ClassifyPhysicsMonitor(ctx.physicsMonitor, ctx.physicsMonitorFresh))
 		{
 		case PhysicsMonitorState::Native: return "原生物理运行中";
-		case PhysicsMonitorState::Builtin: return "内建物理运行中";
-		case PhysicsMonitorState::Waiting: return ctx.physicsMonitor.actual == 1 ? "原生待确认，当前内建" : "原生待确认";
-		case PhysicsMonitorState::Fault: return ctx.physicsMonitor.actual == 1 ? "原生异常，当前内建" : "原生异常";
+		case PhysicsMonitorState::Waiting: return "原生待确认";
+		case PhysicsMonitorState::Fault: return "原生异常";
 		case PhysicsMonitorState::Off: return "已关闭";
 		case PhysicsMonitorState::Stale: return "暂无当前数据";
 		default: return "等待播放";
@@ -295,86 +292,6 @@ namespace GakuMotion
 	void DrawShell(GuiOverlay& overlay, const GuiContext& ctx);
 	void DrawLibraryPage(GuiOverlay& overlay, const GuiContext& ctx);
 	void DrawStagePage(GuiOverlay& overlay, const GuiContext& ctx);
-    inline std::atomic<bool> externalStageEnabled{false};
-    inline std::atomic<int> externalStageStatus{0};
-    inline constexpr float externalStageDuration = 4805.0f / 30.0f;
-    inline std::atomic<float> externalStageTime{0}, externalStageSeek{-1};
-    inline std::atomic<bool> externalStagePlaying{false}, externalStageFollow{true};
-    inline std::atomic<int> externalStageHeldProp{0};
-    inline std::atomic<bool> externalStageGrade{true};
-    inline std::atomic<unsigned> externalStageGradeColor{0xf7b7d2};
-    inline std::atomic<float> externalStageGradeStrength{1.0f};
-    inline std::atomic<bool> externalStageContactShadows{true};
-    inline std::atomic<bool> externalStageVisibilityFirst{true}, externalStageVisibilitySecond{true};
-    inline std::atomic<bool> externalStageContactTrace{false};
-    inline std::atomic<bool> externalStageGroundOverlay{false};
-    inline std::atomic<float> externalStageShadowSize{1.0f};
-    inline std::atomic<bool> externalStageActorAmbient{true};
-    inline std::atomic<float> externalStageActorAmbientStrength{1.0f};
-    inline std::atomic<bool> externalStageLocate{}, externalStageMeasure{};
-    inline std::atomic<float> externalStageActorHeight{0};
-    inline std::atomic<int> externalStageLocateResult{0};
-    inline std::atomic<float> externalStagePropStart{0}, externalStagePropEnd{externalStageDuration};
-    inline std::atomic<bool> externalStageLeftHand{false};
-#if defined(GKMOTION_ENABLE_IMGUI) || defined(HAS_IMGUI)
-    inline void DrawExternalStageControl()
-    {
-        bool enabled = externalStageEnabled.load();
-        if (ImGui::Checkbox("启用外部舞台", &enabled)) externalStageEnabled.store(enabled);
-        ImGui::TextWrapped("Meni Shuki Rush｜摄影独立场景。关闭开关可恢复原背景。");
-        bool grade = externalStageGrade.load();
-        if (ImGui::Checkbox("粉色调色", &grade)) externalStageGrade.store(grade);
-        bool ambient = externalStageActorAmbient.load();
-        if (ImGui::Checkbox("角色跟随舞台调光", &ambient)) externalStageActorAmbient.store(ambient);
-        if (ambient)
-        {
-            float strength = externalStageActorAmbientStrength.load() * 100.0f;
-            if (ImGui::SliderFloat("跟随调光强度", &strength, 0.0f, 200.0f, "%.0f%%"))
-                externalStageActorAmbientStrength.store(strength / 100.0f);
-        }
-        float shadowSize = externalStageShadowSize.load();
-        if (ImGui::SliderFloat("接触阴影大小", &shadowSize, 0.25f, 3.0f, "%.2f 倍")) externalStageShadowSize.store(shadowSize);
-        const int status = externalStageStatus.load();
-        if (status == 1)
-        {
-            ImGui::TextUnformatted("独立舞台已载入");
-            bool first = externalStageVisibilityFirst.load();
-            if (ImGui::Checkbox("角色显隐轴 · 前段（07 / 08 / 10）", &first))
-                externalStageVisibilityFirst.store(first);
-            bool second = externalStageVisibilitySecond.load();
-            if (ImGui::Checkbox("角色显隐轴 · 后段（07 / 08 / 10）", &second))
-                externalStageVisibilitySecond.store(second);
-            if (ImGui::Button("定位到 1 号起始站位")) externalStageLocate.store(true);
-            ImGui::SameLine();
-            if (ImGui::Button("测量当前角色高度")) externalStageMeasure.store(true);
-            const auto result = externalStageLocateResult.load();
-            if (result > 0) ImGui::TextUnformatted("已定位到 1 号位");
-            if (result < 0) ImGui::TextUnformatted("请先载入并预览主角色动作");
-            const float height = externalStageActorHeight.load();
-            if (height > 0) ImGui::Text("角色 %.2f m | 铁门 2.52 m | 长椅 0.89 m", height);
-            if (height < 0) ImGui::TextUnformatted("当前角色尺寸不可读");
-            bool follow = externalStageFollow.load();
-            if (ImGui::Checkbox("跟随曲目", &follow)) externalStageFollow.store(follow);
-            ImGui::BeginDisabled(follow);
-            float time = externalStageTime.load();
-            if (ImGui::SliderFloat("舞台进度", &time, 0, externalStageDuration, "%.1f 秒"))
-                externalStageSeek.store(time);
-            const bool playing = externalStagePlaying.load();
-            if (ImGui::Button(playing ? "暂停舞台" : "播放舞台")) externalStagePlaying.store(!playing);
-            ImGui::SameLine();
-            if (ImGui::Button("回到开头")) externalStageSeek.store(0);
-            ImGui::EndDisabled();
-            int prop = externalStageHeldProp.load();
-            if (ImGui::SliderInt("时间轴手持道具（0 为随曲目使用预设）", &prop, 0, 10)) externalStageHeldProp.store(prop);
-            float start = externalStagePropStart.load(), end = externalStagePropEnd.load();
-            if (ImGui::SliderFloat("拿起时间", &start, 0, end, "%.2f 秒")) externalStagePropStart.store(start);
-            if (ImGui::SliderFloat("放下时间", &end, start, externalStageDuration, "%.2f 秒")) externalStagePropEnd.store(end);
-            bool left = externalStageLeftHand.load();
-            if (ImGui::Checkbox("使用左手", &left)) externalStageLeftHand.store(left);
-        }
-        if (status == -1) ImGui::TextUnformatted("舞台载入失败，请查看 GakuLoader 日志");
-    }
-#endif
     void DrawStageLoadReplacementControl(const GuiContext& ctx);
 	void DrawPhysicsDiagnostics(const GuiContext& ctx);
 
@@ -444,7 +361,7 @@ namespace GakuMotion
 		std::string browseNotice;
 		char importCameraSource[4096]{};
 		int importCameraFpsIndex{1}; // 60 fps
-		float importCameraScale{0.083f};
+		float importCameraScale{0.080f};
 		bool importCameraDetectCuts{true};
 		CameraSettings cameraDraft, cameraExpected, cameraLastSnapshot;
 		bool cameraDraftReady{false}, cameraSettingsPending{false};
@@ -474,8 +391,6 @@ namespace GakuMotion
 		ImGuiTextFilter motionFilter;
 #ifdef GKMOTION_GUI_TEST
 		ImVec2 scrubRectMin, scrubRectMax;
-		ImVec2 beforeQuartzRectMin, beforeQuartzRectMax;
-		ImVec2 fallbackPhysicsRectMin, fallbackPhysicsRectMax;
 		ImVec2 nativePhysicsRectMin, nativePhysicsRectMax;
 		void DrawSoleDiagnosticsForTest(const GuiContext& ctx) { DrawSoleTab(ctx); }
 		void DrawExperimentalSolePitchForTest(const GuiContext& ctx) { DrawExperimentalSolePitchTab(ctx); }
@@ -644,8 +559,7 @@ namespace GakuMotion
                             }
                             if(!ctx.liveAudioNotice.empty())ImGui::TextWrapped("%s",ctx.liveAudioNotice.c_str());
                             ImGui::Spacing();
-                            const char* physics=!ctx.physicsMonitorFresh?"待播放":ctx.physicsMonitor.actual==2?"原生运行中":ctx.physicsMonitor.actual==1?"内建物理":
-                                ctx.physicsMonitor.requested==2?"等待原生任务":"未运行";
+                            const char* physics = PrimaryPhysicsLabel(ctx);
                             ImGui::TextWrapped("接管：%s    Live：%s    物理：%s",ctx.liveTakeoverAvailable?"可用":"等待确认",ctx.liveViewingConfirmed?"已识别":"等待确认",physics);
                             DrawLiveAspectPreview(ctx);
                             ImGui::Spacing();
@@ -674,7 +588,6 @@ namespace GakuMotion
                     if (!livePageOpen) {
 					if (!ctx.stageSettings.loadReplacementKey.empty())
 						ImGui::TextWrapped("已保留实验舞台选择；可在下方开发者选项中修改或恢复原生背景。");
-                    if (ImGui::CollapsingHeader("外部舞台")) DrawExternalStageControl();
                     if (ImGui::CollapsingHeader("开发者选项"))
 					{
 						ImGui::Checkbox("开发者模式", &developerMode);

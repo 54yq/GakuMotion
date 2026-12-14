@@ -7,8 +7,8 @@
 #include "GkRuntimeConfig.hpp"   // MotionEntry：曲目库索引与「上一曲/下一曲」
 #include "GkTransportTime.hpp"
 #include "GkSourceVmdTracks.hpp"
-#include "GkStagePropTimeline.hpp"
 #include "GkLivePhysicsClockPolicy.hpp"
+#include "GkPerformanceClock.hpp"
 #include <chrono>
 #include <string>
 #include <memory>
@@ -116,7 +116,6 @@ namespace GakuMotion
 
 		float AppliedPoseTime() const { return poseClock_.actor ? poseClock_.pose : currentTime; }
         std::array<std::vector<source_vmd::BoneKey>, 2> sourceHandAttachments;
-        std::vector<stage_prop_timeline::Cue> sourcePropTrialCues;
         bool meniSourceMotion{};
         float AppliedMotionSourceTime() const { return TrackSourceTime(AppliedPoseTime(), timing.motion); }
 		float MotionSourceTime() const { return TrackSourceTime(currentTime, timing.motion); }
@@ -302,9 +301,6 @@ namespace GakuMotion
             sourceHandAttachments = meniSourceMotion
                 ? source_vmd::LoadHandAttachments(MotionPathFromUtf8(motionDirectory) / "source.vmd")
                 : decltype(sourceHandAttachments){};
-            sourcePropTrialCues = meniSourceMotion
-                ? stage_prop_timeline::LoadSourceTrial(MotionPathFromUtf8(motionDirectory) / "source-prop-trial.txt")
-                : decltype(sourcePropTrialCues){};
             if (meniSourceMotion)
             {
                 // The current Gakumas eyelid channel pair closes the opposite eye for these source takes.
@@ -372,6 +368,11 @@ namespace GakuMotion
 
 		void Resume()
 		{
+			if (state == PlaybackState::Preview)
+			{
+				Play();
+				return;
+			}
 			if (state != PlaybackState::Paused || (fnCanPlay && !fnCanPlay())) return;
 			state = PlaybackState::Playing;
 
@@ -680,17 +681,37 @@ namespace GakuMotion
 		//
 		// PROBE S1：每次改写 currentTime 都记录「是谁改的」。若拖动提交后
 		// currentTime 被拉回，日志里紧跟 END 的那一行会直接指出凶手分支。
+		performance::ClockConfiguration clockConfig{};
+		performance::ClockSource effectiveClock{performance::ClockSource::EngineDelta};
+		double lastClockDelta{};
+		void ConfigureRealtimeClock(bool automatic, bool engine)
+		{
+			const auto source = !automatic && engine ? performance::ClockSource::EngineDelta : performance::ClockSource::Audio;
+			if (clockConfig.source != source) ResetAudioClock();
+			clockConfig.autoMode = automatic;
+			clockConfig.source = source;
+			if (source == performance::ClockSource::EngineDelta) effectiveClock = source;
+		}
+
 		void AdvanceClock(float deltaTime)
+		{
+			const double before = currentTime;
+			effectiveClock = performance::ClockSource::EngineDelta;
+			AdvanceRealtime(deltaTime);
+			lastClockDelta = currentTime - before;
+		}
+
+		void AdvanceRealtime(float deltaTime)
 		{
 			if (!std::isfinite(deltaTime) || deltaTime < 0.0f) return;
 			const float advanced = currentTime + deltaTime * playbackSpeedMultiplier;
 			UpdateAudioTiming();
 
-			if (!fnGetAudioTime || !AudioEligible() || (fnObserveAudio && !ObserveAudio().EffectivePlaying()))
+			if (clockConfig.source == performance::ClockSource::EngineDelta || !fnGetAudioTime || !AudioEligible() || (fnObserveAudio && !ObserveAudio().EffectivePlaying()))
 			{
 				currentTime = advanced;
 				UpdateAudioTiming();
-				lastClockSource = "local(no-audio)";
+				lastClockSource = clockConfig.source == performance::ClockSource::EngineDelta ? "engine_delta" : "local(no-audio)";
 				return;
 			}
 
@@ -702,6 +723,7 @@ namespace GakuMotion
 				const float rawAudioTime = fnGetAudioTime();
 				if (std::isfinite(rawAudioTime) && rawAudioTime >= 0.0f)
 				{
+					effectiveClock = performance::ClockSource::Audio;
 					const float audioTime = rawAudioTime / timing.audio.speed + timing.audio.offsetSeconds;
 					if (audioTime >= currentTime - kAudioBackwardToleranceSeconds)
 					{
@@ -762,8 +784,9 @@ namespace GakuMotion
 			//   - 音频查询失败（未打开/设备忙）时退回本地墙钟推进。
 			const float rawAudioT = fnGetAudioTime();
 			const float audioT = rawAudioT >= 0.0f ? rawAudioT / timing.audio.speed + timing.audio.offsetSeconds : -1.0f;
-			if (audioT >= 0.0f)
+			if (std::isfinite(audioT) && audioT >= 0.0f)
 			{
+				effectiveClock = performance::ClockSource::Audio;
 				if (audioT + audioSeekOffset >= currentTime - kAudioBackwardToleranceSeconds)
 				{
 					// PROBE：这一行是「回弹」最可能的凶手。若它出现在 END 之后且

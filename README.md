@@ -8,7 +8,7 @@
 
 GakuMotion 是《学园偶像大师》的 GakuLoader 演出插件，用游戏原有角色、服装和渲染环境播放外部 MMD 动作、表情、镜头与音乐。此分支由[野生的空白（54yq）](https://github.com/54yq)维护，基于 [crested-ezios/GakuMotion](https://github.com/crested-ezios/GakuMotion)。
 
-**当前发布版为 v4.6.27-web。** [Windows x64 下载](https://github.com/54yq/GakuMotion/releases/tag/fork-v4.6.27-web) · [分支更新记录](docs/CHANGELOG.md) · [Web 看板说明](docs/WEB_PANEL_BRIDGE.md)
+**[当前发布版](https://github.com/54yq/GakuMotion/releases/tag/fork-v5.0.12)为 `0.2.0-rc.4+fork.5.0.12`。** 摄影与 Live 的原生物理及多人操作仍需更多场景验证。[分支更新记录](docs/CHANGELOG.md) · [Web 看板说明](docs/WEB_PANEL_BRIDGE.md)
 
 [上游安装指南](https://github.com/crested-ezios/GakuMotion/blob/main/docs/INSTALLATION.md) · [上游使用指南](https://github.com/crested-ezios/GakuMotion/blob/main/docs/USAGE.md) · [上游常见问题](https://github.com/crested-ezios/GakuMotion/blob/main/docs/TROUBLESHOOTING.md)
 
@@ -16,10 +16,10 @@ GakuMotion 是《学园偶像大师》的 GakuLoader 演出插件，用游戏原
 
 | 项目 | 版本与范围 |
 | --- | --- |
-| 当前源码 | v4.6.27-web 将网页界面和外部舞台归入 Motion 专用目录，并兼容旧路径。 |
-| v4.6.22-web | 增加角色销毁或换模前的动作绑定释放，并通过 GakuLoader Camera Authority 协调与 GakuActors 的镜头交接。 |
-| 配套插件 | [GakuActors v0.5.19](https://github.com/54yq/GakuActors/releases/tag/v0.5.19)。Camera Authority 需要提供该服务的 GakuLoader。 |
-| 已有演示 | 下方视频展示各自录制时的多人演出和舞台接管。外部摄影舞台和多人重绑等近期改动的验证进度以本页及更新记录为准。 |
+| 分支功能 | 录制、截图、音频服务接入和摄影多人编排。 |
+| 分支构建 | v5.0.12 摄影播放时将主角与副角色的身体出画姿态对齐原生物理输入帧。摄影与 Live 独立图接入空混合器并检查连接和权重，支持嵌套动作片段，在摄影与 Live 中隔离已核实的原动作输入，并在 Motion 当前姿态上请求游戏初始化原生物理。使用加载器提供的渲染通知处理 Live 16:9，交给 Stage 时先恢复画幅。保留原生物理与手腕跨过 180° 时的连续性修正。前臂轴向可一键归零，设置页显示主角色实际使用的物理后端。详见[分支功能对照](docs/FORK_FEATURES.md)。 |
+| 已有发布记录 | 历史版本 [v4.3.88-web](https://github.com/54yq/GakuMotion/releases/tag/fork-v4.3.88-web)，该记录未附带二进制资产。查阅该版本时，以对应标签下的源码和更新记录为准。 |
+| 已有演示 | 下方视频展示各自录制时的多人演出和舞台接管。多人重绑等近期改动的验证进度以本页及更新记录为准。 |
 
 Live 接管、原生物理和风场也属于实验功能，实际表现取决于游戏版本、角色和服装。
 
@@ -31,8 +31,8 @@ Live 接管、原生物理和风场也属于实验功能，实际表现取决于
 | --- | --- |
 | 动作与表情 | 导入 MMD/VMD 身体动作并重定向到游戏角色，可添加表情、眼动等轨道。 |
 | 镜头 | 播放 VMD 运镜，跟随角色、固定机位注视或交回游戏手动控制。 |
-| 音乐与时间轴 | 播放 16-bit PCM WAV。动作、表情、镜头和音乐各自可设置速度与偏移，支持暂停、循环、跳转和逐帧预览。全局倍速与音乐文件速度的乘积不为 1.0 时，音乐静音。 |
-| 舞台与物理 | 调整支持场景的背景与舞台表现，可选内建次级物理或 GakuBurstBridge 原生物理。 |
+| 音乐与时间轴 | 播放 16-bit PCM WAV。动作、表情、镜头和音乐各自可设置速度与偏移，支持暂停、循环、跳转和逐帧预览。从预览位置继续播放时，音频跟随所选进度启动。全局倍速与音乐文件速度的乘积不为 1.0 时，音乐静音。 |
+| 舞台与物理 | 调整支持场景的背景与舞台表现，头发和服装由游戏原生物理驱动。可在设置页关闭注入。 |
 
 ### 已合入上游的改进
 
@@ -46,6 +46,7 @@ Live 接管、原生物理和风场也属于实验功能，实际表现取决于
 | 烘焙腿部 | 识别特征明确的 D 腿骨及空 IK 配合逐帧烘焙的腿部轨道。重导曲目后应用。 | [#10](https://github.com/crested-ezios/GakuMotion/pull/10) |
 | 场上角色名称 | 校正角色显示名，并读取 GakuActors 提供的自定义预设名。 | [#11](https://github.com/crested-ezios/GakuMotion/pull/11) |
 | 接管时的自然眨眼 | Animator 接管期间，缺少眼部轨道的动作可使用自然眨眼回退。 | [#15](https://github.com/crested-ezios/GakuMotion/pull/15) |
+| 第一帧预览 | 在播放栏查看动作起始姿态。 | [#16](https://github.com/crested-ezios/GakuMotion/pull/16) |
 
 ## 分支扩展
 
@@ -60,7 +61,9 @@ Live 接管、原生物理和风场也属于实验功能，实际表现取决于
 ### 文件夹曲库与多人同步
 
 1. 在 **曲库 → 添加文件夹** 选择动作目录。Motion 会扫描子目录，读取已有转换产物，并将待转换的身体 VMD 放入管理缓存。可按来源文件夹筛选。移除文件夹来源后，外部源文件和转换缓存仍可使用。
-2. 在 **多人同步播放** 中按需添加槽位，为场上角色各自绑定动作。可使用 **按名称自动分配**，按同目录编号或字母后缀分配分轨。播放中会先停播，重绑后从原进度继续。新增场上人物可以使用 GakuActors。
+2. 在 **多人同步播放** 中按需添加槽位，为场上角色各自绑定动作。可使用 **按名称自动分配**，按同目录编号或字母后缀分配分轨。播放中会先停播，重绑后从原进度继续。摄影中默认启用 **隐藏未接管角色**，停止播放后恢复。新增场上人物可以使用 GakuActors。
+
+摄影模式与 Motion 接管的 Live 默认关闭景深。摄影模式可在 **镜头** 页重新开启景深，Motion 运镜时会对焦主角色头部。Live 可在 **舞台** 页重新开启景深。
 3. 在 **站位与朝向** 调整各角色的世界位置和朝向。原曲队形可以按主角色朝向对齐，需要校验匹配的原始 VMD。手动调整过的站位可继续微调；多人站位预设界面暂时隐藏。
 4. 音乐、镜头和进度以主角色为准。附加角色各自拥有动作、延迟及骨骼覆盖。配合支持 V3 的 GakuBurstBridge 可使用独立原生物理上下文，具体后端可在界面确认。
 
@@ -80,12 +83,18 @@ Live 接管、原生物理和风场也属于实验功能，实际表现取决于
 
 ### 镜头、音效与骨骼校正
 
-- **外部摄影舞台**支持独立场景、演员起点对齐、灯光和接触阴影，以及逐道具时间轴。Web 看板支持实时预览、保存和取消道具位置调整。Meni 舞台提供前、后两段角色显隐开关，按原动作控制 07、08、10 号位。舞台调色板提供颜色预设、自定义取色与强度调整，应用于支持 `_StageGrade` 的舞台材质，调色强度最高 200%，新刻度 50% 对应原来的 100%。角色跟随调光沿用 Meni 环境光轨，并随播放、跳转和调色板变化更新。跟随强度可在 0% 到 200% 调节，默认 100%，0% 保留原生角色打光。 摄影光照初始化失败时保留原生打光并自动重试，日志会记录失败步骤。摄影也可使用角色固定打光（单独高光）。Meni 外部舞台启用跟随调光时会关闭并禁用摄影固定打光，解除跟随后可手动重新开启。
-  看板可打开 `GakuLoader/plugins/GakuMotion/ExternalStage/`，导入并切换 UnityFS 舞台包，旧版外部舞台目录也可继续使用。外部包须与游戏的 Unity Windows 运行时兼容，并包含一个可加载场景。导入的舞台使用包内坐标和灯光，目录中的同名包会被保留。
-- **原生物理**在摄影和 Live 接管时过滤插件驱动角色的场景外力，同时保留原生 Swing 求解、碰撞与骨链限制。
+- **多人切换与镜头**在摄影场景按角色身份保留原始姿态。多人 VMD 镜头默认使用更新后的舞台方向，手动跟随角色和 Live 镜头保留原有行为。
+- **动作与镜头导入**使用统一的 0.080 米比例，已有曲库不自动转换。实时播放默认跟随可用音频，失去音频时由游戏时间推进。录制按渲染完成回执逐帧推进。
+- **鞋底 IK 和袖子修正**需要校准或匹配数据。启用条件见[分支更新记录](docs/CHANGELOG.md)。
+
+- **上游动作修正**改善手臂接近半圈时的辅助骨跳变，更新 amao、hmsz 的 Miku 元音与牙齿权重。需要对照旧算法时，在 `control.json` 的 `aux` 对象中设 `"forearm_h_continuity": false`。
+- **实验性脚踝高度补偿**默认关闭。在 `control.json` 顶层设 `"source_matched_grounding": true` 可试用。仅对源比例为 0.080 或 0.07795、腿部骨链与轴向匹配、未加载有效高度校准的 GKCLIP 生效。它按腿长调整下蹲和跳跃高度，保留手动站位。关闭或移除该项即可恢复原算法。无需重导动作。
+- **曲库刷新**在播放进度变化时跳过未改变的曲目列表。正在播放或暂停的曲目需先停止才能替换资源。
+
+- **原生物理**在摄影和 Live 接管时使用配套的 GakuBurstBridge。主角色与附加角色分别确认原生作业是否消费动作输入。仅在验证通过时过滤场景外力，保留原生 Swing 求解、碰撞与骨链限制。等待或异常时不另行模拟发束和裙摆。三人 Live 默认直接显示原生结果，旧版出画平滑仅在 control.json 中显式启用 `secondary_physics.native_render_smoothing` 时使用。
 - **镜头与舞台**支持镜头随主角朝向、Live VMD 相机对齐及自由视角交接。景深和风场调整为实验选项。
 - **游戏音效**可单独屏蔽 Se（含界面音效）。开关默认关闭，离开支持场景或进入受保护的拍照流程时尝试恢复原状。来源为 huvz04 的上游 [PR #13](https://github.com/crested-ezios/GakuMotion/pull/13)，该 PR 已关闭，本分支保留实现。
-- **骨骼校正**包括 gkclip 局部骨骼参考帧修正、按角色调整前臂扭转与轴向，以及辅助骨实验对照。图形界面显示当前角色与选用的校正方式。
+- **骨骼校正**包括 gkclip 局部骨骼参考帧修正、按角色调整前臂扭转与轴向，以及辅助骨实验对照。图形界面显示当前角色与选用的校正方式。高级动作设置在短暂刷新失败时保留已选角色，未识别到角色时禁用前臂校正。
 
 ## 功能演示
 
@@ -99,7 +108,7 @@ Live 接管、原生物理和风场也属于实验功能，实际表现取决于
 
 ## 上游 PR 说明
 
-状态核对于 2026-11-26。动态多人槽位 [#8](https://github.com/crested-ezios/GakuMotion/pull/8) 已关闭，第一帧预览 [#16](https://github.com/crested-ezios/GakuMotion/pull/16) 仍开放。早期综合提交 [#6](https://github.com/crested-ezios/GakuMotion/pull/6) 和首版腿骨修复 [#7](https://github.com/crested-ezios/GakuMotion/pull/7) 均已关闭且未合并，腿骨修复后续以 [#10](https://github.com/crested-ezios/GakuMotion/pull/10) 合入。各 PR 的改动范围以其页面为准。
+2026-12-15 已核对上游 dev 的合并记录。动态多人槽位 [#8](https://github.com/crested-ezios/GakuMotion/pull/8) 已关闭且未合并，上游另有多人槽位实现。早期综合提交 [#6](https://github.com/crested-ezios/GakuMotion/pull/6) 和首版腿骨修复 [#7](https://github.com/crested-ezios/GakuMotion/pull/7) 均已关闭且未合并，腿骨修复后续以 [#10](https://github.com/crested-ezios/GakuMotion/pull/10) 合入。各 PR 的改动范围以其页面为准。
 
 ## 文档与反馈
 

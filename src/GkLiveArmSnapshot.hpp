@@ -15,7 +15,7 @@ namespace LiveArmSnapshot
         {
             void* node = queue[i];
             const auto name = HelperGetTransformName(node);
-            if (GakuMotion::FallbackPhysics::IsGarmentBone(name))
+            if (GakuMotion::SecondaryBoneSampler::IsGarmentBone(name))
             {
                 void* parent = g_getParentNative(node);
                 if (parent)

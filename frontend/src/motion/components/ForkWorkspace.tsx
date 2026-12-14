@@ -1,6 +1,8 @@
+import { BridgeError } from '@/bridge/protocol'
 import { ArtworkEditor } from './ArtworkEditor'
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { formatMmSs } from '../time'
 import { Vector3Field } from './NumberField'
@@ -41,65 +43,64 @@ const mockState: ForkState = {
     { slot: 0, actorToken: 102, generation: 1, motionKey: 'starlight-step', position: { x: -1.2, y: 0, z: 0.4 }, yaw: 12, offsetSeconds: 0, physics: '原生物理' },
     { slot: 1, actorToken: 103, generation: 1, motionKey: 'aoi-haru', position: { x: 1.2, y: 0, z: 0.4 }, yaw: -12, offsetSeconds: 0.25, physics: '原生物理' },
   ],
-  externalStageEnabled: true,
-  externalStageStatus: 1,
-  externalStageTime: 42.5,
-  externalStageDuration: 160.2,
-  externalStagePlaying: false,
-  externalStageFollow: false,
-  externalStageGrade: true,
-  externalStageActorAmbient: true,
-  externalStageContactShadows: true,
-  externalStageShadowSize: 1.15,
-  externalStageGroundOverlay: true,
-  externalStageVisibilityFirst: true,
-  externalStageVisibilitySecond: true,
-  externalStageHeldProp: 0,
-  externalStageLeftHand: false,
-  externalStagePropStart: 12.0,
-  externalStagePropEnd: 48.5,
-  externalStageCues: [
-    { prop: 1, place: 1, left: false, first: 900, last: 1450, position: zero, rotation: zero, anchor: 0, movement: 0 },
-    { prop: 11, place: 1, left: false, first: 1484, last: 1690, position: { x: -0.42, y: -0.45, z: 0.86 }, rotation: zero, anchor: 1, movement: 0 },
-  ],
-  sourcePropTrial: {
-    active: false,
-    frame: 1200,
-    cues: [
-      { prop: 1, place: 1, left: false, first: 900, last: 1450, current: false, applied: false },
-      { prop: 11, place: 2, left: true, first: 1484, last: 1690, current: false, applied: false },
-    ],
-  },
 }
 
 export type ForkCommand = (action: string, fields?: Record<string, unknown>, live?: boolean) => Promise<boolean | void>
 
 export function useForkWorkspace(preview = false) {
-  const supported = useMotionStore(state => state.capabilities.includes('fork.get'))
+  const supported = useMotionStore(state => state.connected && state.capabilities.includes('fork.get'))
+  const session = useMotionStore(state => state.loaded.injectionSession)
   const [state, setState] = useState<ForkState | null>(null)
   const [error, setError] = useState('')
+  const [refreshError, setRefreshError] = useState('')
+  const refresh = useRef<(() => Promise<void>) | null>(null)
   useEffect(() => {
-    if (preview || !supported) return
+    if (preview) return
+    setState(null)
+    setError('')
+    setRefreshError('')
+    if (!supported) return
     let disposed = false
     let pending = false
-    const tick = async () => {
-      const bridge = getMotionBridge()
-      if (pending || !bridge) return
+    let sequence = 0
+    let failures = 0
+    const read = async () => {
+      const id = ++sequence
       pending = true
       try {
-        const next = await bridge.request('fork.get')
-        if (!disposed) setState(next)
-      } catch {
-        if (!disposed) setState(null)
-      } finally { pending = false }
+        const next = await getMotionBridge()?.request('fork.get')
+        if (disposed || id !== sequence) return
+        if (!next || next.session !== session || !Array.isArray(next.arms) || !Array.isArray(next.followers)) {
+          throw new Error('Invalid or stale fork snapshot')
+        }
+        failures = 0
+        setRefreshError('')
+        setState(next)
+      } catch (cause) {
+        if (disposed || id !== sequence) return
+        // Keep the controls mounted across a missed poll. Never reuse a closed session.
+        const code = cause instanceof BridgeError ? cause.code : ''
+        if (code === 'reset' || code === 'closed') setState(null)
+        if (++failures === 3) {
+          setRefreshError('扩展设置暂时无法刷新，正在重试。恢复前已暂停修改。')
+          console.warn('[GakuMotion] fork.get failed repeatedly', cause)
+        }
+      } finally {
+        if (id === sequence) pending = false
+      }
     }
-    void tick()
-    const timer = window.setInterval(() => void tick(), 450)
-    return () => { disposed = true; window.clearInterval(timer) }
-  }, [supported, preview])
-  const current = supported || preview ? state ?? (preview ? mockState : null) : null
+    refresh.current = read
+    void read()
+    const timer = window.setInterval(() => { if (!pending) void read() }, 450)
+    return () => {
+      disposed = true
+      refresh.current = null
+      window.clearInterval(timer)
+    }
+  }, [supported, preview, session])
+  const current = preview ? state ?? mockState : supported && state?.session === session ? state : null
   const command: ForkCommand = async (action, fields = {}, live = false) => {
-    if (!current) return
+    if (!current || refreshError) return false
     setError('')
     if (preview) {
       if (action === 'live.takeover') {
@@ -141,26 +142,6 @@ export function useForkWorkspace(preview = false) {
       if (action === 'motion.wristReport') setState({ ...current, wristStatus: 2 })
       if (action === 'camera.followYaw') setState({ ...current, followYaw: Boolean(fields.value) })
       if (action === 'live.clock') setState({ ...current, liveClock: Boolean(fields.value) })
-      if (action === 'externalStage.enable') setState({ ...current, externalStageEnabled: Boolean(fields.value), externalStageStatus: Boolean(fields.value) ? 1 : 0 })
-      if (action === 'externalStage.follow') setState({ ...current, externalStageFollow: Boolean(fields.value) })
-      if (action === 'externalStage.play') setState({ ...current, externalStagePlaying: Boolean(fields.value) })
-      if (action === 'externalStage.seek') setState({ ...current, externalStageTime: Number(fields.value) })
-      if (action === 'externalStage.cueSeek') setState({ ...current, externalStageTime: Number(fields.frame) / 30 })
-      if (action === 'externalStage.resetStrengths') setState({
-        ...current,
-        externalStageGradeStrength: fields.target === 'ambient' ? current.externalStageGradeStrength : 1,
-        externalStageActorAmbientStrength: fields.target === 'grade' ? current.externalStageActorAmbientStrength : 1,
-      })
-      if (action === 'externalStage.gradeColor') setState({ ...current, externalStageGradeColor: Number(fields.value) })
-      if (action === 'externalStage.gradeStrength') setState({ ...current, externalStageGradeStrength: Number(fields.value) })
-      if (action === 'externalStage.grade') setState({ ...current, externalStageGrade: Boolean(fields.value) })
-      if (action === 'externalStage.actorAmbientStrength') setState({ ...current, externalStageActorAmbientStrength: Number(fields.value) })
-      if (action === 'externalStage.actorAmbient') setState({ ...current, externalStageActorAmbient: Boolean(fields.value) })
-      if (action === 'externalStage.contactShadows') setState({ ...current, externalStageContactShadows: Boolean(fields.value) })
-      if (action === 'externalStage.shadowSize') setState({ ...current, externalStageShadowSize: Number(fields.value) })
-      if (action === 'externalStage.groundOverlay') setState({ ...current, externalStageGroundOverlay: Boolean(fields.value) })
-      if (action === 'externalStage.visibilityFirst') setState({ ...current, externalStageVisibilityFirst: Boolean(fields.value) })
-      if (action === 'externalStage.visibilitySecond') setState({ ...current, externalStageVisibilitySecond: Boolean(fields.value) })
       if (action === 'live.armDiagnostics') setState({ ...current, liveDiagnostics: Boolean(fields.value) })
       if (action === 'live.swingReport') setState({ ...current, swingReportLoaded: true })
       if (action === 'stage.propsScan') setState({ ...current, propsNotice: '重新扫描完成' })
@@ -206,18 +187,20 @@ export function useForkWorkspace(preview = false) {
       }
       return
     }
+    const read = refresh.current
     try {
       const bridge = getMotionBridge()
-      if (!bridge) return false
+      if (!bridge || !read) return false
       await bridge.request('fork.command', { ...fields, action, session: current.session, owner: current.owner, epoch: current.epoch, revision: current.revision })
-      if (!live) setState(await bridge.request('fork.get'))
+      if (refresh.current !== read) return false
+      if (!live) await read()
       return true
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      if (refresh.current === read) setError(cause instanceof Error ? cause.message : String(cause))
       return false
     }
   }
-  return { state: current, command, error }
+  return { state: current, command, error: refreshError || error }
 }
 
 export function LiveControls({ state, command }: { state: ForkState; command: ForkCommand }) {
@@ -493,6 +476,11 @@ function EnsembleSlots({ state, command }: { state: ForkState; command: ForkComm
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="text-xs text-muted-foreground">主角色提供播放时钟和镜头</span>
         <div className="flex flex-wrap gap-2">
+          <label className="flex items-center gap-2 px-1 text-sm">
+            <Checkbox checked={state.hideUnboundPhotographyActors !== false}
+              onCheckedChange={value => void command('formation.hideUnbound', { value: value === true })} />
+            隐藏未接管角色
+          </label>
           <Button size="sm" variant="outline" onClick={() => void command('formation.auto')}>按名称自动分配</Button>
           <Button size="sm" variant="outline" onClick={() => void command('formation.align')}>对齐原曲队形</Button>
           <Button size="sm" disabled={addSlot === undefined} onClick={() => {

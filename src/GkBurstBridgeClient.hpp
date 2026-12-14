@@ -231,9 +231,10 @@ namespace GakuMotion
 			return true;
 		}
 
+		bool Faulted() const { return faulted_; }
 		bool Publish(const IdolBoneBinding& b, const IdolController& ctrl, float time, int frame,
-		             bool beforeQuartz = false, bool sleeveDiagnostics = false, bool alignRenderPose = false,
-                     bool noSceneForces = false)
+		             bool alignRenderPose = false,
+                     bool noSceneForces = false, bool (*onAccepted)(const GbbFrame&)=nullptr)
 		{
 			if (!Ensure()) return false;
 			if (faulted_) return false;
@@ -252,8 +253,6 @@ namespace GakuMotion
 			packet.size = sizeof(packet);
 			packet.version = GBB_API_VERSION;
 			packet.flags = GBB_FRAME_INJECT;
-			if (beforeQuartz) packet.flags |= GBB_FRAME_BEFORE_QUARTZ;
-			if (sleeveDiagnostics) packet.flags |= GBB_FRAME_SLEEVE_DIAGNOSTICS;
             if (noSceneForces && supportsSceneForceFilter_)
                 packet.flags |= GBB_FRAME_NO_SCENE_FORCES;
 			packet.actor = b.actor;
@@ -288,6 +287,8 @@ namespace GakuMotion
 				return Fail("companion_observer_fault");
 			if (result != GBB_OK && result != GBB_PENDING) return Fail("companion_publish_rejected");
 			if (status.injection_fault || status.state == GBB_STATE_FAULTED) return Fail("companion_faulted");
+			// Current transforms still match the packet here. Never reset from the previous render pose.
+			if (result == GBB_OK && onAccepted && onAccepted(packet)) alignRenderPose = false;
 			if (status.state == GBB_STATE_INJECTING && status.injected && status.writes && status.actor == b.actor)
 			{
 				const auto now = std::chrono::steady_clock::now();
@@ -302,9 +303,8 @@ namespace GakuMotion
 					std::chrono::milliseconds(100))
 				{
 					// A main-thread hitch may expire the preceding packet before
-					// a job can consume the fresh one just published above. Use
-					// fallback for this frame, leaving that packet queued so a
-					// subsequent real pass can recover without resetting a fault.
+					// a job can consume the fresh one just published above.
+					// Keep it queued and wait for the next confirmed native pass.
 					reason = "native_pending_stale";
 					return false;
 				}
@@ -325,15 +325,6 @@ namespace GakuMotion
             result.size = sizeof(result);
             __try { return fn(actor,transform,frame,&result)==GBB_OK && result.source_frame==frame-1; }
             __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
-        }
-
-        bool ReadSwingSteps(void* actor, void* transform, uint32_t slot, int frame, GbbSwingStepSample& result) const
-        {
-            const auto fn=module_ ? reinterpret_cast<GbbReadSwingStepsFn>(
-                GetProcAddress(module_, "GakuBurstBridge_ReadSwingSteps")) : nullptr;
-            result = {};
-            result.size = sizeof(result);
-            return fn && fn(actor,transform,slot,frame,&result)==GBB_OK;
         }
 
         bool ReadSwingInputs(void* actor, void* transform, uint32_t slot, int frame, GbbSwingInputSample& result) const

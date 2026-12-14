@@ -1,6 +1,8 @@
 namespace GakuMotion.VmdImporter.Native;
 
 using System.Globalization;
+using GakuMotion.VmdImporter.Native.Pipeline;
+using GakuMotion.VmdImporter.Vmd;
 using System.Runtime.InteropServices;
 using System.Text;
 using GakuMotion.VmdImporter.Native.Camera;
@@ -18,6 +20,38 @@ using GakuMotion.VmdImporter.Native.Facial;
 /// </summary>
 internal static unsafe class NativeExports
 {
+    [UnmanagedCallersOnly(EntryPoint = "GkArmTwistSource_AbiVersion")]
+    public static int ArmTwistSourceAbiVersion() => 1;
+
+    /// <summary>Reads signed degrees [left upper, left lower, right upper, right lower] per frame.</summary>
+    [UnmanagedCallersOnly(EntryPoint = "GkArmTwistSource_Read")]
+    public static int ReadArmTwistSource(byte* sourceUtf8, float sourceFps, float clipFps, int frames,
+        float* targetAxes, float* outputFrameMajor, int outputFloats)
+    {
+        const int channels = SourceArmTwistReader.ChannelCount;
+        if (sourceUtf8 == null || targetAxes == null || outputFrameMajor == null ||
+            !SourceArmTwistReader.ValidDimensions(sourceFps, clipFps, frames)) return InvalidArgument;
+        if (outputFloats < frames * channels) return BufferTooSmall;
+        try
+        {
+            string? path = Marshal.PtrToStringUTF8((nint)sourceUtf8);
+            if (string.IsNullOrWhiteSpace(path)) return InvalidArgument;
+            var motion = VmdReader.Parse(path);
+            var axes = new ReadOnlySpan<float>(targetAxes, channels * 3);
+            float[] values = SourceArmTwistReader.Sample(motion, sourceFps, clipFps, frames, axes);
+            values.AsSpan().CopyTo(new Span<float>(outputFrameMajor, outputFloats));
+            return Ok;
+        }
+        catch (ArgumentException)
+        {
+            return InvalidArgument;
+        }
+        catch (Exception)
+        {
+            return Failed;
+        }
+    }
+
     private const int Ok = 0;
     private const int Failed = 1;
     private const int InvalidArgument = 2;

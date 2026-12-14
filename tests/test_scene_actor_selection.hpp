@@ -1,5 +1,48 @@
 static void TestSceneActorSelection()
 {
+    BeginTest("shared render events for Live without owning the camera");
+    {
+        using namespace GakuMotion::render_events;
+        static GakuRenderCoordinationCallbacksV1 callbacks{};
+        static int registrations{}, releases{}, pairs{};
+        static uint32_t caps=GAKU_RENDER_COORD_CAP_CAMERA_EVENTS;
+        static GakuStatus queryResult=GAKU_OK;
+        GakuHostApi host{};
+        host.queryService=[](void*,const char* name,uint32_t version,uint32_t size,void* out) -> GakuStatus {
+            if (std::strcmp(name,GAKU_SERVICE_RENDER_COORDINATION) || version!=1 ||
+                size!=sizeof(GakuRenderCoordinationServiceV1)) return GAKU_E_VERSION;
+            if (queryResult!=GAKU_OK) return queryResult;
+            auto& s=*static_cast<GakuRenderCoordinationServiceV1*>(out);
+            s.abiVersion=version; s.structSize=size;
+            s.getCapabilities=[](void*) {return caps;};
+            s.registerObserver=[](void*,const GakuRenderCoordinationCallbacksV1* cb) -> GakuStatus {
+                ++registrations; callbacks=*cb; return GAKU_OK;
+            };
+            s.unregisterObserver=[](void*) -> GakuStatus {++releases; return GAKU_OK;};
+            return GAKU_OK;
+        };
+        auto callback=[](void* user,void*,uint32_t) {if(static_cast<Observer*>(user)->Active()) ++pairs;};
+        Observer client;
+        Check(MainCandidate(GAKU_CAMERA_ROLE_UNKNOWN) && MainCandidate(GAKU_CAMERA_ROLE_NORMAL_MAIN) &&
+              !MainCandidate(GAKU_CAMERA_ROLE_UI_OVERLAY) && !MainCandidate(GAKU_CAMERA_ROLE_XR_EYE_LEFT) &&
+              !MainCandidate(GAKU_CAMERA_ROLE_OFFSCREEN_CAPTURE),"exclude overlays, offscreen and stereo cameras");
+        Check(client.Connect(host,callback,callback)==Route::Shared &&
+              client.Connect(host,callback,callback)==Route::Shared && registrations==1,"one paired host subscription");
+        Check(!callbacks.onBeginCameraPre && callbacks.onBeginCameraPost && callbacks.onEndCameraPost,
+              "apply after authority and release after original end");
+        callbacks.onBeginCameraPost(callbacks.userData,&pairs,0);
+        callbacks.onEndCameraPost(callbacks.userData,&pairs,0);
+        client.Disconnect(); client.Disconnect();
+        callbacks.onBeginCameraPost(callbacks.userData,&pairs,0);
+        Check(pairs==2 && releases==1,"unregister once and ignore late delivery");
+        caps=0;
+        Check(client.Connect(host,callback,callback)==Route::Unavailable && releases==2 && !client.Active(),
+              "host without camera callbacks cannot trigger a partial projection");
+        queryResult=GAKU_E_CONFLICT;
+        Check(client.Connect(host,callback,callback)==Route::Unavailable,"never compete with existing owner");
+        queryResult=GAKU_E_UNAVAILABLE;
+        Check(client.Connect(host,callback,callback)==Route::Legacy,"legacy hooks only for older host");
+    }
 	BeginTest("scene actor roster and target selection lifetime");
 	{
 		live_aspect::Projection p{};

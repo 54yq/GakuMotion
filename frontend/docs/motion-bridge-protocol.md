@@ -125,7 +125,7 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
     "available": false, "verified": false, "probeEnabled": false, "active": false,
     "notice": "", "physics": ["", "", ""]
   },
-  "physicsBackend": 2,              // 0 关闭 / 1 内建 / 2 原生（实验）
+  "physicsBackend": 2,              // 0 关闭 / 2 原生（实验）
   "musicVolumeSupport": 0,          // <0 表示后端不支持独立音量
   "musicVolumeNotice": "",
   "importProgress": null,           // 或 { active, progress(0..1), statusText, error }
@@ -258,7 +258,7 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
 | `facial.save` | `{}` | `{}` | 保存默认 |
 | `position.set` | `{ x, y, z }` | `{}` | 各 -10..10 米；即时生效 |
 | `position.save` | `{}` | `{}` | 保存为下次启动默认 |
-| `settings.setPhysics` | `{ backend }` | `{}` | 0/1/2；本次运行生效 |
+| `settings.setPhysics` | `{ backend }` | `{}` | 0 关闭，2 原生；本次运行生效 |
 | `shell.setTextInputActive` | `{ active }` | `{}` | 宿主转发：editable focus 热键抑制 |
 | `appearance.get` | `{}` | `{ theme, uiScale, dpiScale, scaleLimited }` | 可选宿主转发 |
 
@@ -370,7 +370,7 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
 | `experiments.set` | `{ patch: Partial<ExperimentSettings> }` | `{}` |
 | `telemetry.get` | `{}` | `TelemetrySnapshot { statusLine, player{...}, actor{...} }` |
 
-- `ExperimentSettings { mikuMouthFit, mikuEyeFit, mikuFitAllowUnverified, waistSupport, beforeQuartz }`。
+- `ExperimentSettings { mikuMouthFit, mikuEyeFit, mikuFitAllowUnverified, waistSupport, muteNativeSoundEffects }`。
 - mouthFitStatus/eyeFitStatus 为 native 计算好的显示文案（MikuFitStatusText；
   关闭→“已关闭”，Stopped→“尚未接管”）；变更推 `experiments.changed`。
 - telemetry 为按钮触发快照；scrub 探针计数由前端本地统计。

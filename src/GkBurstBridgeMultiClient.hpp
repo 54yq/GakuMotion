@@ -104,7 +104,7 @@ public:
         reason="discovering"; return true;
     }
     bool Publish(size_t index,const IdolBoneBinding& binding,const IdolController& ctrl,float time,int frame,
-        bool quartz=false,bool diagnostics=false,bool alignRenderPose=false,bool noSceneForces=false) {
+        bool alignRenderPose=false,bool noSceneForces=false, bool (*onAccepted)(const GbbFrame&)=nullptr) {
         if (!Ensure()) return false;
         if (slots_.size() <= index) slots_.resize(index + 1);
         auto& slot=slots_[index]; if (slot.faulted) return false;
@@ -125,8 +125,6 @@ public:
         GbbFrame packet{}; packet.size=sizeof(packet); packet.version=GBB_API_VERSION;
         packet.actor=binding.actor; packet.animator=binding.cachedAnimator;
         packet.clip_time=time; packet.unity_frame=frame; packet.flags=GBB_FRAME_INJECT;
-        if (quartz) packet.flags|=GBB_FRAME_BEFORE_QUARTZ;
-        if (diagnostics) packet.flags|=GBB_FRAME_SLEEVE_DIAGNOSTICS;
         if (noSceneForces && supportsSceneForceFilter_)
             packet.flags|=GBB_FRAME_NO_SCENE_FORCES;
         for (size_t i=0;i<binding.boneTransforms.size() && packet.bone_count<GBB_MAX_BONES;++i) {
@@ -154,6 +152,8 @@ public:
             slot.generation=slot.status.generation; slot.minimumFrame=frame;
             slot.sequence=0; slot.matched={};
         }
+        // Current transforms still match the packet here. Never reset from the previous render pose.
+        if (result == GBB_OK && onAccepted && onAccepted(packet)) alignRenderPose = false;
         if (slot.status.state==GBB_STATE_INJECTING && slot.status.injected && slot.status.writes && slot.status.actor==binding.actor) {
             const auto now=std::chrono::steady_clock::now();
             if (slot.status.sequence<slot.sequence) return Fail(index,"context_sequence_regressed");

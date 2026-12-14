@@ -33,7 +33,6 @@ import { LibraryPage } from '../pages/LibraryPage'
 import { MotionPage } from '../pages/MotionPage'
 import { CameraPage } from '../pages/CameraPage'
 import { StagePage } from '../pages/StagePage'
-import { ExternalStagePage } from '../pages/ExternalStagePage'
 import { SettingsPage } from '../pages/SettingsPage'
 import { DeveloperPage } from '../pages/DeveloperPage'
 
@@ -77,10 +76,8 @@ function ActivePage({ fork, command }: { fork: ReturnType<typeof useForkWorkspac
       return <CameraPage fork={fork} forkCommand={command} />
     case 'stage':
       return <StagePage fork={fork} forkCommand={command} />
-    case 'external-stage':
-      return <ExternalStagePage fork={fork} command={command} />
     case 'settings':
-      return <SettingsPage />
+      return <SettingsPage primaryPhysics={fork?.primaryPhysics} />
     case 'developer':
       return <DeveloperPage />
   }
@@ -429,10 +426,10 @@ export default function MotionApp() {
                   <MotionSidebar onNavigate={() => setForkPage(null)} />
                   <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
                     <MotionStatusBar />
-                    {fork.state && (fork.state.observed || fork.error) && (
+                    {(fork.state?.observed || fork.error) && (
                       <div className="flex flex-wrap items-center gap-2 border-b bg-card/60 px-5 py-2">
                         {forkPage && <Button size="sm" variant="ghost" onClick={() => setForkPage(null)}>返回{page === 'library' ? '曲库' : '当前页面'}</Button>}
-                        {fork.state.observed && <Button size="sm" variant={forkPage === 'live' ? 'secondary' : 'outline'}
+                        {fork.state?.observed && <Button size="sm" variant={forkPage === 'live' ? 'secondary' : 'outline'}
                           onClick={() => setForkPage('live')}>{fork.state.active ? 'Live 接管中' : 'Live 接管'}</Button>}
                         {fork.error && <span role="alert" className="text-xs text-destructive">{fork.error}</span>}
                       </div>

@@ -53,6 +53,7 @@ namespace LiveIndependentGraphProbe
     }
 
     struct Counts {
+        alignas(16) Handle job{};
         int nodes{}, scriptJobs{}, campusJobs{}, motionClips{};
         bool complete{};
     };
@@ -115,7 +116,7 @@ namespace LiveIndependentGraphProbe
                 void* job = Call(jobType, node);
                 if (!job) return result;
                 ++result.scriptJobs;
-                if (fromReflection(job) == campusJob) ++result.campusJobs;
+                if (fromReflection(job) == campusJob) { ++result.campusJobs; result.job=nodes[index]; }
             }
             int inputs{};
             if (!Read(inputCount, node, inputs) || inputs < 0 || inputs > limit) return result;

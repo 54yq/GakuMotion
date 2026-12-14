@@ -877,7 +877,7 @@ export class MotionMockBridgeClient implements MotionBridgeClient {
       }
       case 'settings.setPhysics': {
         const backend = Number(p.backend)
-        if (backend < 0 || backend > 2) throw new BridgeError('invalid_params', '无效的物理后端')
+        if (backend !== 0 && backend !== 2) throw new BridgeError('invalid_params', '无效的物理后端')
         this.physicsBackend = backend
         this.emit('settings.changed', { physicsBackend: backend })
         return {} as MotionMethods[M]['result']

@@ -12,6 +12,7 @@ using GakuPhysicsDiagnosticSnapshot = struct GakuPhysicsDiagnosticSnapshot
 	uint32_t reserved;
 	uint64_t body_calls, body_total_ns;
 	uint64_t dispatch_calls, dispatch_total_ns, dispatch_last_ns, dispatch_max_ns;
+	// Reserved ABI v1 counters. Always zero in native-only builds.
 	uint64_t fallback_calls, fallback_total_ns, fallback_clamps, fallback_resets;
 	uint64_t bridge_publish_calls, bridge_publish_total_ns;
 	uint64_t bridge_native_calls, bridge_native_total_ns;

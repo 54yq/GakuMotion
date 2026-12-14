@@ -30,6 +30,7 @@
 #include "GakuMotion.hpp"
 #include "GkLiveActorPropPolicy.hpp"
 #include "GkLiveAspectProjection.hpp"
+#include "GkRenderEvents.hpp"
 #include "GakuMotionActorRelease.h"
 #ifdef _WIN32
 #endif
@@ -843,6 +844,21 @@ static void TestPlayerSeekSync()
 	player.fnResumeAudio = FakeResumeAudio;
 
 	auto actor = reinterpret_cast<void*>(0x1);
+
+	player.state = PlaybackState::Preview;
+	player.BeginScrub(6.5f);
+	player.EndScrub(6.5f);
+	g_playCalls = g_seekCalls = 0;
+	player.fnCanPlay = [] { return false; };
+	player.Resume();
+	Check(player.IsPreviewing() && !g_playCalls, "preview resume respects the playback gate");
+	player.fnCanPlay = nullptr;
+	player.Resume();
+	player.Resume();
+	Check(player.state == PlaybackState::Playing && std::fabs(player.currentTime - 6.5f) < 1e-4f &&
+	      g_playCalls == 1 && g_seekCalls == 1 && std::fabs(g_lastSeekArg - 6.5f) < 1e-4f,
+	      "resuming a preview plays once at the requested time");
+	player.Stop();
 
 	// A. 正常播放 1 秒
 	g_playCalls = 0;
@@ -2392,29 +2408,15 @@ static void TestSecondaryPhysicsConfig()
 	core.config.Reload();
 	Check(core.config.preserveAnimatorForSecondaryPhysics == 0, "generated template keeps experiment off");
 	Check(core.config.secondaryPhysicsBackend == 2, "native is the default backend");
-	Check(!core.config.beforeQuartzExperiment && !core.config.sleeveMuscleDiagnostics,
-	      "generated template keeps BeforeQuartz and reader diagnostics off");
-	WriteTextFile(file, R"({"secondary_physics":{"before_quartz_experiment":true,"sleeve_muscle_diagnostics":true},"command":{"seq":1,"burst_trace":true}})");
-	core.config.Reload();
-	Check(core.config.beforeQuartzExperiment && core.config.sleeveMuscleDiagnostics,
-	      "explicit boolean opt-in enables the two independent experiment flags");
-	core.ConsumeConfigCommands();
-	Check(core.burstTraceRequestedSeq == 1 && !core.config.HasPendingCommands(),
-	      "bounded trace request survives command consumption for main-thread dispatch");
-	core.burstTraceRequestedSeq = 0;
-	core.config.Reload();
-	core.ConsumeConfigCommands();
-	Check(core.burstTraceRequestedSeq == 0, "same trace sequence cannot replay");
-	WriteTextFile(file, R"({"secondary_physics":{"before_quartz_experiment":"true","sleeve_muscle_diagnostics":1}})");
-	core.config.Reload();
-	Check(!core.config.beforeQuartzExperiment && !core.config.sleeveMuscleDiagnostics,
-	      "invalid types fail closed instead of retaining enabled experiment flags");
-	WriteTextFile(file, R"({"secondary_physics":{"before_quartz_experiment":true,"sleeve_muscle_diagnostics":true}})");
-	core.config.Reload();
+    Check(!core.config.nativeRenderSmoothing, "native bones pass through by default");
+    WriteTextFile(file, R"({"secondary_physics":{"native_render_smoothing":true}})");
+    core.config.Reload();
+    Check(core.config.nativeRenderSmoothing, "explicit render smoothing opt-in");
+    WriteTextFile(file, R"({"secondary_physics":{"backend":"native"}})");
+    core.config.Reload();
+    Check(!core.config.nativeRenderSmoothing, "clearing opt-in restores native output");
 	WriteTextFile(file, R"({"secondary_physics":{"backend":"native"}})");
 	core.config.Reload();
-	Check(!core.config.beforeQuartzExperiment && !core.config.sleeveMuscleDiagnostics,
-	      "removing explicit experiment keys restores the original native path");
 	core.ApplyDeclarativeConfig();
 	Check(core.config.secondaryPhysicsBackend == 2, "native backend selection is retained");
 	Check(core.player.controller.preserveAnimatorForSecondaryPhysics, "native keeps original solver graph running");
@@ -2424,11 +2426,16 @@ static void TestSecondaryPhysicsConfig()
 	WriteTextFile(file, R"({"secondary_physics":{"backend":"fallback","preserve_animator":false}})");
 	core.config.Reload();
 	core.ApplyDeclarativeConfig();
-	Check(core.config.secondaryPhysicsBackend == 1 && !core.player.controller.preserveAnimatorForSecondaryPhysics,
-	      "fallback has no native graph dependency");
+    Check(core.config.secondaryPhysicsBackend == 2 && core.player.controller.preserveAnimatorForSecondaryPhysics,
+          "legacy fallback migrates to native and preserves the graph");
 	WriteTextFile(file, R"({"secondary_physics":{"backend":"off"}})");
 	core.config.Reload();
 	Check(core.config.secondaryPhysicsBackend == 0, "off explicitly disables secondary writes");
+    WriteTextFile(file, R"({"secondary_physics":{"backend":1}})");
+    core.config.Reload();
+    Check(core.config.secondaryPhysicsBackend == 2, "numeric legacy selection migrates to native");
+    WriteTextFile(file, R"({"secondary_physics":{"backend":0}})");
+    core.config.Reload();
 	core.ApplyDeclarativeConfig();
 	core.QueuePhysicsBackend(2);
 	Check(core.config.secondaryPhysicsBackend == 0 && core.guiPhysicsBackend.load() == 0,
@@ -2436,52 +2443,18 @@ static void TestSecondaryPhysicsConfig()
 	core.ProcessPendingGuiCommands();
 	Check(core.config.secondaryPhysicsBackend == 2 && core.player.controller.preserveAnimatorForSecondaryPhysics &&
 	      core.guiPhysicsBackend.load() == 2, "GUI native selection applies graph policy and published selection");
-	Check(!core.guiBeforeQuartzExperiment.load(), "GUI BeforeQuartz starts disabled");
-	core.QueueBeforeQuartzExperiment(true);
-	Check(!core.config.beforeQuartzExperiment && !core.guiBeforeQuartzExperiment.load(),
-	      "GUI BeforeQuartz callback only queues until Unity main-thread processing");
+	core.QueuePhysicsBackend(0);
 	core.ProcessPendingGuiCommands();
-	Check(core.config.beforeQuartzExperiment && core.guiBeforeQuartzExperiment.load(),
-	      "GUI BeforeQuartz opt-in applies and republishes the native experiment");
-	core.QueueBeforeQuartzExperiment(false);
-	core.ProcessPendingGuiCommands();
-	Check(!core.config.beforeQuartzExperiment && !core.guiBeforeQuartzExperiment.load(),
-	      "GUI BeforeQuartz can return to the original native input path");
-	core.QueueBeforeQuartzExperiment(true);
-	core.ProcessPendingGuiCommands();
-	core.QueuePhysicsBackend(1);
-	core.ProcessPendingGuiCommands();
-	Check(core.config.secondaryPhysicsBackend == 1 && !core.player.controller.preserveAnimatorForSecondaryPhysics,
-	      "GUI SpringBone selection releases native graph policy");
-	Check(!core.config.beforeQuartzExperiment && !core.guiBeforeQuartzExperiment.load(),
-	      "leaving native switches BeforeQuartz off and republishes the cleared checkbox");
-	core.QueueBeforeQuartzExperiment(true);
-	core.ProcessPendingGuiCommands();
-	Check(!core.config.beforeQuartzExperiment, "queued BeforeQuartz opt-in cannot enable in fallback");
-	core.QueuePhysicsBackend(2);
-	core.ProcessPendingGuiCommands();
-	Check(!core.config.beforeQuartzExperiment, "returning to native does not restore an earlier opt-in");
-	core.QueuePhysicsBackend(1);
-	core.QueueBeforeQuartzExperiment(true);
-	core.ProcessPendingGuiCommands();
-	Check(!core.config.beforeQuartzExperiment,
-	      "stale GUI enable after a queued backend switch remains fail closed");
+	Check(core.config.secondaryPhysicsBackend == 0 && !core.player.controller.preserveAnimatorForSecondaryPhysics,
+	      "GUI off selection releases native graph policy");
+	core.QueuePhysicsBackend(0);
 	core.QueuePhysicsBackend(99);
 	core.ProcessPendingGuiCommands();
-	Check(core.config.secondaryPhysicsBackend == 1, "invalid GUI backend cannot alter current selection");
-	WriteTextFile(file, R"({"secondary_physics":{"backend":"native","before_quartz_experiment":true}})");
-	core.config.Reload();
-	core.ApplyDeclarativeConfig();
-	Check(core.guiBeforeQuartzExperiment.load(), "file opt-in republishes the GUI checkbox");
+	Check(core.config.secondaryPhysicsBackend == 0, "invalid GUI backend cannot alter current selection");
 	WriteTextFile(file, R"({"secondary_physics":{"backend":"native"}})");
 	core.config.Reload();
 	core.ApplyDeclarativeConfig();
-	Check(!core.guiBeforeQuartzExperiment.load(), "omitted experiment key clears the GUI checkbox on reload");
-	WriteTextFile(file, R"({"secondary_physics":{"backend":"off","before_quartz_experiment":true}})");
-	core.config.Reload();
-	core.ApplyDeclarativeConfig();
-	Check(!core.config.beforeQuartzExperiment && !core.guiBeforeQuartzExperiment.load(),
-	      "declarative physics off cannot retain an enabled BeforeQuartz experiment");
+    Check(core.guiPhysicsBackend.load() == 2, "file restores native mode");
 	fs::remove(file);
 }
 
@@ -2699,12 +2672,14 @@ static void TestLiveDofControl()
 	core.liveTakeoverActive = true;
 	Check(core.ShouldDisableLiveDof(), "Live takeover with VMD disables depth of field");
 	core.camera.settings.mode = CameraMode::Follow;
-	Check(!core.ShouldDisableLiveDof(), "follow camera restores depth of field");
+	Check(core.ShouldDisableLiveDof(), "follow camera defaults to depth of field off");
 	core.camera.settings.mode = CameraMode::Hold;
-	Check(!core.ShouldDisableLiveDof(), "fixed camera restores depth of field");
+	Check(core.ShouldDisableLiveDof(), "fixed camera defaults to depth of field off");
 	core.camera.settings.mode = CameraMode::Track;
 	core.camera.settings.enabled = false;
-	Check(!core.ShouldDisableLiveDof(), "game camera restores depth of field");
+	Check(core.ShouldDisableLiveDof(), "native camera defaults to depth of field off during Live takeover");
+	core.liveDepthOfFieldOverride = 0;
+	Check(!core.ShouldDisableLiveDof(), "manual selection can restore depth of field");
 }
 
 static void TestLiveSeekCommand()
@@ -3110,17 +3085,17 @@ static void TestPhysicsMonitorState()
  BeginTest("physics_monitor_truthful_status");
  PhysicsMonitor m;
  Check(ClassifyPhysicsMonitor(m, false) == PhysicsMonitorState::NoSample, "no sample is not success");
- m.observed = true; m.requested = 2; m.actual = 1;
+ m.observed = true; m.requested = 2; m.actual = 0;
  Check(ClassifyPhysicsMonitor(m, false) == PhysicsMonitorState::Stale, "old data is not shown as live");
- Check(ClassifyPhysicsMonitor(m, true) == PhysicsMonitorState::Waiting, "native request with fallback is waiting");
+ Check(ClassifyPhysicsMonitor(m, true) == PhysicsMonitorState::Waiting, "unconfirmed native request is waiting");
  m.actual = 2;
  Check(ClassifyPhysicsMonitor(m, true) == PhysicsMonitorState::Native, "confirmed native backend is shown as native");
  m.fault = true;
  Check(ClassifyPhysicsMonitor(m, true) == PhysicsMonitorState::Fault, "fault takes priority over old success");
  m.fault = false; m.publishResult = -4;
  Check(ClassifyPhysicsMonitor(m, true) == PhysicsMonitorState::Fault, "rejected publish is a fault");
- m.requested = 1; m.actual = 1;
- Check(ClassifyPhysicsMonitor(m, true) == PhysicsMonitorState::Builtin, "old native error does not label builtin as fault");
+ m.requested = 0; m.actual = 0;
+ Check(ClassifyPhysicsMonitor(m, true) == PhysicsMonitorState::Off, "old native error does not label off as fault");
 }
 static void TestLiveProbeSummary()
 {
@@ -3139,6 +3114,76 @@ static void TestLiveProbeSummary()
 #include "test_playback_timing.hpp"
 #include "test_track_timing.hpp"
 #include "test_actorless_library.hpp"
+#include "test_forearm_aux_getcha.hpp"
+#include "test_source_matched_ground.hpp"
+#include "test_sole_ik.hpp"
+#include "test_sole_contact.hpp"
+
+#include "GkRecordingPose.inl"
+static void TestRecordingHandshake()
+{
+ BeginTest("recording step waits for rendered pose and restores paused position");
+ ResetRecording();
+ Core c;
+ c.player.clip = MakeSmallClip();
+ c.player.state = PlaybackState::Paused;
+ c.player.currentTime = .01f;
+ c.player.controller.SetTargetActor(&c);
+ auto& b = c.player.controller.bindings[&c];
+ b.bindPoseCaptured = true; b.boundBoneCount = 1;
+ recording.active = true; recording.generation = c.loadedMotionGeneration;
+ recording.lease = 7; recording.numerator = 60000; recording.denominator = 1001;
+ recording.duration = .03;
+ float dt = 1;
+ Check(PrepareRecordingPose(c,true,dt) && dt == 0 && c.player.currentTime == 0, "initial frame at requested time");
+ FinishRecordingPose(c);
+ auto serial = evaluatedRecordingSerial;
+ Check(recording.waiting && !ConfirmRecordingFrame(8,serial) && !ConfirmRecordingFrame(7,serial-1), "reject wrong owner and stale frame");
+ Check(PrepareRecordingPose(c,true,dt) && dt == 0 && c.player.currentTime == 0, "no advance before render");
+ Check(ConfirmRecordingFrame(7,serial) && !ConfirmRecordingFrame(7,serial), "one receipt per evaluated frame");
+ Check(PrepareRecordingPose(c,true,dt) && Near(dt,1001.f/60000) && Near(c.player.currentTime,dt), "rational step");
+ FinishRecordingPose(c);
+ Check(ConfirmRecordingFrame(7,evaluatedRecordingSerial) && !recording.active, "stop before past-end frame");
+ Check(!PrepareRecordingPose(c,true,dt) && c.player.state == PlaybackState::Paused && Near(c.player.currentTime,.01f),
+       "restore original paused position");
+ ResetRecording();
+}
+
+static void TestIntegratedClockAndRig()
+{
+ BeginTest("automatic clock fallback, recovery and explicit engine clock");
+ MotionPlayer p;
+ p.fnGetAudioTime = [](){ return 2.0f; };
+ p.audioPositionIsAbsolute = true;
+ p.state = PlaybackState::Playing;
+ p.AdvanceClock(.1f);
+ Check(p.currentTime == 2 && p.effectiveClock == performance::ClockSource::Audio, "automatic audio master");
+ p.fnObserveAudio = [](){return audio::Observation{};};
+ p.AdvanceClock(.1f);
+ Check(Near(p.currentTime,2.1f) && p.effectiveClock == performance::ClockSource::EngineDelta, "missing playback falls back to engine");
+ p.fnObserveAudio = nullptr;
+ p.fnGetAudioTime = [](){ return 2.2f; };
+ p.AdvanceClock(.1f);
+ Check(Near(p.currentTime,2.2f) && p.effectiveClock == performance::ClockSource::Audio, "audio recovers");
+ p.ConfigureRealtimeClock(false,true);
+ p.AdvanceClock(.1f);
+ Check(Near(p.currentTime,2.3f) && Near(float(p.lastClockDelta),.1f) && p.effectiveClock == performance::ClockSource::EngineDelta,
+       "manual engine clock ignores audio position");
+ SceneRestPose pose;
+ IdolBoneBinding b;
+ b.actor = &p; b.rootTransform = &pose; b.boundBoneCount = 1;
+ b.boneTransforms = {&p}; b.boneHids = {0};
+ b.restRotations = b.restLocals = {Quaternion::Identity()};
+ b.restRootPos.y = .7f;
+ pose.CaptureOrReuse(b);
+ b.restRootPos.y = 9;
+ b.restLocals[0] = Quaternion::FromEulerDegreesXYZ(45,0,0);
+ pose.CaptureOrReuse(b);
+ Check(Near(b.restRootPos.y,.7f) && QuatNear(b.restLocals[0],Quaternion::Identity()), "rebind preserves clean rest pose");
+ b.rootTransform = &b; b.restRootPos.y = .9f;
+ pose.CaptureOrReuse(b);
+ Check(Near(b.restRootPos.y,.9f), "new rig never inherits former pose");
+}
 
 static int g_motionInitCalls = 0;
 static void TestMotionInitialization()
@@ -3162,6 +3207,8 @@ int main(int argc, char** argv)
  std::setvbuf(stdout, nullptr, _IONBF, 0);
  const std::string repoRoot = argc > 1 ? argv[1] : ".";
  TestJsonLite();
+ TestIntegratedClockAndRig();
+ TestRecordingHandshake();
  TestMotionInitialization();
  TestConfigTemplate();
  TestCommandSeq();
@@ -3219,6 +3266,12 @@ int main(int argc, char** argv)
  TestWaistSupportCore();
  TestWaistSupportIntegration();
  TestClipGroundAnchor();
+ TestExperimentalSoleIkTarget();
+ TestAutomaticSoleContacts();
+ TestSourceMatchedRootY(0.080f);
+ TestSourceMatchedRootY(0.07795f);
+ TestForearmGetchaAuxRegression();
+ TestForearmAuxContinuityConfig();
  TestClipSwitchKeepsActorRest();
  TestPreviewWaitsForHumanoid();
  TestSceneIsolation();

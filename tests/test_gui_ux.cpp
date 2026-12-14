@@ -673,10 +673,10 @@ namespace
         Check(app.core.ensemble.Followers()[0].player->controller.initialPositionOffset.z==-256.0f, "follower position clamps numeric input at negative 256");
         setPositionText("##ensemble_pos_z", "0");
 		app.core.followerPhysicsStatus[0] = "原生运行中";
-		app.core.followerPhysicsStatus[1] = "内建（等待原生任务）";
+		app.core.followerPhysicsStatus[1] = "等待原生任务";
 		app.Settle();
 		Check(app.Text().find("物理：原生运行中") != std::string::npos &&
-		      app.Text().find("物理：内建（等待原生任务）") != std::string::npos,
+		      app.Text().find("物理：等待原生任务") != std::string::npos,
 		      "both follower rows show their independent actual physics status");
 		const auto& f0 = app.core.ensemble.Followers()[0];
 		const auto& f1 = app.core.ensemble.Followers()[1];
@@ -1103,7 +1103,7 @@ int main(int argc, char** argv)
 			"actual play-mode combo dispatches SetMode rather than SaveList");
 
 		app.Click("设置");
-		for (const auto& choice : std::vector<std::pair<const char*, int>>{{"关闭", 0}, {"原生物理（默认，实验性）", 2}, {"内建物理", 1}})
+		for (const auto& choice : std::vector<std::pair<const char*, int>>{{"关闭", 0}, {"原生物理（默认，实验性）", 2}})
 		{
 			app.Click("##physics_engine_select");
 			app.Click(choice.first);
@@ -1608,21 +1608,11 @@ int main(int argc, char** argv)
 		Check(app.Text().find("暂无当前数据")!=std::string::npos, "another actor's recent native status is not shown as current");
 		m.actor=0x1234; m.session=app.core.injectionSession+1;
 		Check(app.Text().find("暂无当前数据")!=std::string::npos, "previous session physics status is not shown as current");
-		m.session=app.core.injectionSession; m.actual=1;
-		Check(app.Text().find("原生待确认，当前内建")!=std::string::npos, "native fallback is shown distinctly");
+		m.session=app.core.injectionSession; m.actual=0;
+		Check(app.Text().find("原生待确认")!=std::string::npos, "unconfirmed native status is visible");
 		app.core.gui.activePage=GuiPage::Settings;
 		Check(app.Text().find("物理运行监控")==std::string::npos, "settings omit detailed diagnostics");
-		const char* beforeQuartzLabel = "BeforeQuartz 同源输入 [实验性]";
-		Check(app.ItemWithLabel(beforeQuartzLabel) != nullptr, "normal settings expose the native same-source switch");
-		app.Click(beforeQuartzLabel); app.Settle();
-		Check(app.core.guiBeforeQuartzExperiment.load(), "settings switch reaches the native same-source command");
-		m.actual = 2;
-		Check(app.Text().find("等待主角色原生任务确认") != std::string::npos, "standard native status cannot confirm same-source mode");
-		m.beforeQuartzRequested = true;
-		app.core.physicsMonitorAt = std::chrono::steady_clock::now();
-		Check(app.Text().find("同源输入已确认（主角色）") != std::string::npos, "current native paired status confirms the switch");
-		app.Click(beforeQuartzLabel); app.Settle();
-		Check(!app.core.guiBeforeQuartzExperiment.load(), "settings switch restores standard native input");
+        Check(app.Text().find("BeforeQuartz") == std::string::npos, "retired control absent");
 		app.core.player.controller.targetActor=nullptr;
 	}
 	{

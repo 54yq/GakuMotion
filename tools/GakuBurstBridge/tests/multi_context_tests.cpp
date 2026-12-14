@@ -35,10 +35,10 @@ static void FieldRead(void* object,void* field,void* out) {
     *static_cast<void**>(out)=reinterpret_cast<uintptr_t>(field)==1 ? rig.job : rig.animator;
 }
 static void* Unbox(void* object) { return object; }
-static GbbFrame Frame(unsigned i,bool quartz=false) {
+static GbbFrame Frame(unsigned i) {
     GbbFrame f{}; f.size=sizeof(f); f.version=GBB_API_VERSION;
     f.actor=reinterpret_cast<void*>(static_cast<uintptr_t>(i+1)); f.animator=rigs[i].animator;
-    f.flags=GBB_FRAME_INJECT | (quartz ? GBB_FRAME_BEFORE_QUARTZ : 0);
+        f.flags=GBB_FRAME_INJECT;
     f.bone_count=2; f.unity_frame=42; f.clip_time=1.f+i;
     for (int b=0;b<2;++b) {
         f.bones[b].transform=reinterpret_cast<void*>(static_cast<uintptr_t>(10+b));
@@ -54,7 +54,6 @@ struct BridgeTestAccess {
         b.originalDelta_=&Delta; b.resolve_=&Resolve; b.readRotation_=&Read;
         b.writeRotation_=&Write; b.writePosition_=&Position; b.bind_=&Bind; b.getRig_=&Rig;
         b.jobClass_=reinterpret_cast<void*>(2); b.originalSwing_=&Solver;
-        b.experimentReady_=true; b.quartzVariant_=&profile::QuartzVariants[0];
         b.meta_.objectClass=&ObjectClass; b.meta_.fieldFind=&Field; b.meta_.fieldFlags=&Flags;
         b.meta_.fieldType=&Type; b.meta_.typeCode=&TypeCode; b.meta_.fieldRead=&FieldRead; b.meta_.unbox=&Unbox;
         for (unsigned i=0;i<3;++i) {
@@ -118,32 +117,7 @@ struct BridgeTestAccess {
         CHECK(b.PublishContext(tokens[0],&fb)==GBB_E_CONTEXT && a->current_.actor==fa.actor);
         int threadResult{}; std::thread wrong([&] { threadResult=b.ClearContext(tokens[0],0); }); wrong.join();
         CHECK(threadResult==GBB_E_THREAD && a->current_.count);
-        // Quartz pairs for A/B may coexist on the same worker. Publishing C
-        // or clearing B cannot invalidate A's in-flight same-source pair.
-        fa.flags|=GBB_FRAME_BEFORE_QUARTZ; fb.flags|=GBB_FRAME_BEFORE_QUARTZ;
-        CHECK(b.PublishContext(tokens[0],&fa)==GBB_PENDING && b.PublishContext(tokens[1],&fb)==GBB_PENDING);
         auto* second=b.Context(tokens[1]);
-        TestStream sa,sb;
-        CHECK(!second->BeforeQuartz(rigs[1].job,&sb,second->quartzVariant_->quartzReturn,admitted) && !sb.writes && !second->fault_);
-        CHECK(a->BeforeQuartz(rigs[0].job,&sa,a->quartzVariant_->quartzReturn));
-        CHECK(second->BeforeQuartz(rigs[1].job,&sb,second->quartzVariant_->quartzReturn));
-        CHECK(a->PairState().Finish(reinterpret_cast<uintptr_t>(a),a->generation_));
-        CHECK(second->PairState().Finish(reinterpret_cast<uintptr_t>(second),second->generation_));
-        CHECK(b.PublishContext(tokens[2],&fc)==GBB_OK);
-        CHECK(a->BeforeSwing(rigs[0].job+profile::Swing,&sa,a->quartzVariant_->swingReturn) && sa.writes==4 && !a->fault_);
-        CHECK(second->BeforeSwing(rigs[1].job+profile::Swing,&sb,second->quartzVariant_->swingReturn) && sb.writes==4 && !second->fault_);
-        CHECK(a->PairState().phase==experiment::Phase::Empty && second->PairState().phase==experiment::Phase::Empty);
-        CHECK(a->BeforeQuartz(rigs[0].job,&sa,a->quartzVariant_->quartzReturn));
-        CHECK(a->PairState().Finish(reinterpret_cast<uintptr_t>(a),a->generation_));
-        CHECK(b.ClearContext(tokens[1],0)==GBB_OK);
-        CHECK(a->BeforeSwing(rigs[0].job+profile::Swing,&sa,a->quartzVariant_->swingReturn) && sa.writes==8);
-        // Missing pair on another worker is forwarding-only and cannot borrow.
-        CHECK(a->BeforeQuartz(rigs[0].job,&sa,a->quartzVariant_->quartzReturn));
-        CHECK(a->PairState().Finish(reinterpret_cast<uintptr_t>(a),a->generation_));
-        const auto before=sa.writes;
-        std::thread worker([&] { CHECK(a->BeforeSwing(rigs[0].job+profile::Swing,&sa,a->quartzVariant_->swingReturn)); }); worker.join();
-        CHECK(sa.writes==before && !a->fault_);
-        CHECK(a->BeforeSwing(rigs[0].job+profile::Swing,&sa,a->quartzVariant_->swingReturn) && sa.writes==before+2);
         // A stale copied packet never writes after its own actor is cleared.
         auto snapshot=c->current_; CHECK(b.ClearContext(tokens[2],0)==GBB_OK);
         Diagnostic diagnostic; stream={}; CHECK(!c->NativePass(snapshot,&stream,diagnostic) && !stream.writes);

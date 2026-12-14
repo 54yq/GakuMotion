@@ -38,6 +38,7 @@ extern "C" {
 #define GAKU_SERVICE_RUNTIME "gakuloader.runtime"
 #define GAKU_SERVICE_MAIN_THREAD "gakuloader.main-thread"
 #define GAKU_SERVICE_HOOKS "gakuloader.hooks"
+#define GAKU_SERVICE_RENDER_FRAME "gakuloader.render-frame"
 #define GAKU_SERVICE_DESKTOP_UI "gakuloader.desktop-ui"
 #define GAKU_SERVICE_APPEARANCE "gakuloader.appearance"
 #define GAKU_SERVICE_DESKTOP_WINDOW "gakuloader.desktop-window"
@@ -72,6 +73,27 @@ typedef struct GakuHostApi {
     GakuQueryServiceFn queryService;
     GakuRegisterServiceFn registerService;
 } GakuHostApi;
+
+typedef void (*GakuRenderFrameFn)(void* userData, int isNormalOuterFrame);
+typedef struct GakuRenderFrameBinding {
+    uint32_t abiVersion;
+    uint32_t structSize;
+    /* Diagnostic only, copied immediately; may be NULL. */
+    const char* name;
+    GakuRenderFrameFn onBeforeRender; /* Unity main thread, before outer DoRenderLoop_Internal */
+    GakuRenderFrameFn onAfterRender;  /* Unity main thread, after outer DoRenderLoop_Internal */
+    void* userData;
+} GakuRenderFrameBinding;
+typedef struct GakuRenderFrameService {
+    uint32_t abiVersion;
+    uint32_t structSize;
+    void* context;
+    /* Register an observer on UnityEngine.Rendering.RenderPipelineManager::DoRenderLoop_Internal
+       (or a non-conflicting fallback render boundary).
+       One binding per owner; re-registering replaces it. Installed on-demand after runtime-ready. */
+    GakuStatus (*registerObserver)(void* context, const GakuRenderFrameBinding* binding);
+    GakuStatus (*unregisterObserver)(void* context);
+} GakuRenderFrameService;
 
 typedef enum GakuLogLevel { GAKU_LOG_INFO = 0, GAKU_LOG_WARNING = 1, GAKU_LOG_ERROR = 2 } GakuLogLevel;
 typedef struct GakuLogService {

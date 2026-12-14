@@ -1,8 +1,15 @@
 #pragma once
 #include "GakuBurstBridge.h"
+#include <cstring>
 #include "GkIdolController.hpp"
 
 namespace GakuMotion {
+    inline bool ShouldAlignSwingPose(bool unityFrame, bool live, bool photography,
+                                     bool playing, bool scrubbing)
+    {
+        return unityFrame && playing && !scrubbing && (live || photography);
+    }
+
     // LateUpdate prepares the next Swing input after the current job has run.
     // Display the humanoid pose the current job consumed, while leaving the
     // current motion sample queued for the next job.

@@ -572,7 +572,8 @@ namespace GakuMotion
 		}
 
 		void Tick(bool active, float time, float dt, void* targetActor, uint64_t physicalFrame = 0,
-		          float placementYawDegrees = 0.0f, Vector3 trackAnchorLocal = {}, const Vector3* groupCenter = nullptr)
+		          float placementYawDegrees = 0.0f, Vector3 trackAnchorLocal = {}, const Vector3* groupCenter = nullptr,
+		          const Vector3* formationPlacement = nullptr)
 		{
 			if (handoffSuspended) return;
 			if (!active || !settings.enabled || !settings.IsValid() || !targetActor)
@@ -673,6 +674,14 @@ namespace GakuMotion
 				const Vector3 anchor = CameraFinite(trackAnchorLocal) ? actorRotation.Rotate(trackAnchorLocal) : Vector3{};
 				trackWorldOrigin_ = (settings.followActor ? origin : actorOrigin) + anchor;
 				trackWorldBasis_ = viewBasis;
+				// Photography provides the actor origin including its individual XYZ.
+				// Use the live stage root for a formation, even if the first tick
+				// acquired the camera before the scene finished turning the actor.
+				if (formationPlacement && !settings.followActor && CameraFinite(*formationPlacement))
+				{
+					trackWorldOrigin_ = actorOrigin - *formationPlacement;
+					trackWorldBasis_ = actorRotation.Normalized();
+				}
 				TransformTrackFrame(frame, trackWorldOrigin_, trackWorldBasis_);
 			}
 			else if (settings.mode == CameraMode::Track)

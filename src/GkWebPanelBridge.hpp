@@ -142,9 +142,6 @@ namespace GakuMotion::webpanel
 		// actually contains index.html.
 		std::function<std::vector<std::wstring>()> assetsDirs;
 		std::function<bool(std::string& notice)> openLibraryFolder;
-        std::function<std::vector<std::string>()> externalStagePackages;
-        std::function<std::string()> externalStageSelection;
-        std::function<bool(std::string_view, std::string_view, std::string&)> externalStagePackageAction;
 		std::function<bool(int webKind, bool multiple, std::string& notice)> beginWebFileDialog;
 		std::function<void()> releaseFileDialog;
 		std::function<bool(bool enabled, std::string& notice)> dropSetTarget;
@@ -737,8 +734,8 @@ namespace GakuMotion::webpanel
 			if (method == "settings.setPhysics")
 			{
 				int64_t backend = -1;
-				if (!IntParam(params, "backend", backend) || backend < 0 || backend > 2)
-					return CmdResult::Err("invalid_params", "backend must be 0, 1 or 2");
+				if (!IntParam(params, "backend", backend) || (backend != 0 && backend != 2))
+					return CmdResult::Err("invalid_params", "backend must be 0 or 2");
 				std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
 				if (const auto guard = MutationGuardLocked(); !guard.ok) return guard;
 				core_.QueuePhysicsBackend(static_cast<int>(backend));
@@ -793,7 +790,6 @@ namespace GakuMotion::webpanel
 			if (method == "experiments.set") return ExperimentsSet(params);
 			if (method == "experiments.setMiku") return ExperimentsSetMiku(params);
 			if (method == "experiments.setWaistSupport") return ExperimentsSetWaistSupport(params);
-			if (method == "experiments.setBeforeQuartz") return ExperimentsSetBeforeQuartz(params);
 
 			if (method == "telemetry.get") { std::lock_guard<std::recursive_mutex> lock(core_.stateMutex); return CmdResult::Ok(TelemetryJsonLocked()); }
 
@@ -901,7 +897,7 @@ namespace GakuMotion::webpanel
 		{
 			int64_t kind = -1;
 			bool multiple = false;
-			if (!IntParam(params, "kind", kind) || kind < 0 || kind > 6 || (kind == 6 && !hooks_.beginWebFileDialog))
+			if (!IntParam(params, "kind", kind) || kind < 0 || kind > 5)
 				return CmdResult::Err("invalid_params", "kind must be supported by the host");
 			if (!BoolParam(params, "multiple", multiple))
 				return CmdResult::Err("invalid_params", "multiple must be a boolean");
@@ -1864,12 +1860,6 @@ namespace GakuMotion::webpanel
 			bool waist = core_.guiExperimentalWaistSupport.load();
 			if (hasWaist && !BoolParam(*patch, "waistSupport", waist))
 				return CmdResult::Err("invalid_params", "waistSupport must be a boolean");
-			bool hasBeforeQuartz = patch->Find("beforeQuartz") != nullptr;
-			bool beforeQuartz = core_.guiBeforeQuartzExperiment.load();
-			if (hasBeforeQuartz && !BoolParam(*patch, "beforeQuartz", beforeQuartz))
-				return CmdResult::Err("invalid_params", "beforeQuartz must be a boolean");
-			if (hasBeforeQuartz && beforeQuartz && core_.guiPhysicsBackend.load() != 2)
-				return CmdResult::Err("invalid_params", "BeforeQuartz 仅在原生注入后端可用");
 			const bool setMute = patch->Find("muteNativeSoundEffects") != nullptr;
 			bool mute = false;
 			if (setMute && !BoolParam(*patch, "muteNativeSoundEffects", mute))
@@ -1881,11 +1871,6 @@ namespace GakuMotion::webpanel
 			{
 				core_.guiExperimentalWaistSupport.store(waist);
 				core_.QueueExperimentalWaistSupport(waist);
-			}
-			if (hasBeforeQuartz)
-			{
-				core_.guiBeforeQuartzExperiment.store(beforeQuartz);
-				core_.QueueBeforeQuartzExperiment(beforeQuartz);
 			}
 			if (setMute)
 			{
@@ -1921,18 +1906,6 @@ namespace GakuMotion::webpanel
 				return CmdResult::Err("invalid_params", "enabled must be a boolean");
 			std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
 			core_.QueueExperimentalWaistSupport(enabled);
-			return CmdResult::Ok();
-		}
-
-		CmdResult ExperimentsSetBeforeQuartz(const jsonlite::Value& params)
-		{
-			bool enabled = false;
-			if (!BoolParam(params, "enabled", enabled))
-				return CmdResult::Err("invalid_params", "enabled must be a boolean");
-			std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
-			if (enabled && core_.guiPhysicsBackend.load() != 2)
-				return CmdResult::Err("invalid_params", "BeforeQuartz 仅在原生注入后端可用");
-			core_.QueueBeforeQuartzExperiment(enabled);
 			return CmdResult::Ok();
 		}
 
@@ -2586,10 +2559,9 @@ namespace GakuMotion::webpanel
 				",\"mikuEyeFit\":" + JBool(eye) +
 				",\"mikuFitAllowUnverified\":" + JBool(allow) +
 				",\"waistSupport\":" + JBool(core_.guiExperimentalWaistSupport.load()) +
-				",\"beforeQuartz\":" + JBool(core_.guiBeforeQuartzExperiment.load()) +
 				",\"muteNativeSoundEffects\":" + JBool(core_.stageManager.settings.muteNativeSoundEffects) + "}";
 			return "{\"settings\":" + settingsJson +
-				",\"mouthFitStatus\":" + JString(mouthFitStatus) +
+                ",\"mouthFitStatus\":" + JString(mouthFitStatus) +
 				",\"eyeFitStatus\":" + JString(eyeFitStatus) +
 				",\"fittedFaceLabel\":" + JString(fittedFaceLabel) +
 				",\"notice\":" + JString(experimentsNotice_) + "}";
@@ -2698,6 +2670,7 @@ namespace GakuMotion::webpanel
 			lastPermission_.clear();
 			lastPlayer_.clear();
 			lastLibrary_.clear();
+			lastLibraryInputs_ = {};
 			lastLoaded_.clear();
 			lastPlaylist_.clear();
 			lastActors_.clear();
@@ -2748,6 +2721,7 @@ namespace GakuMotion::webpanel
 			}
 			if (!visible_ && !baselinePending_) return;
 
+			LibraryInputs libraryInputs;
 			std::string permission, player, library, loaded, playlist, actors, camera, stage, stageNodes,
 				facial, position, importProgress, appearance,
 				gaze, bone, sole, solePitch, experiments;
@@ -2765,7 +2739,11 @@ namespace GakuMotion::webpanel
 				scrubTime = core_.player.currentTime;
 				permission = PermissionJsonLocked();
 				player = PlayerStateJsonLocked();
-				library = LibraryJsonLocked();
+				// The fork publishes scan results, deletion and reorder under libraryRevision.
+				// Avoid serializing every song under stateMutex on unrelated transport ticks.
+				libraryInputs = {core_.libraryRevision, core_.motions.size(), core_.libraryScan.valid(), core_.playlistNotice};
+				if (baselinePending_ || lastLibrary_.empty() || libraryInputs != lastLibraryInputs_)
+					library = LibraryJsonLocked();
 				loaded = LoadedJsonLocked();
 				playlist = PlaylistJsonLocked();
 				actors = ActorsJsonLocked();
@@ -2808,7 +2786,11 @@ namespace GakuMotion::webpanel
 				}
 			};
 			emitChanged("permission.changed", permission, lastPermission_);
-			emitChanged("library.changed", library, lastLibrary_);
+			if (!library.empty())
+			{
+				emitChanged("library.changed", library, lastLibrary_);
+				lastLibraryInputs_ = std::move(libraryInputs);
+			}
 			emitChanged("loaded.changed", loaded, lastLoaded_);
 			emitChanged("playlist.changed", playlist, lastPlaylist_);
 			emitChanged("actors.changed", actors, lastActors_);
@@ -2882,6 +2864,15 @@ namespace GakuMotion::webpanel
 		uint64_t seq_{0};
 		std::atomic<bool> closed_{false};
 		bool visible_{false};
+		struct LibraryInputs
+		{
+			uint64_t revision{};
+			size_t count{};
+			bool scanning{};
+			std::string notice;
+			bool operator==(const LibraryInputs&) const = default;
+		};
+		LibraryInputs lastLibraryInputs_;
 		bool baselinePending_{true};
 		mutable std::mutex sinkMutex_;
 		GakuWebPanelEventSink sink_{nullptr};

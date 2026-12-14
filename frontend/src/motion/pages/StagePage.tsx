@@ -80,9 +80,8 @@ export function StagePage({ fork, forkCommand }: { fork?: ForkState | null; fork
   const [expandedNodes, setExpandedNodes] = React.useState<Set<number>>(() => new Set())
 
   const photographyLighting = fork?.photographyLighting === true
-  const lightingFollowsStage = photographyLighting && fork?.photographyLightingFollowsStage
-  const lightingAvailable = photographyLighting ? fork?.photographyLightingAvailable && !lightingFollowsStage : fork?.active
-  const fixedLighting = photographyLighting ? fork?.photographyFixedActorLighting && !lightingFollowsStage : fork?.fixedActorLighting
+  const lightingAvailable = photographyLighting ? fork?.photographyLightingAvailable : fork?.active
+  const fixedLighting = photographyLighting ? fork?.photographyFixedActorLighting : fork?.fixedActorLighting
   const lightingAction = (action: string) => (photographyLighting ? 'photography.' : 'live.') + action
   const lightingStyle = fork?.actorLightingStyle
   const lightingStrengths = fork?.actorLightingStrengths
@@ -262,10 +261,10 @@ export function StagePage({ fork, forkCommand }: { fork?: ForkState | null; fork
             </PropertyRow>
             <PropertyRow label="关闭 Live 景深" htmlFor="stage-live-depth-of-field"
               description={fork.livePostEffects.depthOfFieldUnavailable ? '当前景深接口不可用'
-                : fork.livePostEffects.manualDepthOfField ? '当前 Live 使用手动设置' : '自动：VMD 运镜时关闭'}>
+                : fork.livePostEffects.manualDepthOfField ? '当前 Live 使用手动设置' : 'Live 接管时默认关闭'}>
               {fork.livePostEffects.manualDepthOfField && (
                 <Button size="sm" variant="outline" disabled={!fork.active}
-                  onClick={() => void forkCommand('live.depthOfFieldAuto')}>恢复自动</Button>
+                  onClick={() => void forkCommand('live.depthOfFieldAuto')}>恢复默认</Button>
               )}
               <Checkbox id="stage-live-depth-of-field" checked={fork.livePostEffects.disableDepthOfField}
                 disabled={!fork.active}
@@ -280,7 +279,7 @@ export function StagePage({ fork, forkCommand }: { fork?: ForkState | null; fork
               <div className="space-y-0.5">
                 <Label htmlFor="stage-fixed-actor-lighting" className="text-[13px] font-medium">{photographyLighting ? "角色固定打光（单独高光）" : "角色固定打光"}</Label>
                 <span className="block text-xs text-muted-foreground">
-                  {lightingFollowsStage ? '跟随舞台调光已开启' : fork.fixedActorLightingNotice || (lightingAvailable
+                  {fork.fixedActorLightingNotice || (lightingAvailable
                     ? '为角色应用统一的主光、补光与轮廓光'
                     : photographyLighting ? '当前摄影暂不可调整角色打光' : '接管 Live 后可开启')}
                 </span>

@@ -5,6 +5,7 @@
 #include "GkCostumePhysicsCapture.hpp"
 #include "GkNativeSwingRenderFilter.hpp"
 #include "GkPhysicsMonitor.hpp"
+#include "GkNativeSwingRenderPose.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -25,7 +26,6 @@ struct Rig
 	Joint root{"Root", {}, Quaternion::Identity(), {&skirt, &hair}};
 	IdolBoneBinding binding;
 	IdolController controller;
-	FallbackPhysics solver;
 
 	Rig()
 	{
@@ -50,6 +50,43 @@ struct Rig
 
 int main()
 {
+    assert(ShouldAlignSwingPose(true,false,true,true,false));
+    assert(ShouldAlignSwingPose(true,true,false,true,false));
+    assert(!ShouldAlignSwingPose(true,false,true,false,false));
+    assert(!ShouldAlignSwingPose(true,false,true,true,true));
+    assert(!ShouldAlignSwingPose(false,false,true,true,false));
+    assert(!ShouldAlignSwingPose(true,false,false,true,false));
+    {
+        Rig body;
+        body.controller.fnSetLocalPosition=[](void* node,float x,float y,float z) {
+            static_cast<Joint*>(node)->position={x,y,z};
+        };
+        GbbFrame prior{};
+        prior.actor=&body;
+        prior.animator=&body.root;
+        prior.unity_frame=41;
+        prior.bone_count=1;
+        prior.bones[0].transform=&body.root;
+        prior.bones[0].humanoid_id=0;
+        prior.bones[0].local_position.x=3.f;
+        prior.bones[0].local_rotation.w=1.f;
+        auto next=prior;
+        next.unity_frame=42;
+        next.bones[0].local_position.x=4.f;
+        GbbStatus status{};
+        status.source_frame=41;
+        status.writes=1;
+        assert(AlignNativeSwingRenderPose(prior,next,status,body.controller));
+        assert(body.root.position.x==3.f && next.bones[0].local_position.x==4.f);
+        body.root.position.x=9.f;
+        status.source_frame=40;
+        assert(!AlignNativeSwingRenderPose(prior,next,status,body.controller));
+        status.source_frame=41;
+        assert(!AlignNativeSwingRenderPose({},next,status,body.controller));
+        next.actor=&body.hair;
+        assert(!AlignNativeSwingRenderPose(prior,next,status,body.controller));
+        assert(body.root.position.x==9.f);
+    }
     native_swing::CameraPair pair;
     int mainCamera{}, overlayCamera{};
     // 7435 is the unpaired camera-begin from the existing Live trace.
@@ -94,28 +131,8 @@ int main()
     const auto hairB = rotation(16.f);
     const auto hair = rotation(15.5f);
 
-	using Frame = FallbackPhysics::CostumeFrame;
-	Rig sampled, control;
-	Frame first;
-	assert(sampled.solver.Publish(sampled.binding, sampled.controller, 0.f, 1, &first));
-	assert(control.solver.Publish(control.binding, control.controller, 0.f, 1));
-	assert(first.garments == 1 && first.solved == 1 && first.initialResets == 1 && first.timeReset && first.rebound);
-	assert(first.maxima[Frame::Acceleration] < 0.f);
-
-	const Quaternion external = Quaternion(.15f, 0.f, 0.f, .988686f).Normalized();
-	sampled.skirt.rotation = control.skirt.rotation = external;
-	sampled.skirt.position = control.skirt.position = {.03f, 0.f, 0.f};
-	Frame second;
-	assert(sampled.solver.Publish(sampled.binding, sampled.controller, .02f, 2, &second));
-	assert(control.solver.Publish(control.binding, control.controller, .02f, 2));
-	assert(second.garments == 1 && !second.rebound && !second.timeReset && second.substeps == 3);
-	assert(std::fabs(second.maxima[Frame::Anchor] - .03f) < .0001f);
-	assert(second.maxima[Frame::External] > 15.f && second.maxima[Frame::Acceleration] > 3.f);
-	assert(second.peaks[Frame::Acceleration].bone == "Skirt1_S");
-	const auto a = sampled.skirt.rotation;
-	const auto b = control.skirt.rotation;
-	assert(a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w);
-	assert(sampled.solver.GetStats().clamps == control.solver.GetStats().clamps);
+	Rig sampled;
+	sampled.controller.fnSetLocalRotation = nullptr;
 
     CostumePhysicsCapture swingTargets;
     Rig iris, star;
@@ -151,14 +168,6 @@ int main()
             assert(saved.compare(i*8192u,8192u,std::string(8192,static_cast<char>('A'+i))) == 0);
     }
 	assert(capture.Open(path, "synthetic \"costume\"", 42));
-	capture.Record(2, sampled.binding.actor, 2, 103.126f, .02f, 1, 0, false, sampled.solver, second);
-
-	Frame jumped;
-	sampled.skirt.position = {1.f, 0.f, 0.f};
-	assert(sampled.solver.Publish(sampled.binding, sampled.controller, .02f, 3, &jumped));
-	assert(jumped.poseResets == 1 && !jumped.timeReset && jumped.maxima[Frame::Acceleration] < 0.f);
-	capture.Record(2, sampled.binding.actor, 3, 103.126f, .02f, 2, 0, false, sampled.solver, jumped);
-	sampled.skirt.position = {};
 	const auto beforeSample = sampled.skirt.rotation;
 	capture.RecordActorPose("after_plugin_pose", sampled.binding, sampled.controller, 3, 103.126f, 2, 2, 2, .02f);
 	assert(sampled.skirt.rotation.x == beforeSample.x && sampled.skirt.rotation.w == beforeSample.w);
@@ -195,7 +204,7 @@ int main()
     inputs.stream_anchor[0].z=3.5f;
     capture.RecordSwingInputs("RigntBackCloth1_S",sampled.binding,7893,13.161f,1,swing,&inputs);
     capture.RecordSwingRenderSummary(sampled.binding.actor,7893,13.161f,15,15,15,"camera_end");
-	assert(capture.Close("synthetic") && capture.Frames() == 3);
+	assert(capture.Close("synthetic") && capture.Frames() == 1);
 	{
 		std::ifstream recorded(path);
 		const std::string contents((std::istreambuf_iterator<char>(recorded)), {});
@@ -216,55 +225,9 @@ int main()
 	}
 	assert(!capture.Open(path, "must not overwrite", 43));
 
-	Rig handoff;
-	assert(handoff.solver.Publish(handoff.binding, handoff.controller, 0.f, 1));
-	handoff.skirt.position = handoff.hair.position = {.03f, 0.f, 0.f};
-	assert(handoff.solver.Publish(handoff.binding, handoff.controller, .02f, 2));
-	handoff.skirt.rotation = external;
-	const auto released = handoff.solver.ReleaseToNative(handoff.binding, handoff.controller);
-	assert(released.restored == 1 && released.preserved == 1 && released.unreadable == 0);
-	assert(handoff.skirt.rotation.x == external.x && handoff.skirt.rotation.w == external.w);
-	assert(handoff.hair.rotation.x == 0 && handoff.hair.rotation.z == 0 && handoff.hair.rotation.w == 1);
-	assert(!handoff.solver.HasCaptureWrites());
-
-	Rig stale;
-	assert(stale.solver.Publish(stale.binding, stale.controller, 0.f, 1));
-	stale.skirt.rotation = external;
-	auto otherBinding = stale.binding;
-	otherBinding.actor = &handoff.root;
-	const auto discarded = stale.solver.ReleaseToNative(otherBinding, stale.controller);
-	assert(!discarded.restored && !discarded.preserved && !discarded.unreadable);
-	assert(stale.skirt.rotation.x == external.x && stale.skirt.rotation.w == external.w);
-
-	// A scrub-sized anchor jump can drive the old pending fallback straight to
-	// the cloth swing limit on an otherwise valid forearm sleeve chain.
-	Rig oldPending;
-	oldPending.skirt.name = "RightForeArmSleeve1_S";
-	oldPending.tip.name = "RightForeArmSleeve2_S";
-	assert(oldPending.solver.Publish(oldPending.binding, oldPending.controller, 0.f, 1));
-	oldPending.skirt.position.x = .12f;
-	assert(oldPending.solver.Publish(oldPending.binding, oldPending.controller, 1.f / 240.f, 2));
-	const float degrees = 2.f * std::acos(std::fabs(oldPending.skirt.rotation.w)) * 180.f / 3.14159265f;
-	assert(std::fabs(degrees - 25.f) < .01f && oldPending.solver.GetStats().clamps != 0);
-
-	Rig livePending;
-	livePending.skirt.name = oldPending.skirt.name;
-	livePending.tip.name = oldPending.tip.name;
-	livePending.skirt.rotation = external;
-	for (const char* reason : {"native_waiting_for_playback", "native_pending", "native_pending_stale",
-	                          "body_binding_pending", "discovering"})
-	{
-		const int actual = SelectSecondaryPhysicsBackend(2, false, true, reason);
-		assert(actual == 0);
-		if (actual == 1) livePending.solver.Publish(livePending.binding, livePending.controller, .02f, 2);
-	}
-	assert(!livePending.solver.HasCaptureWrites());
-	assert(livePending.skirt.rotation.x == external.x && livePending.skirt.rotation.w == external.w);
-	assert(SelectSecondaryPhysicsBackend(2, true, true, "native") == 2);
-	assert(SelectSecondaryPhysicsBackend(2, false, true, "companion_faulted") == 1);
-	assert(SelectSecondaryPhysicsBackend(2, false, true, "companion_missing") == 1);
-	assert(SelectSecondaryPhysicsBackend(2, false, false, "native_pending") == 1);
-	assert(SelectSecondaryPhysicsBackend(1, false, true, "fallback") == 1);
-	assert(SelectSecondaryPhysicsBackend(0, false, true, "off") == 0);
+    for (int requested : {0, 1, 2}) {
+        assert(SelectSecondaryPhysicsBackend(requested, false) == 0);
+        assert(SelectSecondaryPhysicsBackend(requested, true) == (requested == 2 ? 2 : 0));
+    }
 	std::cout << "Costume capture contracts passed. Trace: " << path.filename().string() << '\n';
 }

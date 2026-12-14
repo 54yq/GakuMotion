@@ -32,10 +32,7 @@ try {
     & cl.exe @gbbCommon /c @gbbMinHookSources "-Fo$gbbObj/"
     if ($LASTEXITCODE -ne 0) { throw 'MinHook compilation failed.' }
     $gbbMinHookObjects = @('hook.obj','buffer.obj','trampoline.obj','hde64.obj') | ForEach-Object { Join-Path $gbbObj $_ }
-    $gbbStepObject = Join-Path $gbbObj 'SwingStepStubs.obj'
-    & ml64.exe /nologo /c "/Fo$gbbStepObject" (Join-Path $gbbRoot 'src\SwingStepStubs.asm')
-    if ($LASTEXITCODE -ne 0) { throw 'Swing step shim assembly failed.' }
-    $gbbBridgeObjects = $gbbMinHookObjects + $gbbStepObject
+$gbbBridgeObjects = $gbbMinHookObjects
     $gbbRc = Join-Path $gbbSdk ('bin\' + $gbbSdkVersion.Name + '\x64\rc.exe')
     if (-not (Test-Path -LiteralPath $gbbRc)) { throw 'Windows SDK resource compiler missing.' }
     $gbbRes = Join-Path $gbbObj 'GakuBurstBridge.res'
@@ -52,24 +49,11 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'ABI test compilation failed.' }
         & $gbbAbiTest $gbbDll
         if ($LASTEXITCODE -ne 0) { throw 'ABI tests failed.' }
-        $gbbStepFixture = Join-Path $gbbObj 'SwingStepFixture.obj'
-        & ml64.exe /nologo /c "/Fo$gbbStepFixture" (Join-Path $gbbRoot 'tests\SwingStepFixture.asm')
-        if ($LASTEXITCODE -ne 0) { throw 'Swing step fixture assembly failed.' }
         $gbbCoreTest = Join-Path $gbbBuild 'core_tests.exe'
-        & cl.exe @gbbCommon /std:c++20 /EHsc /DGBB_TESTING (Join-Path $gbbRoot 'tests\core_tests.cpp') @gbbBridgeObjects $gbbStepFixture "-Fo$gbbObj/" "-Fe$gbbCoreTest"
+        & cl.exe @gbbCommon /std:c++20 /EHsc /DGBB_TESTING (Join-Path $gbbRoot 'tests\core_tests.cpp') @gbbBridgeObjects "-Fo$gbbObj/" "-Fe$gbbCoreTest"
         if ($LASTEXITCODE -ne 0) { throw 'Core test compilation failed.' }
         & $gbbCoreTest
         if ($LASTEXITCODE -ne 0) { throw 'Core tests failed.' }
-        $gbbQuartzTest = Join-Path $gbbBuild 'quartz_experiment_tests.exe'
-        & cl.exe @gbbCommon /std:c++20 /EHsc /DGBB_TESTING (Join-Path $gbbRoot 'tests\quartz_experiment_tests.cpp') @gbbBridgeObjects "-Fo$gbbObj/" "-Fe$gbbQuartzTest"
-        if ($LASTEXITCODE -ne 0) { throw 'Quartz experiment test compilation failed.' }
-        & $gbbQuartzTest
-        if ($LASTEXITCODE -ne 0) { throw 'Quartz experiment tests failed.' }
-        $gbbSleeveTest = Join-Path $gbbBuild 'sleeve_muscle_probe_tests.exe'
-        & cl.exe @gbbCommon /std:c++20 /EHsc /DGBB_TESTING (Join-Path $gbbRoot 'tests\sleeve_muscle_probe_tests.cpp') @gbbMinHookObjects "-Fo$gbbObj/" "-Fe$gbbSleeveTest"
-        if ($LASTEXITCODE -ne 0) { throw 'Sleeve probe test compilation failed.' }
-        & $gbbSleeveTest
-        if ($LASTEXITCODE -ne 0) { throw 'Sleeve probe tests failed.' }
         $gbbMultiTest = Join-Path $gbbBuild 'multi_context_tests.exe'
         & cl.exe @gbbCommon /std:c++20 /EHsc /DGBB_TESTING (Join-Path $gbbRoot 'tests\multi_context_tests.cpp') @gbbBridgeObjects "-Fo$gbbObj/" "-Fe$gbbMultiTest"
         if ($LASTEXITCODE -ne 0) { throw 'Multi-context test compilation failed.' }

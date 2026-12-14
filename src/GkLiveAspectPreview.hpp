@@ -204,7 +204,8 @@ namespace LiveAspectPreview
 
     inline void BeforeCamera(void* camera)
     {
-        if (!lease.owner || lease.restoring || lease.owner != g_sceneOwner.presenterIdentity ||
+        if (!lease.owner || lease.restoring || GakuMotion::camera_handoff::Requested() ||
+            lease.owner != g_sceneOwner.presenterIdentity ||
             lease.scene != g_sceneOwner.sceneHandle || !CameraBridge::getMain ||
             camera != CameraBridge::getMain(nullptr) || !CameraBridge::IsAlive(camera) ||
             GakuMotion::Core::Instance().injectionPolicy.Read().captureDepth != 0 ||
@@ -289,9 +290,55 @@ namespace LiveAspectPreview
         }
     }
 
+    // The camera authority callback runs only for the current lens owner.
+    // Subscribe separately so native Live without a Motion camera track also gets a pair.
+    inline void (*secondaryEnd)(void*){};
+    inline void GAKU_CALL SharedBegin(void*, void* camera, uint32_t role) noexcept
+    {
+        using namespace GakuMotion::render_events;
+        if (!observer.Active() || !g_runtimeReady.load(std::memory_order_acquire) ||
+            !CameraBridge::OnUnityThread() || !camera || !MainCandidate(role) ||
+            GakuMotion::camera_handoff::Requested()) return;
+        try {
+            std::lock_guard<std::recursive_mutex> lock(GakuMotion::Core::Instance().stateMutex);
+            if (!observer.Active() || GakuMotion::camera_handoff::Requested()) return;
+            if (CameraBridge::projectionBegin) CameraBridge::projectionBegin(camera);
+            if (CameraBridge::secondaryPoseBegin) CameraBridge::secondaryPoseBegin(camera);
+        } catch (...) {
+            if (g_hostContext.logWarn) g_hostContext.logWarn("[GakuMotion][RenderEvents] begin failed");
+        }
+    }
+
+    inline void GAKU_CALL SharedEnd(void*, void* camera, uint32_t) noexcept
+    {
+        // Always finish the original camera, even if its role or owner just changed.
+        if (!GakuMotion::render_events::observer.Active() || !camera || !CameraBridge::OnUnityThread()) return;
+        try {
+            std::lock_guard<std::recursive_mutex> lock(GakuMotion::Core::Instance().stateMutex);
+            if (!GakuMotion::render_events::observer.Active()) return;
+            ReleaseProjection(camera);
+            if (secondaryEnd) secondaryEnd(camera);
+        } catch (...) {
+            if (g_hostContext.logWarn) g_hostContext.logWarn("[GakuMotion][RenderEvents] end failed");
+        }
+    }
+
+    inline GakuMotion::render_events::Route ConnectRenderEvents()
+    {
+        using namespace GakuMotion::render_events;
+        if (observer.Active()) return Route::Shared;
+        const auto route = observer.Connect(GakuMotion::host::api, SharedBegin, SharedEnd);
+        if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][RenderEvents] route=%s",
+            route == Route::Shared ? "render-coordination" : route == Route::Legacy ? "legacy" : "unavailable");
+        return route;
+    }
+
     inline bool EnsureCameraEnd()
     {
         if (managerEnd) return true;
+        const auto route = ConnectRenderEvents();
+        if (route != GakuMotion::render_events::Route::Legacy)
+            return route == GakuMotion::render_events::Route::Shared;
         void* manager = FindClass("UnityEngine.CoreModule.dll", "UnityEngine.Rendering", "RenderPipelineManager");
         return manager && CameraBridge::InstallHook("RenderPipelineManager.EndCameraRendering",
             FindMethodPointer(manager, "EndCameraRendering", 2), reinterpret_cast<void*>(AfterCamera),
@@ -586,6 +633,15 @@ namespace LiveAspectPreview
         return true;
     }
 
+    inline bool ReleaseForHandoff()
+    {
+        if (!lease.owner) return ReleaseProjection();
+        if (GakuMotion::Core::Instance().injectionPolicy.Read().captureDepth ||
+            !GakuMotion::capture::LiveAutoPhotoIdle()) return false;
+        return Restore(g_sceneOwner.Valid() && lease.owner == g_sceneOwner.presenterIdentity &&
+            lease.scene == g_sceneOwner.sceneHandle);
+    }
+
     inline void Tick(GakuMotion::Core& core)
     {
         using Clock = std::chrono::steady_clock;
@@ -601,10 +657,8 @@ namespace LiveAspectPreview
             FinishRestoreObservation();
         const bool takeover = owner && owner == core.liveOwnerToken && scene == core.liveOwnerScene &&
             core.liveTakeoverActive && !core.liveTakeoverFault;
-        // The handoff releases pose and lens driving. The render-scoped
-        // framing lease can continue using Unity's current projection/FOV.
-        const bool requested = takeover && core.liveAspectPreviewRequested;
         const bool cameraEffects = takeover && !GakuMotion::camera_handoff::Requested();
+        const bool requested = cameraEffects && core.liveAspectPreviewRequested;
         const bool sameOwner = lease.owner && lease.owner == owner && lease.scene == scene;
         const bool protectedCamera = core.injectionPolicy.Read().captureDepth != 0 ||
             !GakuMotion::capture::LiveAutoPhotoIdle();

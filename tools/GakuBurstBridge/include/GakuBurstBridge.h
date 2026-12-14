@@ -39,14 +39,12 @@ enum GbbState { GBB_STATE_UNINITIALIZED=0, GBB_STATE_DISCOVERING=1,
     GBB_STATE_READY=2, GBB_STATE_OBSERVING=3, GBB_STATE_INJECTING=4,
     GBB_STATE_UNAVAILABLE=5, GBB_STATE_FAULTED=6, GBB_STATE_SHUTDOWN=7 };
 enum GbbFrameFlags { GBB_FRAME_INJECT=1u, GBB_FRAME_WORLD_DIAGNOSTICS=2u,
-    /* Experimental, default off. Inject the same snapshot before Quartz and
-     * before Swing. Clearing this flag restores the original Swing-only path. */
-    GBB_FRAME_BEFORE_QUARTZ=4u,
-    /* Bounded read-only capture of actual HumanoidSleeve muscle reader calls.
-     * Independent from injection, so OFF and ON use identical diagnostics. */
-    GBB_FRAME_SLEEVE_DIAGNOSTICS=8u,
+    /* Bits 4 and 8 are retired. */
     /* Suppress only environment force inputs for this injected Swing job. */
-    GBB_FRAME_NO_SCENE_FORCES=16u };
+    GBB_FRAME_NO_SCENE_FORCES=16u,
+    /* v3 actor contexts: filter environment input while forwarding the authored
+     * pose and solver. This flag never permits animation stream writes. */
+    GBB_FRAME_FILTER_AUTHORED_SCENE_FORCES=32u };
 enum GbbBoneFlags { GBB_BONE_WORLD_VALID=1u };
 enum GbbClearFlags { GBB_CLEAR_RESET_FAULT=1u };
 
@@ -128,27 +126,6 @@ typedef struct GbbSwingInputSample {
 } GbbSwingInputSample;
 typedef int32_t (GBB_CALL *GbbReadSwingInputsFn)(void* actor, void* transform, uint32_t slot, int32_t request_frame, GbbSwingInputSample* output);
 
-/* Optional, bounded checkpoints inside the current native dynamic solver. */
-#define GBB_SWING_STEP_LIMIT 24u
-enum GbbSwingStepPhase {
-    GBB_SWING_ANCHOR_READY, GBB_SWING_GLOBAL_FORCE_GATE, GBB_SWING_VELOCITY_STORED,
-    GBB_SWING_CONTACT_RESULT, GBB_SWING_TRANSLATION_STORED
-};
-typedef struct GbbSwingStep {
-    uint32_t phase, site_rva;
-    int32_t index, child_index;
-    GbbVector3 self_position, child_position, child_speed, predicted_position, force;
-    int32_t child_type, use_global_force, pending_hits;
-    GbbVector3 contact_point, contact_normal;
-} GbbSwingStep;
-typedef struct GbbSwingStepSample {
-    uint32_t size;
-    int32_t source_frame;
-    uint32_t count, dropped;
-    char reason[48];
-    GbbSwingStep steps[GBB_SWING_STEP_LIMIT];
-} GbbSwingStepSample;
-typedef int32_t (GBB_CALL *GbbReadSwingStepsFn)(void* actor, void* transform, uint32_t slot, int32_t request_frame, GbbSwingStepSample* output);
 
 typedef int32_t (GBB_CALL *GbbSampleSwingOutputFn)(void* actor, void* transform, int32_t request_frame, GbbSwingOutputSample* output);
 typedef struct GbbPerf {
@@ -190,6 +167,11 @@ typedef struct GbbApiV3 {
     int32_t (GBB_CALL *dump_traces)(const wchar_t* absolute_file);
 } GbbApiV3;
 typedef int32_t (GBB_CALL *GbbGetApiV3Fn)(uint32_t requested_version, GbbApiV3* api);
+/* Capture a matched solver job in an explicit v3 context published without injection. */
+typedef int32_t (GBB_CALL *GbbSampleObservedSwingFn)(GbbContext context, void* actor, void* transform,
+    uint32_t slot, int32_t frame, GbbSwingStateSample* state, GbbSwingInputSample* inputs, void* reserved);
+GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_SampleObservedSwing(GbbContext context, void* actor, void* transform,
+    uint32_t slot, int32_t frame, GbbSwingStateSample* state, GbbSwingInputSample* inputs, void* reserved);
 GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_GetApi(uint32_t requested_version, void* api);
 GBB_EXPORT uint32_t GBB_CALL GakuBurstBridge_SupportsSceneForceFilter(void);
 /* Optional main-thread diagnostics exports: observe the existing delta-time
