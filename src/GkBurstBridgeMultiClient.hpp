@@ -122,7 +122,14 @@ public:
             slot.generation=initial.generation; slot.minimumFrame=frame;
         }
         if (!binding.cachedAnimator || !ctrl.fnGetLocalRotation || !ctrl.fnGetLocalPosition) {
-            ClearApi(api_,slot.token,0); slot.reason="body_binding_pending"; return false;
+            // A successful API return alone does not confirm retirement of the old pose.
+            if (!ClearForCapture(index)) {
+                slot.reason="body_binding_clear_unconfirmed";
+                return false;
+            }
+            slot.perf={};
+            slot.reason="body_binding_pending";
+            return false;
         }
         GbbFrame packet{}; packet.size=sizeof(packet); packet.version=GBB_API_VERSION;
         packet.actor=binding.actor; packet.animator=binding.cachedAnimator;
@@ -137,6 +144,7 @@ public:
             ctrl.fnGetLocalRotation(pose.transform,&pose.local_rotation.x);
             ctrl.fnGetLocalPosition(pose.transform,&pose.local_position.x);
         }
+        if (!slot.outstanding) slot.minimumFrame=frame;
         slot.outstanding=true;
         const auto result=PublishApi(api_,slot.token,&packet);
         slot.status={}; slot.status.size=sizeof(slot.status); slot.status.version=GBB_API_VERSION;

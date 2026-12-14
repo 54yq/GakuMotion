@@ -219,8 +219,11 @@ namespace GakuMotion
 				// Actor/Animator resolution can trail the first Play command by a
 				// frame. Pending binding is not a native fault; cancel any old
 				// packet and retry when the normal body binding becomes ready.
-				if (api_.clear) ClearGuarded(api_, 0);
-				reason = "body_binding_pending";
+				if (!ClearForCapture()) {
+                    reason = "body_binding_clear_unconfirmed";
+                    return false;
+                }
+                reason = "body_binding_pending";
 				status = {};
 				perf = {};
 				return false;
