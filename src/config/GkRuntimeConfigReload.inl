@@ -216,6 +216,7 @@ namespace GakuMotion
 		pollIntervalSeconds = root.FloatPath("poll_interval_seconds", pollIntervalSeconds);
 		selectedMotion = root.StringPath("selected_motion", selectedMotion);
 		autoPlayOnSelect = root.BoolPath("autoplay", autoPlayOnSelect);
+		ReadForearmSlots(root);
 		{
 			// 旧 python/cs 配置均迁移到唯一的原生产品后端。
 			importBackend = "csharp";

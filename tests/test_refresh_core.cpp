@@ -3510,6 +3510,17 @@ int main(int argc, char** argv)
  TestAutomaticSoleContacts();
  TestExperimentalSoleIkTarget();
  TestClipSwitchKeepsActorRest();
+ {
+ BeginTest("Wrist twist transfer");
+ using namespace GakuMotion;
+ auto hand=Quaternion::FromEulerDegreesXYZ(60.f,0.f,0.f);
+ auto zero=IdolController::WristTwistShareRotation(hand,0);
+ Check(zero.x==0 && zero.w==1,"zero is neutral");
+ auto share=IdolController::WristTwistShareRotation(hand,.5f);
+ auto product=share*(share.Inverse()*hand);
+ Check(std::abs(product.x-hand.x)<1e-5f && std::abs(product.w-hand.w)<1e-5f,"hand orientation preserved");
+ Check(std::abs(share.x-.258819f)<1e-4f,"half twist");
+ }
  TestPreviewWaitsForHumanoid();
  TestSceneIsolation();
  TestGroupSongLibrary();
