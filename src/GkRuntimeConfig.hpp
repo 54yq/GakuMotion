@@ -72,6 +72,7 @@ namespace GakuMotion
 
 		// ---- 声明式状态（-1 / 空 表示「未设置」，不覆盖运行时既有值） ----
 		std::string selectedMotion;
+		std::vector<std::string> motionFolders;
 		// 兼容旧配置键；产品运行时始终使用 C# NativeAOT，不启动 Python。
 		std::string importBackend{"csharp"};
 		bool autoPlayOnSelect{false};

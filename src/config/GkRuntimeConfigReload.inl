@@ -255,6 +255,14 @@ namespace GakuMotion
 		}
 		// Waist support is internalized as always-on behavior.
 		experimentalWaistSupport = 1;
+        motionFolders.clear();
+        if (auto* list = root.Find("motion_folders"); list && list->IsArray())
+            for (size_t i=0; i<list->Size() && i<32; ++i)
+            {
+                const auto* item = list->At(i);
+                if (item && item->IsString() && MotionPathFromUtf8(item->stringValue).is_absolute())
+                    motionFolders.push_back(item->stringValue);
+            }
 		if (const jsonlite::Value* v = root.FindPath("native_audio.mute_sound_effects"))
 		{
 			if (v->IsBool()) muteNativeSoundEffects = v->AsBool(true) ? 1 : 0;

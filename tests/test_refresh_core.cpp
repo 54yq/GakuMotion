@@ -3512,6 +3512,13 @@ int main(int argc, char** argv)
  TestClipSwitchKeepsActorRest();
  TestPreviewWaitsForHumanoid();
  TestSceneIsolation();
+ {
+ BeginTest("Linked folders");
+ using namespace GakuMotion;
+ Check(FolderCacheKey("a")!=FolderCacheKey("b"),"distinct paths");
+ Check(ScanFolderMotions({}).files.empty(),"disabled by default");
+ Check(FolderIsWithin(MotionPathFromUtf8("D:/motions/clip"),"D:/motions"),"exclude managed library");
+ }
  TestGroupSongLibrary();
  TestNativeAudioSettingsPersistence();
  TestSceneActorMetadata();
