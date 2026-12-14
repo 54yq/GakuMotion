@@ -282,6 +282,11 @@ void MotionShutdown(void*)
 	GakuMotion::capture::Shutdown();
 	StageLoadOverride::Shutdown();
 	StageInterop::photographyOwner = {};
+	core.fnQueryStagePlacementAnchor = nullptr;
+	core.stagePlacementAnchorActive = false;
+	core.stagePlacementAnchorPos = {};
+	core.stagePlacementAnchorRot = GakuMotion::Quaternion::Identity();
+	core.stagePlacementAnchorRevision = 0;
 	SceneOwnerRuntime::Shutdown();
 	ReleasePendingFileDialog();
 	core.gui.browsePendingKind = -1;

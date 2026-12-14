@@ -478,10 +478,19 @@ namespace CameraBridge
 			auto& core = GakuMotion::Core::Instance();
 			auto* selected = core.PlayerForActor(actor);
 			const auto& controller = selected ? selected->controller : core.player.controller;
-			if (core.formation.active && core.formationAnchorCaptured && core.SlotIndexForActor(actor) >= 0)
+			GakuMotion::Vector3 effAnchorPos{};
+			GakuMotion::Quaternion effAnchorRot = GakuMotion::Quaternion::Identity();
+			if (core.formation.active && core.SlotIndexForActor(actor) >= 0 &&
+				core.ResolveEffectiveStageAnchor(effAnchorPos, effAnchorRot))
 			{
-				origin = core.formationAnchorPos;
-				rotation = core.formationAnchorRot;
+				origin = effAnchorPos;
+				rotation = effAnchorRot;
+			}
+			else if (core.stagePlacementAnchorActive)
+			{
+				origin = core.stagePlacementAnchorPos +
+					core.stagePlacementAnchorRot.Rotate(controller.initialPositionOffset);
+				rotation = core.stagePlacementAnchorRot;
 			}
 			else
 			{

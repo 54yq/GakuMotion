@@ -107,10 +107,10 @@ namespace GakuMotion
 					(b.compensatedRootY[frame1] - b.compensatedRootY[frame0]) * alpha;
 			}
 			Vector3 localTarget(
-				b.restRootPos.x + vmdRootPos.x,
+				(b.clipGroundAnchored ? 0.0f : b.restRootPos.x) + vmdRootPos.x,
 				(b.clipGroundAnchored ? 0.0f : b.restRootPos.y) + rootY + b.groundLift +
 				(rootHeightCalibrationEnabled ? b.calibratedRootHeight : 0.0f),
-				b.restRootPos.z + vmdRootPos.z
+				(b.clipGroundAnchored ? 0.0f : b.restRootPos.z) + vmdRootPos.z
 			);
 			Vector3 worldTarget = curActorPos + curActorRot.Rotate(localTarget) + worldOffset;
 			if (fnSetWorldPosition)

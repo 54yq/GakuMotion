@@ -376,5 +376,268 @@ namespace StageInteropHarness
 		player.timing.motion = savedTiming;
 		SceneOwnerRuntime::cachedActiveScene = "Photography";
 		activeScene = 17;
+
+		// GakuStagePlacementAnchor / gakustage.placement-anchor/v1 contract + anchor transform
+		BeginTest("Stage placement anchor queries and Stage<->Photography transform switching");
+		static_assert(std::is_trivially_copyable_v<GakuStagePlacementAnchor>);
+		static_assert(sizeof(GakuStagePlacementAnchor) == 56);
+		static_assert(offsetof(GakuStagePlacementAnchor, ownerScene) == 12);
+		static_assert(offsetof(GakuStagePlacementAnchor, stageRevision) == 16);
+		static_assert(offsetof(GakuStagePlacementAnchor, position) == 24);
+		static_assert(offsetof(GakuStagePlacementAnchor, rotation) == 36);
+		static_assert(offsetof(GakuStagePlacementAnchor, followStage) == 52);
+		static_assert(offsetof(GakuStagePlacementAnchor, valid) == 53);
+		static_assert(sizeof(GakuStagePlacementAnchorV1) == 16);
+
+		{
+			static GakuStagePlacementAnchor s_mockAnchor{};
+			static bool s_anchorAvailable = true;
+			s_mockAnchor = {
+				kGakuStagePlacementAnchorVersion,
+				sizeof(GakuStagePlacementAnchor),
+				GAKU_STAGE_ANCHOR_STAGE_MARK,
+				g_sceneOwner.sceneHandle,
+				7u,
+				{0.0f, 1.2f, 0.0f},
+				{0.0f, 0.0f, 0.0f, 1.0f},
+				1u,
+				1u,
+				{}
+			};
+			GakuMotion::host::api.queryService = [](void*, const char* name, uint32_t ver, uint32_t sz, void* out) -> GakuStatus {
+				if (s_anchorAvailable && name && std::string_view(name) == kGakuStagePlacementAnchorService &&
+					ver == kGakuStagePlacementAnchorVersion && sz == sizeof(GakuStagePlacementAnchorV1) && out)
+				{
+					auto* tbl = static_cast<GakuStagePlacementAnchorV1*>(out);
+					*tbl = {
+						kGakuStagePlacementAnchorVersion,
+						sizeof(GakuStagePlacementAnchorV1),
+						[](GakuStagePlacementAnchor* dst) -> bool {
+							if (!dst) return false;
+							*dst = s_mockAnchor;
+							return true;
+						}
+					};
+					return GAKU_OK;
+				}
+				return GAKU_E_UNAVAILABLE;
+			};
+
+			GakuMotion::Vector3 qPos{};
+			GakuMotion::Quaternion qRot = GakuMotion::Quaternion::Identity();
+			uint64_t qRev = 0;
+			Check(StageInterop::ReadStagePlacementAnchor(qPos, qRot, qRev) &&
+				std::fabs(qPos.y - 1.2f) < 1e-5f && qRev == 7u &&
+				std::fabs(qRot.w - 1.0f) < 1e-5f,
+				"ReadStagePlacementAnchor accepts valid active STAGE_MARK anchor in matching ownerScene");
+
+			s_mockAnchor.ownerScene = 999;
+			Check(!StageInterop::ReadStagePlacementAnchor(qPos, qRot, qRev),
+				"ReadStagePlacementAnchor rejects mismatched ownerScene");
+			s_mockAnchor.ownerScene = g_sceneOwner.sceneHandle;
+
+			s_mockAnchor.followStage = 0u;
+			Check(!StageInterop::ReadStagePlacementAnchor(qPos, qRot, qRev),
+				"ReadStagePlacementAnchor rejects followStage=0 (Photography mode)");
+			s_mockAnchor.followStage = 1u;
+
+			s_mockAnchor.mode = GAKU_STAGE_ANCHOR_NONE;
+			Check(!StageInterop::ReadStagePlacementAnchor(qPos, qRot, qRev),
+				"ReadStagePlacementAnchor rejects GAKU_STAGE_ANCHOR_NONE");
+			s_mockAnchor.mode = GAKU_STAGE_ANCHOR_STAGE_MARK;
+
+			s_mockAnchor.rotation[3] = 0.0f;
+			Check(!StageInterop::ReadStagePlacementAnchor(qPos, qRot, qRev),
+				"ReadStagePlacementAnchor rejects zero quaternion");
+			s_mockAnchor.rotation[3] = 1.0f;
+
+			sceneAllowed = false;
+			Check(!StageInterop::ReadStagePlacementAnchor(qPos, qRot, qRev),
+				"ReadStagePlacementAnchor rejects protected context");
+			sceneAllowed = true;
+
+			// Verify ResolveEffectiveStageAnchor + ApplyMotionToBinding without polluting formation offsets
+			struct PoseNode { GakuMotion::Vector3 pos; GakuMotion::Quaternion rot; };
+			static PoseNode s_actorRoot, s_hips;
+			s_actorRoot = {{-0.86f, 0.0f, -2.9f}, GakuMotion::Quaternion::FromEulerDegreesXYZ(0.f, 180.f, 0.f)};
+			s_hips = {{0.0f, 0.90f, 0.0f}, GakuMotion::Quaternion::Identity()};
+
+			GakuMotion::MotionClip anchorClip;
+			anchorClip.format = GakuMotion::MotionClip::Format::kGkClip;
+			anchorClip.version = 4;
+			anchorClip.total_frames = 1;
+			anchorClip.fps = 30.0f;
+			anchorClip.bones.push_back({0, "Hips", false});
+			anchorClip.bone_count = 1;
+			anchorClip.bone_parents = GakuMotion::BuildBoneParentIndex(anchorClip.bones);
+			anchorClip.bone_parent_hids = GakuMotion::BuildBoneParentHids(anchorClip.bones);
+			anchorClip.root_positions = {{0.1f, 0.0f, 0.2f}};
+			anchorClip.bone_rotations = {GakuMotion::Quaternion::Identity()};
+
+			GakuMotion::IdolController ic;
+			ic.fnGetWorldPosition = [](void* v, float* out) {
+				const auto* n = static_cast<PoseNode*>(v);
+				out[0] = n->pos.x; out[1] = n->pos.y; out[2] = n->pos.z;
+			};
+			ic.fnGetWorldRotation = [](void* v, float* out) {
+				const auto* n = static_cast<PoseNode*>(v);
+				out[0] = n->rot.x; out[1] = n->rot.y; out[2] = n->rot.z; out[3] = n->rot.w;
+			};
+			ic.fnGetLocalRotation = [](void* v, float* out) {
+				const auto* n = static_cast<PoseNode*>(v);
+				out[0] = n->rot.x; out[1] = n->rot.y; out[2] = n->rot.z; out[3] = n->rot.w;
+			};
+			ic.fnSetWorldPosition = [](void* v, float x, float y, float z) {
+				static_cast<PoseNode*>(v)->pos = {x, y, z};
+			};
+			ic.fnSetLocalRotation = [](void* v, float x, float y, float z, float w) {
+				static_cast<PoseNode*>(v)->rot = {x, y, z, w};
+			};
+			ic.fnGetTransformParent = [](void* v) -> void* { return v == &s_hips ? &s_actorRoot : nullptr; };
+			ic.probeFirstFrameDone = true;
+			ic.SetExperimentalWaistSupportEnabled(false);
+			ic.auxDriveMode = GakuMotion::kAuxSilence;
+
+			GakuMotion::IdolBoneBinding binding;
+			binding.actor = &s_actorRoot;
+			binding.actorTransform = &s_actorRoot;
+			binding.rootTransform = &s_hips;
+			binding.bindPoseCaptured = true;
+			binding.defensivelyMuted = true;
+			binding.restActorPos = s_actorRoot.pos;
+			binding.restActorRot = s_actorRoot.rot;
+			binding.restRootPos = {0.0f, 0.90f, 0.0f};
+			binding.clipGroundAnchored = false;
+			binding.boneTransforms = {&s_hips};
+			binding.boneHids = {0};
+			binding.restLocals = {GakuMotion::Quaternion::Identity()};
+			binding.restRotations = {GakuMotion::Quaternion::Identity()};
+			ic.currentBinding = binding;
+			ic.bindings[&s_actorRoot] = binding;
+
+			core.formation.active = true;
+			core.formation.slots.resize(2);
+			core.formation.slots[0].occupied = true;
+			core.formation.slots[0].offset = {0.0f, 0.0f, 0.0f};
+			core.formation.slots[1].occupied = true;
+			core.formation.slots[1].offset = {0.5f, 0.0f, 0.0f};
+			core.formationAnchorCaptured = true;
+			core.formationAnchorPos = s_actorRoot.pos;
+			core.formationAnchorRot = s_actorRoot.rot;
+
+			const auto savedQueryFn = core.fnQueryStagePlacementAnchor;
+			core.fnQueryStagePlacementAnchor = &StageInterop::ReadStagePlacementAnchor;
+			core.RefreshStagePlacementAnchor();
+
+			GakuMotion::Vector3 effPos{};
+			GakuMotion::Quaternion effRot = GakuMotion::Quaternion::Identity();
+			Check(core.stagePlacementAnchorActive && core.ResolveEffectiveStageAnchor(effPos, effRot) &&
+				std::fabs(effPos.y - 1.2f) < 1e-5f && std::fabs(effPos.z) < 1e-5f,
+				"ResolveEffectiveStageAnchor prioritizes active Stage anchor (0,1.2,0) over Photography rest");
+			Check(core.formation.slots[0].offset.x == 0.0f && core.formation.slots[0].offset.y == 0.0f &&
+				core.formation.slots[1].offset.x == 0.5f && core.formation.slots[1].offset.y == 0.0f,
+				"Applying Stage anchor leaves user formation slot offsets unpolluted");
+
+			// Slot 0 facing +Z at Stage anchor (0, 1.2, 0) + local clip root (0.1, 0, 0.2) -> world (0.1, 2.1, 0.2)
+			ic.SetReferenceAnchor(effPos, effRot);
+			ic.SetInitialPositionOffset(core.formation.slots[1].offset);
+			ic.ApplyMotion(anchorClip, 0.0f, &s_actorRoot);
+			const auto worldHipsRotStage = (s_actorRoot.rot * s_hips.rot).Normalized();
+			Check(std::fabs(s_hips.pos.x - 0.6f) < 1e-4f && std::fabs(s_hips.pos.y - 2.1f) < 1e-4f &&
+				std::fabs(s_hips.pos.z - 0.2f) < 1e-4f &&
+				std::fabs(std::fabs(worldHipsRotStage.w) - 1.0f) < 1e-4f,
+				"ApplyMotionToBinding places Hips on Stage deck (Y=1.2, facing +Z) with local formation offset");
+
+			// Clear Stage anchor -> immediately restores Photography rest (-0.86, 0, -2.9) facing -Z
+			s_mockAnchor.followStage = 0u;
+			core.RefreshStagePlacementAnchor();
+			Check(!core.stagePlacementAnchorActive && core.ResolveEffectiveStageAnchor(effPos, effRot) &&
+				std::fabs(effPos.x - (-0.86f)) < 1e-5f && std::fabs(effPos.y) < 1e-5f &&
+				std::fabs(effPos.z - (-2.9f)) < 1e-5f,
+				"Clearing Stage anchor falls back cleanly to Photography formation anchor");
+			ic.SetReferenceAnchor(effPos, effRot);
+			ic.ApplyMotion(anchorClip, 0.0f, &s_actorRoot);
+			const auto worldHipsRotPhoto = (s_actorRoot.rot * s_hips.rot).Normalized();
+			Check(std::fabs(s_hips.pos.x - (-1.46f)) < 1e-4f && std::fabs(s_hips.pos.y - 0.9f) < 1e-4f &&
+				std::fabs(s_hips.pos.z - (-3.1f)) < 1e-4f &&
+				std::fabs(std::fabs(worldHipsRotPhoto.y) - 1.0f) < 1e-4f,
+				"Clearing Stage anchor restores Hips back to Photography position and yaw 180");
+
+			// Verify clipGroundAnchored ignores contaminated horizontal restRootPos under both anchors
+			binding.clipGroundAnchored = true;
+			binding.groundLift = 0.90f;
+			binding.restRootPos = {-0.51f, 0.92f, 1.97f};
+			ic.currentBinding = binding;
+			ic.bindings[&s_actorRoot] = binding;
+
+			s_mockAnchor.followStage = 1u;
+			s_mockAnchor.mode = GAKU_STAGE_ANCHOR_STAGE_MARK;
+			core.RefreshStagePlacementAnchor();
+			Check(core.stagePlacementAnchorActive && core.ResolveEffectiveStageAnchor(effPos, effRot),
+				"Re-enabling Stage anchor reactivates stage_mark anchor");
+			ic.SetReferenceAnchor(effPos, effRot);
+			ic.ApplyMotion(anchorClip, 0.0f, &s_actorRoot);
+			Check(std::fabs(s_hips.pos.x - 0.6f) < 1e-4f && std::fabs(s_hips.pos.y - 2.1f) < 1e-4f &&
+				std::fabs(s_hips.pos.z - 0.2f) < 1e-4f,
+				"clipGroundAnchored ignores contaminated restRootPos under Stage anchor");
+
+			s_mockAnchor.followStage = 0u;
+			core.RefreshStagePlacementAnchor();
+			Check(!core.stagePlacementAnchorActive && core.ResolveEffectiveStageAnchor(effPos, effRot),
+				"Disabling Stage anchor resolves Photography anchor");
+			ic.SetReferenceAnchor(effPos, effRot);
+			ic.ApplyMotion(anchorClip, 0.0f, &s_actorRoot);
+			Check(std::fabs(s_hips.pos.x - (-1.46f)) < 1e-4f && std::fabs(s_hips.pos.y - 0.9f) < 1e-4f &&
+				std::fabs(s_hips.pos.z - (-3.1f)) < 1e-4f,
+				"clipGroundAnchored ignores contaminated restRootPos under Photography anchor");
+
+			// Verify BindActor zeroes contaminated horizontal restRootPos (> 0.35m) while preserving small (< 0.35m) offsets
+			{
+				static PoseNode s_bindActor, s_bindHips;
+				GakuMotion::IdolController bindCtrl;
+				bindCtrl.fnGetBoneTransform = [](void*, int hid) -> void* { return hid == 0 ? &s_bindHips : nullptr; };
+				bindCtrl.fnGetComponentTransform = [](void*) -> void* { return &s_bindActor; };
+				bindCtrl.fnGetWorldPosition = [](void* v, float* out) {
+					const auto* n = static_cast<PoseNode*>(v);
+					out[0] = n->pos.x; out[1] = n->pos.y; out[2] = n->pos.z;
+				};
+				bindCtrl.fnGetWorldRotation = [](void* v, float* out) {
+					const auto* n = static_cast<PoseNode*>(v);
+					out[0] = n->rot.x; out[1] = n->rot.y; out[2] = n->rot.z; out[3] = n->rot.w;
+				};
+				bindCtrl.fnGetLocalRotation = bindCtrl.fnGetWorldRotation;
+				bindCtrl.probeFirstFrameDone = true;
+
+				s_bindActor = {{0.0f, 0.0f, 0.0f}, GakuMotion::Quaternion::Identity()};
+				s_bindHips = {{-0.51f, 0.92f, 1.97f}, GakuMotion::Quaternion::Identity()};
+				bindCtrl.BindActor(&s_bindActor, anchorClip);
+				Check(bindCtrl.currentBinding.bindPoseCaptured &&
+					std::fabs(bindCtrl.currentBinding.restRootPos.x) < 1e-6f &&
+					std::fabs(bindCtrl.currentBinding.restRootPos.z) < 1e-6f &&
+					std::fabs(bindCtrl.currentBinding.restRootPos.y - 0.92f) < 1e-5f,
+					"BindActor zeroes contaminated horizontal restRootPos (> 0.35m) while preserving Y");
+
+				bindCtrl.OnActorChanged(nullptr);
+				s_bindHips = {{0.05f, 0.90f, -0.05f}, GakuMotion::Quaternion::Identity()};
+				bindCtrl.BindActor(&s_bindActor, anchorClip);
+				Check(bindCtrl.currentBinding.bindPoseCaptured &&
+					std::fabs(bindCtrl.currentBinding.restRootPos.x - 0.05f) < 1e-5f &&
+					std::fabs(bindCtrl.currentBinding.restRootPos.y - 0.90f) < 1e-5f &&
+					std::fabs(bindCtrl.currentBinding.restRootPos.z - (-0.05f)) < 1e-5f,
+					"BindActor preserves small (< 0.35m) horizontal restRootPos offsets");
+			}
+
+			core.fnQueryStagePlacementAnchor = savedQueryFn;
+			core.stagePlacementAnchorActive = false;
+			core.stagePlacementAnchorPos = {};
+			core.stagePlacementAnchorRot = GakuMotion::Quaternion::Identity();
+			core.formationAnchorCaptured = false;
+			core.formationAnchorPos = {};
+			core.formationAnchorRot = GakuMotion::Quaternion::Identity();
+			core.formation = GakuMotion::StageFormation{};
+			GakuMotion::host::api = savedHostApi;
+		}
+		SceneOwnerRuntime::cachedActiveScene = "Photography";
+		activeScene = 17;
 	}
 }

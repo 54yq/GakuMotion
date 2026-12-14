@@ -16,6 +16,58 @@ namespace StageInterop
 			service.ownsPhotographyBackground();
 	}
 
+	bool ReadStagePlacementAnchor(GakuMotion::Vector3& outPos, GakuMotion::Quaternion& outRot,
+	                              uint64_t& outRevision) noexcept
+	{
+		if (!ProtectionOnUnityThread() || !g_runtimeReady.load(std::memory_order_acquire)) return false;
+		try
+		{
+			const auto& host = GakuMotion::host::api;
+			GakuStagePlacementAnchorV1 service{};
+			if (!host.queryService ||
+				host.queryService(host.hostContext, kGakuStagePlacementAnchorService,
+					kGakuStagePlacementAnchorVersion, sizeof(service), &service) != GAKU_OK ||
+				service.abiVersion != kGakuStagePlacementAnchorVersion ||
+				service.structSize != sizeof(service) || !service.read)
+			{
+				return false;
+			}
+			GakuStagePlacementAnchor anchor{};
+			if (!service.read(&anchor) ||
+				anchor.abiVersion != kGakuStagePlacementAnchorVersion ||
+				anchor.structSize != sizeof(anchor) ||
+				anchor.valid != 1u ||
+				anchor.followStage != 1u ||
+				anchor.mode != GAKU_STAGE_ANCHOR_STAGE_MARK)
+			{
+				return false;
+			}
+			const auto photo = StudioRuntime::Current();
+			if (!photo.allowed || photo.owner.sceneHandle == 0 ||
+				anchor.ownerScene != photo.owner.sceneHandle)
+			{
+				return false;
+			}
+			const GakuMotion::Vector3 pos(anchor.position[0], anchor.position[1], anchor.position[2]);
+			const GakuMotion::Quaternion rot(anchor.rotation[0], anchor.rotation[1],
+				anchor.rotation[2], anchor.rotation[3]);
+			const float n2 = GakuMotion::Quaternion::Dot(rot, rot);
+			if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
+				!std::isfinite(n2) || !(n2 > 1e-8f))
+			{
+				return false;
+			}
+			outPos = pos;
+			outRot = rot.Normalized();
+			outRevision = anchor.stageRevision;
+			return true;
+		}
+		catch (...)
+		{
+			return false;
+		}
+	}
+
 	// The caller holds the Motion state lock and runs on the Unity thread.
 	inline void SyncCameraHandoff(GakuMotion::Core& core)
 	{
