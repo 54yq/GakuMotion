@@ -308,9 +308,9 @@ namespace CameraBridge
 		// service when available; fall back to AcquireHook only on older GakuLoader hosts.
 		if (GakuMotion::host::active && GakuMotion::host::shadowPass.registerObserver)
 		{
-			GakuShadowPassCallbacksV1 shadowCallbacks{};
+			GakuShadowPassCallbacksV2 shadowCallbacks{};
 			shadowCallbacks.abiVersion = GAKU_SHADOW_PASS_VERSION;
-			shadowCallbacks.structSize = sizeof(shadowCallbacks);
+			shadowCallbacks.structSize = sizeof(GakuShadowPassCallbacksV2);
 			shadowCallbacks.userData = nullptr;
 			shadowCallbacks.onBeforeAddRenderPasses = OnBeforeAddRenderPasses;
 			shadowCallbacks.onAfterAddRenderPasses = OnAfterAddRenderPasses;

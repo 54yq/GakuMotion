@@ -131,7 +131,7 @@ namespace StageInterop
 			0u,
 			0u,
 			0u,
-			0u,
+			0,
 			{}
 		};
 		if (!ProtectionOnUnityThread() || !g_runtimeReady.load(std::memory_order_acquire)) return false;
@@ -153,6 +153,7 @@ namespace StageInterop
 			{
 				return true;
 			}
+			output->ownerScene = photo.owner.sceneHandle;
 
 			switch (core.player.state)
 			{

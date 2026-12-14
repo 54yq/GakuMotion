@@ -43,7 +43,7 @@ struct GakuStageMotionPose {
     uint8_t hasMotion;
     uint8_t cameraOwned;
     uint8_t trackCamera;
-    uint32_t reserved;
+    int32_t ownerScene;         /* Active Photography owner scene handle (0 if none) */
     void* drivingActors[8];     /* Borrowed Unity actor pointers for current main-thread call */
 };
 
@@ -72,5 +72,6 @@ static_assert(std::is_trivially_copyable_v<GakuStageMotionInput>);
 static_assert(sizeof(GakuStageMotionInput) == 40 && offsetof(GakuStageMotionInput, primaryActor) == 32);
 static_assert(sizeof(GakuStageMotionInputV1) == 16 && sizeof(GakuStageSceneOwnershipV1) == 16);
 static_assert(std::is_trivially_copyable_v<GakuStageMotionPose>);
+static_assert(offsetof(GakuStageMotionPose, ownerScene) == 20);
 static_assert(sizeof(void*) != 8 || sizeof(GakuStageMotionPose) == 88);
 static_assert(sizeof(GakuStageMotionPoseV1) == 16);

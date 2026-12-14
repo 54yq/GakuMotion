@@ -118,7 +118,7 @@ namespace StageInteropHarness
 		static_assert(offsetof(GakuStageMotionPose, hasMotion) == 17);
 		static_assert(offsetof(GakuStageMotionPose, cameraOwned) == 18);
 		static_assert(offsetof(GakuStageMotionPose, trackCamera) == 19);
-		static_assert(offsetof(GakuStageMotionPose, reserved) == 20);
+		static_assert(offsetof(GakuStageMotionPose, ownerScene) == 20);
 		static_assert(offsetof(GakuStageMotionPose, drivingActors) == 24);
 		static_assert(sizeof(GakuStageMotionPoseV1) == 16);
 
@@ -127,13 +127,15 @@ namespace StageInteropHarness
 			GakuStageMotionPose notReadyPose{};
 			notReadyPose.ownsActorPose = 1u;
 			notReadyPose.drivingActorCount = 3u;
+			notReadyPose.ownerScene = 99;
 			g_runtimeReady.store(false, std::memory_order_release);
 			Check(!StageInterop::ReadMotionPose(&notReadyPose) &&
 				notReadyPose.abiVersion == kGakuStageMotionPoseVersion &&
 				notReadyPose.structSize == sizeof(GakuStageMotionPose) &&
 				notReadyPose.playbackState == GAKU_STAGE_MOTION_STOPPED &&
 				notReadyPose.ownsActorPose == 0u &&
-				notReadyPose.drivingActorCount == 0u,
+				notReadyPose.drivingActorCount == 0u &&
+				notReadyPose.ownerScene == 0,
 				"ReadMotionPose initializes output and fails closed when runtime is not ready");
 			g_runtimeReady.store(true, std::memory_order_release);
 		}
@@ -191,6 +193,7 @@ namespace StageInteropHarness
 			pose.hasMotion == 1u &&
 			pose.cameraOwned == 1u &&
 			pose.trackCamera == 1u &&
+			pose.ownerScene == g_sceneOwner.sceneHandle &&
 			pose.ownsActorPose == 0u &&
 			pose.drivingActorCount == 0u &&
 			pose.drivingActors[0] == nullptr,
@@ -203,6 +206,7 @@ namespace StageInteropHarness
 		Check(StageInterop::ReadMotionPose(&pose) &&
 			pose.playbackState == GAKU_STAGE_MOTION_PREVIEW &&
 			pose.hasMotion == 1u &&
+			pose.ownerScene == g_sceneOwner.sceneHandle &&
 			pose.ownsActorPose == 1u &&
 			pose.drivingActorCount == 1u &&
 			pose.drivingActors[0] == actor1,
@@ -267,17 +271,35 @@ namespace StageInteropHarness
 			"non-drivable solo actor yields ownsActorPose=0");
 		s_blockedActor = nullptr;
 
-		// 7) Outside allowed scene -> ownsActorPose == 0, drivingActorCount == 0
+		// 7) Outside allowed scene -> ownsActorPose == 0, drivingActorCount == 0, ownerScene == 0
 		sceneAllowed = false;
 		Check(StageInterop::ReadMotionPose(&pose) &&
 			pose.playbackState == GAKU_STAGE_MOTION_STOPPED &&
 			pose.hasMotion == 0u &&
 			pose.cameraOwned == 0u &&
 			pose.trackCamera == 0u &&
+			pose.ownerScene == 0 &&
 			pose.ownsActorPose == 0u &&
 			pose.drivingActorCount == 0u,
-			"outside allowed scene resets pose ownership and camera flags");
+			"outside allowed scene resets pose ownership, ownerScene, and camera flags");
 		sceneAllowed = true;
+		activeScene = 18;
+		Check(StageInterop::ReadMotionPose(&pose) &&
+			pose.playbackState == GAKU_STAGE_MOTION_STOPPED &&
+			pose.ownerScene == 0 &&
+			pose.ownsActorPose == 0u &&
+			pose.drivingActorCount == 0u,
+			"non-owning Photography scene resets pose ownership and ownerScene");
+		SceneOwnerRuntime::cachedActiveScene = "env_3d_adv_studio-01-00-noon";
+		Check(StageInterop::ReadMotionPose(&pose) &&
+			pose.playbackState == GAKU_STAGE_MOTION_PLAYING &&
+			pose.ownerScene == g_sceneOwner.sceneHandle &&
+			pose.ownsActorPose == 1u &&
+			pose.drivingActorCount == 1u &&
+			pose.drivingActors[0] == actor1,
+			"additive env_3d_* background scene reports ownerScene and driving actor");
+		SceneOwnerRuntime::cachedActiveScene = "Photography";
+		activeScene = 17;
 
 		// 8) 3-idol StageFormation mode
 		core.PublishSceneActors({
