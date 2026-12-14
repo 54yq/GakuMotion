@@ -411,7 +411,7 @@ namespace CameraBridge
 	}
 
 	inline void GAKU_CALL OnAfterAddRenderPasses(
-		void*, void* passSelf, void*, void* renderingData)
+		void*, void* passSelf, void*, void* renderingData, uint8_t bypassed)
 	{
 		for (size_t i = activeShadowAnchors.size(); i > 0; --i)
 		{
@@ -425,7 +425,7 @@ namespace CameraBridge
 		}
 		if (shadowPassEnabled.load(std::memory_order_acquire))
 		{
-			ObserveShadow(passSelf, renderingData, "exit");
+			ObserveShadow(passSelf, renderingData, bypassed ? "bypass_after" : "exit");
 		}
 	}
 
