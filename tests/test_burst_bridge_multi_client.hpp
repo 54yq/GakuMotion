@@ -123,6 +123,21 @@ static void TestBurstBridgeMultiClient() {
     refuseDestroy=false;
     Check(client.Clear(2) && !Find(c) && client.Publish(2,bindings[2],ctrl,2.f,121),
         "successful destroy retires the token before a new actor context can publish");
+    auto pending=bindings[0];
+    pending.cachedAnimator=nullptr;
+    refuseClear=true;
+    Check(!client.Publish(0,pending,ctrl,2.f,122) && client.State(0).outstanding &&
+        client.State(0).reason=="body_binding_clear_unconfirmed" && Find(a)->status.actor==bindings[0].actor,
+        "missing animator retains ownership until the companion confirms cancellation");
+    refuseClear=false;
+    Check(!client.Publish(0,pending,ctrl,2.f,123) && !client.State(0).outstanding &&
+        !client.State(0).status.actor && !client.State(0).status.writes && !client.State(0).sequence &&
+        client.State(0).reason=="body_binding_pending","confirmed cancellation drops the old pose");
+    const auto clears=Find(a)->clears;
+    Check(!client.Publish(0,pending,ctrl,2.f,124) && Find(a)->clears==clears,
+        "waiting for a binding does not churn the cancellation generation");
+    Check(client.Publish(0,bindings[0],ctrl,2.f,125) && client.State(0).minimumFrame==125,
+        "the next binding establishes a fresh frame floor");
     refuseClear=true;
     Check(!client.ClearForCapture(0) && client.State(0).outstanding,"silent cancellation failure retains capture ownership");
     refuseClear=false;

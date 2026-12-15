@@ -325,7 +325,7 @@
 	bool IsNativePhysicsPending(int requested, const std::string& reason)
 	{
 		return requested == 2 && (reason == "native_pending" || reason == "native_pending_stale" ||
-			reason == "body_binding_pending" || reason == "discovering");
+			reason == "body_binding_pending" || reason == "body_binding_clear_unconfirmed" || reason == "discovering");
 	}
 	int SelectSecondaryPhysicsBackend(int requested, bool native, bool photography)
 	{
