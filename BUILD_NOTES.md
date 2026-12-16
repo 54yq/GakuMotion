@@ -1,6 +1,6 @@
 # 构建与验证
 
-GakuMotion 由 C++ 插件 `GakuMotion.dll` 和 C# NativeAOT 导入器 `GakuMotion.VmdImporter.Native.dll` 组成。日常使用预编译文件不需要开发工具，安装位置见[安装指南](docs/INSTALLATION.md)。当前运行时版本为 `0.2.0-rc.4+fork.5.0.12`，选择性移植上游 v0.2.0-rc.4 的修正。详情见[更新记录](docs/CHANGELOG.md)。运行时与测试使用仓库中的 ozz-animation 双骨 IK 源码，构建已启用 /bigobj。请配套使用同版导入器，以提供手臂扭转采样。
+GakuMotion 由 C++ 插件 `GakuMotion.dll` 和 C# NativeAOT 导入器 `GakuMotion.VmdImporter.Native.dll` 组成。日常使用预编译文件不需要开发工具，安装位置见[安装指南](docs/INSTALLATION.md)。当前运行时版本为 `0.2.0-rc.4+fork.5.0.13`，选择性移植上游 v0.2.0-rc.4 的修正。详情见[更新记录](docs/CHANGELOG.md)。运行时与测试使用仓库中的 ozz-animation 双骨 IK 源码，构建已启用 /bigobj。请配套使用同版导入器，以提供手臂扭转采样。
 
 ## RC4 分支 5.0.4 原生 Swing
 
@@ -61,3 +61,7 @@ GakuMotion 由 C++ 插件 `GakuMotion.dll` 和 C# NativeAOT 导入器 `GakuMotio
 | 导入器加载或 ABI 失败 | 检查 DLL 是否来自同一配套构建，重新启动游戏并查看[故障排查](docs/TROUBLESHOOTING.md) |
 
 架构与格式分别见[架构说明](docs/ARCHITECTURE.md)和[动作与镜头格式](docs/formats/ACTION_FORMATS.md)。
+
+### 5.0.13 音频验证
+
+Runtime 和 Contracts 均编译内置 GakuAudio。Contracts 默认只使用合成 WAV 离线验证。单独运行输出目录中的 `embedded_audio_contracts.exe playback` 可用零音量验证本机播放、跳转、暂停、恢复和停止。旧测试依赖窄字符路径，建议为 TEMP 和 TMP 指定英文目录。打包时将 deps/GakuAudio 的 LICENSE 和 THIRD_PARTY_NOTICES.md 放入 GakuMotion/licenses/GakuAudio。

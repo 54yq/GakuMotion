@@ -106,3 +106,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## GakuAudio v0.2.0
+
+Copyright (c) 2026 GakuAudio Contributors. MIT.
+https://github.com/crested-ezios/GakuAudio/tree/124cbfa7afbab2d3318e4244669f23dcc6f18c90
+
+Motion embeds the engine, Media Foundation decoder, DSP graph, metadata reader,
+miniaudio and stb_vorbis. The private adapter uses callbacks from GakuAudioPlugin.cpp.
+See deps/GakuAudio/LICENSE and THIRD_PARTY_NOTICES.md (licenses/GakuAudio in binary packages).

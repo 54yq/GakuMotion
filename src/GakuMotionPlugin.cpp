@@ -60,6 +60,7 @@
 #include "../include/GakuMotionStageState.h"
 #include "../include/GakuMotionActorRelease.h"
 #include "GkAudioPluginClient.hpp"
+#include "GkEmbeddedAudio.hpp"
 #include <mutex>
 #include <limits>
 #include <sstream>
@@ -1136,7 +1137,7 @@ namespace
 	std::string g_importPendingLine;
 	uint64_t g_fileDialogTicket{0};
 
-	constexpr char kPluginVersion[] = "0.2.0-rc.4+fork.5.0.12";
+	constexpr char kPluginVersion[] = "0.2.0-rc.4+fork.5.0.13";
 	GakuMotion::webpanel::Bridge* g_webPanelBridge = nullptr;
 	void ReleasePendingFileDialog()
 	{
@@ -2851,7 +2852,9 @@ bool InitializeMotion()
 	{
 		GM_INFO("[GakuMotion][MouthSource] track=%s status=%s", directory, status);
 	};
-	g_audioPlugin.SetConfigRoot(GakuMotion::MotionPathFromUtf8(selected.configs));
+	const auto audioRoot = GakuMotion::MotionPathFromUtf8(selected.configs);
+	g_audioPlugin.SetConfigRoot(audioRoot);
+	g_audioPlugin.BindDirectService(GakuMotion::audio::EmbeddedAudio(audioRoot));
 	core.Initialize(localRoot, &selected);
 	HelperAudioSetVolume(player.musicVolume);
 	if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][Paths] layout=%s configs=%s motions=%s",
@@ -4858,7 +4861,8 @@ void MotionShutdown(void*)
 		g_hostContext.logInfo("[GakuMotion] Plugin shut down.");
 	}
 	ResetRecording();
-	g_audioPlugin.BindHost(nullptr);
+	g_audioPlugin.BindDirectService(nullptr);
+	GakuMotion::audio::ShutdownEmbeddedAudio();
 	g_pluginInitialized = false;
 }
 
@@ -5046,7 +5050,6 @@ GakuStatus MotionActivate(const GakuHostApi* host, void** pluginState)
 	g_hostContext.setMotionPlaying = MotionSetMotionPlaying;
 	g_hostContext.isMotionPlaying = MotionIsMotionPlaying;
 
-	g_audioPlugin.BindHost(&GakuMotion::host::api);
 	if (!InitializeMotion()) return GAKU_E_INTERNAL;
 	const auto clockStatus = PublishRecordingClock();
 	if (PublishStageMotionInput() != GAKU_OK)
@@ -5794,9 +5797,6 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
 		{"zh-Hant", "適用於 GakuLoader 的自訂 VMD/動作回放、表情重定向、鏡頭與舞台攝影棚外掛。"},
 		{"ja", "GakuLoader 向けのカスタム VMD・モーション再生、表情リターゲット、カメラおよびステージスタジオプラグイン。"},
 	};
-	static const GakuPluginDependencyV1 kDependencies[] = {
-		{"gakuaudio", "GakuAudio", ">=0.1.0", GAKU_DEPENDENCY_OPTIONAL, 0u},
-	};
 	static const char* const kAuxiliaryDlls[] = {
 		"GakuBurstBridge.dll",
 		"GakuMotion.VmdImporter.Native.dll",
@@ -5820,9 +5820,9 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
 		"https://github.com/54yq/GakuMotion/issues",
 		"MIT",
 		"1.1.0",
-		static_cast<uint32_t>(std::size(kDependencies)),
 		0u,
-		kDependencies,
+		0u,
+		nullptr,
 		static_cast<uint32_t>(std::size(kAuxiliaryDlls)),
 		0u,
 		kAuxiliaryDlls,

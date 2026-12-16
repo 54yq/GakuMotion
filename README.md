@@ -8,7 +8,7 @@
 
 GakuMotion 是《学园偶像大师》的 GakuLoader 演出插件，用游戏原有角色、服装和渲染环境播放外部 MMD 动作、表情、镜头与音乐。此分支由[野生的空白（54yq）](https://github.com/54yq)维护，基于 [crested-ezios/GakuMotion](https://github.com/crested-ezios/GakuMotion)。
 
-**[当前发布版](https://github.com/54yq/GakuMotion/releases/tag/fork-v5.0.12)为 `0.2.0-rc.4+fork.5.0.12`。** 摄影与 Live 的原生物理及多人操作仍需更多场景验证。[分支更新记录](docs/CHANGELOG.md) · [Web 看板说明](docs/WEB_PANEL_BRIDGE.md)
+**[当前发布版](https://github.com/54yq/GakuMotion/releases/tag/fork-v5.0.13)为 `0.2.0-rc.4+fork.5.0.13`。** 摄影与 Live 的原生物理及多人操作仍需更多场景验证。[分支更新记录](docs/CHANGELOG.md) · [Web 看板说明](docs/WEB_PANEL_BRIDGE.md)
 
 [上游安装指南](https://github.com/crested-ezios/GakuMotion/blob/main/docs/INSTALLATION.md) · [上游使用指南](https://github.com/crested-ezios/GakuMotion/blob/main/docs/USAGE.md) · [上游常见问题](https://github.com/crested-ezios/GakuMotion/blob/main/docs/TROUBLESHOOTING.md)
 
@@ -16,8 +16,8 @@ GakuMotion 是《学园偶像大师》的 GakuLoader 演出插件，用游戏原
 
 | 项目 | 版本与范围 |
 | --- | --- |
-| 分支功能 | 录制、截图、音频服务接入和摄影多人编排。 |
-| 分支构建 | v5.0.12 摄影播放时将主角与副角色的身体出画姿态对齐原生物理输入帧。摄影与 Live 独立图接入空混合器并检查连接和权重，支持嵌套动作片段，在摄影与 Live 中隔离已核实的原动作输入，并在 Motion 当前姿态上请求游戏初始化原生物理。使用加载器提供的渲染通知处理 Live 16:9，交给 Stage 时先恢复画幅。保留原生物理与手腕跨过 180° 时的连续性修正。前臂轴向可一键归零，设置页显示主角色实际使用的物理后端。详见[分支功能对照](docs/FORK_FEATURES.md)。 |
+| 分支功能 | 录制、截图、内置音频播放与音效和摄影多人编排。 |
+| 分支构建 | v5.0.13 内置 GakuAudio v0.2.0，播放音乐与使用音效无需单独安装 GakuAudio。首次使用时可沿用已有预设。摄影播放时将主角与副角色的身体出画姿态对齐原生物理输入帧。摄影与 Live 独立图接入空混合器并检查连接和权重，支持嵌套动作片段，在摄影与 Live 中隔离已核实的原动作输入，并在 Motion 当前姿态上请求游戏初始化原生物理。使用加载器提供的渲染通知处理 Live 16:9，交给 Stage 时先恢复画幅。保留原生物理与手腕跨过 180° 时的连续性修正。前臂轴向可一键归零，设置页显示主角色实际使用的物理后端。详见[分支功能对照](docs/FORK_FEATURES.md)。 |
 | 已有发布记录 | 历史版本 [v4.3.88-web](https://github.com/54yq/GakuMotion/releases/tag/fork-v4.3.88-web)，该记录未附带二进制资产。查阅该版本时，以对应标签下的源码和更新记录为准。 |
 | 已有演示 | 下方视频展示各自录制时的多人演出和舞台接管。多人重绑等近期改动的验证进度以本页及更新记录为准。 |
 

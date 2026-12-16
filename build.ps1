@@ -64,7 +64,7 @@ if ($Target -eq 'Preflight') { Write-Host 'Build inputs, MSVC and Windows SDK fo
 if ($Target -eq 'Runtime' -or $Target -eq 'All') {
     if ($PortableVisualStudio) {
         $env:INCLUDE = @((Join-Path $msvc.FullName 'include'), (Join-Path $sdk "Include\$($sdkVersion.Name)\ucrt"),
-            (Join-Path $sdk "Include\$($sdkVersion.Name)\um"), (Join-Path $sdk "Include\$($sdkVersion.Name)\shared")) -join ';'
+            (Join-Path $sdk "Include\$($sdkVersion.Name)\um"), (Join-Path $sdk "Include\$($sdkVersion.Name)\shared"), (Join-Path $sdk "Include\$($sdkVersion.Name)\winrt")) -join ';'
         $env:LIB = @((Join-Path $msvc.FullName 'lib\x64'), (Join-Path $sdk "Lib\$($sdkVersion.Name)\ucrt\x64"),
             (Join-Path $sdk "Lib\$($sdkVersion.Name)\um\x64")) -join ';'
         $env:PATH = (Join-Path $msvc.FullName 'bin\Hostx64\x64') + ';' + (Join-Path $sdk "bin\$($sdkVersion.Name)\x64") + ';' + $env:PATH
@@ -72,7 +72,9 @@ if ($Target -eq 'Runtime' -or $Target -eq 'All') {
         $nativeObjects = Join-Path $OutputRoot 'obj\native'
         New-Item -ItemType Directory -Path $nativeOutput,$nativeObjects -Force | Out-Null
         $compiler = Join-Path $msvc.FullName 'bin\Hostx64\x64\cl.exe'
-        $sources = @('src/GakuMotionPlugin.cpp', 'src/GkOzzTwoBoneIk.cpp', 'deps/imgui/imgui.cpp', 'deps/imgui/imgui_draw.cpp',
+        $sources = @('src/GakuMotionPlugin.cpp', 'src/GkOzzTwoBoneIk.cpp',
+            'src/GkEmbeddedAudio.cpp', 'deps/GakuAudio/src/MiniaudioImpl.cpp', 'deps/GakuAudio/deps/miniaudio/stb_vorbis.c',
+            'deps/imgui/imgui.cpp', 'deps/imgui/imgui_draw.cpp',
             'deps/imgui/imgui_widgets.cpp', 'deps/imgui/imgui_tables.cpp', 'include/minhook/src/buffer.c',
             'include/minhook/src/hook.c', 'include/minhook/src/trampoline.c',
             'include/minhook/src/hde/hde32.c', 'include/minhook/src/hde/hde64.c') | ForEach-Object { Join-Path $repo $_ }
@@ -82,7 +84,7 @@ if ($Target -eq 'Runtime' -or $Target -eq 'All') {
             "/I$(Join-Path $repo 'deps/KineTexture/src')", "/I$(Join-Path $repo 'deps/imgui')",
             "/I$(Join-Path $repo 'deps/ozz-animation/include')",
             "/Tp$(Join-Path $repo 'deps/ozz-animation/src/animation/runtime/ik_two_bone_job.cc')",
-            'bcrypt.lib', "/Fo$nativeObjects/") + $sources + @('winmm.lib', 'user32.lib', 'comdlg32.lib', 'shell32.lib',
+            'bcrypt.lib', "/Fo$nativeObjects/") + $sources + @('mfplat.lib','mfreadwrite.lib','mfuuid.lib','propsys.lib','ole32.lib','winmm.lib', 'user32.lib', 'comdlg32.lib', 'shell32.lib',
             '/link', "/OUT:$(Join-Path $nativeOutput 'GakuMotion.dll')",
             "/IMPLIB:$(Join-Path $nativeObjects 'GakuMotion.lib')", '/SUBSYSTEM:WINDOWS', '/OPT:REF', '/OPT:ICF')
         & $compiler @args
@@ -115,7 +117,7 @@ if ($Target -eq 'NativeAOT' -or $Target -eq 'All') {
     # library search paths as the portable runtime build.
     if ($PortableVisualStudio) {
         $env:INCLUDE = @((Join-Path $msvc.FullName 'include'), (Join-Path $sdk "Include\$($sdkVersion.Name)\ucrt"),
-            (Join-Path $sdk "Include\$($sdkVersion.Name)\um"), (Join-Path $sdk "Include\$($sdkVersion.Name)\shared")) -join ';'
+            (Join-Path $sdk "Include\$($sdkVersion.Name)\um"), (Join-Path $sdk "Include\$($sdkVersion.Name)\shared"), (Join-Path $sdk "Include\$($sdkVersion.Name)\winrt")) -join ';'
         $env:LIB = @((Join-Path $msvc.FullName 'lib\x64'), (Join-Path $sdk "Lib\$($sdkVersion.Name)\ucrt\x64"),
             (Join-Path $sdk "Lib\$($sdkVersion.Name)\um\x64")) -join ';'
         $env:PATH = (Join-Path $msvc.FullName 'bin\Hostx64\x64') + ';' + (Join-Path $sdk "bin\$($sdkVersion.Name)\x64") + ';' + $env:PATH
@@ -145,13 +147,14 @@ if ($Target -ne 'Contracts') { Write-Host 'Requested product build completed loc
 # ToolTask on hosts that expose Path/PATH/path as separate environment keys
 # ("An item with the same key has already been added", MSB6001).
 $env:INCLUDE = @((Join-Path $msvc.FullName 'include'), (Join-Path $sdk "Include\$($sdkVersion.Name)\ucrt"),
-    (Join-Path $sdk "Include\$($sdkVersion.Name)\um"), (Join-Path $sdk "Include\$($sdkVersion.Name)\shared")) -join ';'
+    (Join-Path $sdk "Include\$($sdkVersion.Name)\um"), (Join-Path $sdk "Include\$($sdkVersion.Name)\shared"), (Join-Path $sdk "Include\$($sdkVersion.Name)\winrt")) -join ';'
 $env:LIB = @((Join-Path $msvc.FullName 'lib\x64'), (Join-Path $sdk "Lib\$($sdkVersion.Name)\ucrt\x64"),
     (Join-Path $sdk "Lib\$($sdkVersion.Name)\um\x64")) -join ';'
 $env:PATH = (Join-Path $msvc.FullName 'bin\Hostx64\x64') + ';' + (Join-Path $sdk "bin\$($sdkVersion.Name)\x64") + ';' + $env:PATH
 $compiler = Join-Path $msvc.FullName 'bin\Hostx64\x64\cl.exe'
 $exe = Join-Path $OutputRoot 'stage_runtime_contracts.exe'
 $obj = Join-Path $OutputRoot 'stage_runtime_contracts.obj'
+$env:INCLUDE += ';' + (Join-Path $repo 'deps/KineTexture/src') + ';' + (Join-Path $repo 'deps/ozz-animation/include')
 $argsForCompiler = @('/nologo', '/std:c++20', '/utf-8', '/EHsc', '/MT', '/W4',
     "/I$(Join-Path $repo 'src')", "/I$(Join-Path $repo 'include')",
     (Join-Path $repo 'tests\test_stage_load_runtime.cpp'), "/Fe:$exe", "/Fo:$obj")
@@ -236,5 +239,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw ('Web/fork bridge contract build failed: ' + $LASTEXITCODE) }
     & $webForkExe
     if ($LASTEXITCODE -ne 0) { throw ('Web/fork bridge contract tests failed: ' + $LASTEXITCODE) }
+    $audioExe = Join-Path $OutputRoot 'embedded_audio_contracts.exe'
+    & $compiler /nologo /std:c++20 /utf-8 /EHsc /MT /bigobj "/I$repo/src" "/I$repo/include" `
+        "$repo/tests/test_embedded_audio.cpp" "$repo/src/GkEmbeddedAudio.cpp" `
+        "$repo/deps/GakuAudio/src/MiniaudioImpl.cpp" "$repo/deps/GakuAudio/deps/miniaudio/stb_vorbis.c" `
+        "/Fo$OutputRoot/" "/Fe:$audioExe" mfplat.lib mfreadwrite.lib mfuuid.lib propsys.lib ole32.lib winmm.lib user32.lib shell32.lib
+    if ($LASTEXITCODE) { throw 'Embedded audio contract compile failed.' }
+    & $audioExe
+    if ($LASTEXITCODE) { throw 'Embedded audio contract failed.' }
 } finally { Pop-Location }
 Write-Host 'Synthetic contracts passed.'
