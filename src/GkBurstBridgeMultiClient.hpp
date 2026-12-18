@@ -1,5 +1,6 @@
 #pragma once
 #include "GakuBurstBridge.h"
+#include "GakuSwingPhysics.h"
 #include "GkIdolController.hpp"
 #include <deque>
 #include <chrono>
@@ -23,6 +24,8 @@ public:
     };
 private:
     HMODULE module_{}; GbbApiV3 api_{}; GbbConfig config_{};
+    GakuSwingPhysicsServiceV1 swingPhysicsService_{};
+    bool hasSwingPhysicsService_{};
     bool supportsSceneForceFilter_{};
     std::wstring path_; bool attempted_{},stopped_{};
     std::deque<Slot> slots_{};
@@ -36,6 +39,9 @@ private:
     }
     static int ConfigureApi(const GbbApiV3& api,const GbbConfig* config) {
         __try { return api.configure(config); } __except(EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
+    }
+    static int SetSwingPhysicsApi(GbbSetSwingPhysicsServiceFn fn,const void* service) {
+        __try { return fn(service); } __except(EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
     }
     static int Create(const GbbApiV3& api,GbbContext* token) {
         __try { return api.create_context(token); } __except(EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
@@ -75,10 +81,24 @@ public:
         static const Slot empty{};
         return index < slots_.size() ? slots_[index] : empty;
     }
-    void Configure(const wchar_t* root,GbbLogFn log,void* context) {
+    void SetSwingPhysicsService(const GakuSwingPhysicsServiceV1* swingPhysics) {
+        hasSwingPhysicsService_=false;
+        swingPhysicsService_={};
+        if (swingPhysics &&
+            swingPhysics->abiVersion==GAKU_SWING_PHYSICS_VERSION &&
+            swingPhysics->structSize>=sizeof(GakuSwingPhysicsServiceV1) &&
+            swingPhysics->acquireTarget && swingPhysics->releaseTarget &&
+            swingPhysics->registerPoseInjector && swingPhysics->unregisterPoseInjector) {
+            swingPhysicsService_=*swingPhysics;
+            hasSwingPhysicsService_=true;
+        }
+    }
+    void Configure(const wchar_t* root,GbbLogFn log,void* context,
+                   const GakuSwingPhysicsServiceV1* swingPhysics=nullptr) {
         if (root && *root) path_=std::wstring(root)+L"\\GakuBurstBridge.dll";
         config_={}; config_.size=sizeof(config_); config_.version=GBB_API_VERSION;
         config_.log=log; config_.log_context=context;
+        SetSwingPhysicsService(swingPhysics);
     }
     bool Ensure() {
         if (stopped_) { reason="client_shutdown"; return false; }
@@ -100,6 +120,12 @@ public:
         HMODULE pinned{};
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&Load),&pinned)) { reason="client_pin_failed"; return false; }
+        if (hasSwingPhysicsService_) {
+            if (auto setSwing=reinterpret_cast<GbbSetSwingPhysicsServiceFn>(
+                    GetProcAddress(module_,"GakuBurstBridge_SetSwingPhysicsService"))) {
+                SetSwingPhysicsApi(setSwing,&swingPhysicsService_);
+            }
+        }
         if (ConfigureApi(next,&config_)!=GBB_OK) { reason="companion_configure_failed"; return false; }
         api_=next;
         supportsSceneForceFilter_=GetProcAddress(module_,"GakuBurstBridge_SupportsSceneForceFilter")!=nullptr;
