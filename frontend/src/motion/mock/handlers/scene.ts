@@ -53,6 +53,14 @@ export function createSceneHandlers(ctx: MockHandlerContext): MockHandlerMap {
         dataUri: hit ? MOCK_COVER_PNG : null,
       } satisfies ActorPortraitResult
     },
+    'formation.hideUnbound': ({ value }) => {
+      ctx.requireCapability('formation.hideUnbound')
+      if (typeof value !== 'boolean') throw new BridgeError('invalid_params', 'expected boolean value')
+      ctx.requireAllowed()
+      state.formation = { ...state.formation, hideUnboundPhotographyActors: value }
+      ctx.emitFormation()
+      return {}
+    },
     'formation.selectSlot': (p) => {
       ctx.requireCapability('formation.selectSlot')
       const idx = p.slotIndex

@@ -138,6 +138,18 @@ export function createMotionFormationSlice(ctx: StoreContext): SliceBundle<Retur
         return promise
       },
 
+      setHideUnbound: async (value: boolean): Promise<void> => {
+        try {
+          await ctx.client().request('formation.hideUnbound', { value })
+          ctx.set({
+            formation: { ...ctx.getState().formation, hideUnboundPhotographyActors: value },
+            actionError: null,
+          })
+        } catch (error) {
+          ctx.reportActionError(error)
+        }
+      },
+
       selectFormationSlot: async (slotIndex: number): Promise<void> => {
         try {
           await ctx.client().request('formation.selectSlot', { slotIndex })

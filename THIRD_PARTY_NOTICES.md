@@ -76,3 +76,12 @@ Build-time CSS/tooling and test dependencies (`tailwindcss`, `tailwindcss-animat
 `@testing-library/jest-dom`, `@testing-library/user-event`, `@types/*`) are
 listed in `frontend/package.json` / `frontend/package-lock.json`; `node_modules`
 and source maps are excluded from `GakuMotion.UI` and release packages.
+
+## Photography renderer visibility
+
+Adapted from [54yq / WILD_BLANK's GakuMotion fork](https://github.com/54yq/GakuMotion),
+local 5.0.13 revision 83fe53e643cbc1e5bc51944b1e4bc345006a1aa6,
+src/GkModelRendererMask.hpp and src/GkActorModelVisibility.hpp.
+Copyright (c) 2026 GakuMotion Contributors, MIT (full text in root LICENSE).
+src/plugin/GkPhotographyMask.inl uses the upstream formation registry and
+scene handles and only changes Renderer.forceRenderingOff. No assets are included.

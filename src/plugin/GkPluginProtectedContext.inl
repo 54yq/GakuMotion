@@ -125,6 +125,7 @@
 		const bool physicsClean = RestoreSecondaryPhysics();
 		g_capturePhysicsUnconfirmed |= !physicsClean;
 		ClearSecondaryPhysics();
+		ModelRendererMask::RestoreAll();
 		RevokeStudio();
 		core.RevokeInjection();
 		NativeAudio::Release(GakuMotion::bgm::ReleaseReason::PolicyInactive);
@@ -164,7 +165,8 @@
 			g_voiceLease.GetSnapshot().ownsMutation || g_voiceLease.GetSnapshot().recoveryPending ||
 			g_seLease.GetSnapshot().ownsMutation || g_seLease.GetSnapshot().recoveryPending;
 		const bool studioModified = StudioLighting::HasObjects() || StudioVideo::HasObjects();
-		const bool studioClean = RevokeStudio();
+		const bool masksClean = ModelRendererMask::RestoreAll();
+		const bool studioClean = RevokeStudio() && masksClean;
 		core.SuspendForCapture();
 		auto& report = core.captureRestoreReport;
 		using GakuMotion::capture::RestoreState;
@@ -222,7 +224,8 @@
 		}
 		const bool stageDisabled = core.stageManager.SetInjectionEnabled(false);
 		const bool orphanStagesClean = StageLoader::EnsureNoOrphanedStages();
-		const bool studioClean = RevokeStudio();
+		const bool masksClean = ModelRendererMask::RestoreAll();
+		const bool studioClean = RevokeStudio() && masksClean;
 		if (!stageDisabled || !orphanStagesClean || !studioClean)
 			core.captureRestoreReport.stage = GakuMotion::capture::RestoreState::Unconfirmed;
 		ApplyCaptureFailureInjection(core.captureRestoreReport);

@@ -178,6 +178,10 @@ namespace StageInteropHarness
 			Check(visual.abiVersion == 1 && visual.structSize == sizeof(visual) &&
 				visual.request && visual.isReleased, "visual handoff ABI v1");
 			Check(visual.request(1) && !visual.isReleased(), "request waits for restoration");
+			core.restorePhotographyMasks = [] { return false; };
+			Check(!StageInterop::SyncBackgroundOwnership(core, false) && !visual.isReleased(),
+				"unconfirmed renderer recovery blocks Actors");
+			core.restorePhotographyMasks = nullptr;
 			core.stageManager.stageLoadRequested = true;
 			Check(!StageInterop::SyncBackgroundOwnership(core, false) && !visual.isReleased(),
 				"pending stage load blocks handoff");
@@ -363,6 +367,23 @@ namespace StageInteropHarness
 
 		// Slot without track is excluded in formation mode
 		core.formationTracks.erase(core.formation.slots[1].actorToken);
+		Check(core.HasMotionBinding(core.formation.slots[0].actorToken) &&
+			!core.HasMotionBinding(core.formation.slots[1].actorToken) &&
+			core.HasMotionBinding(core.formation.slots[2].actorToken), "only the untracked slot may be masked");
+		Check(core.ShouldMaskPhotographyActors(true) && !core.ShouldMaskPhotographyActors(false),
+			"photography only, enabled by default");
+		core.hideUnboundPhotographyActors = false;
+		Check(!core.ShouldMaskPhotographyActors(true), "opt-out restores actors");
+		core.hideUnboundPhotographyActors = true;
+		GakuMotion::VisualHandoff::Request(1);
+		Check(!core.ShouldMaskPhotographyActors(true), "Actors request suspends masking");
+		GakuMotion::VisualHandoff::Request(0);
+		const auto previousPlayback = player.state;
+		player.state = GakuMotion::PlaybackState::Stopped;
+		Check(!core.ShouldMaskPhotographyActors(true), "stop restores actors");
+		player.state = GakuMotion::PlaybackState::Paused;
+		Check(core.ShouldMaskPhotographyActors(true), "pause keeps the mask");
+		player.state = previousPlayback;
 		Check(StageInterop::ReadMotionPose(&pose) &&
 			pose.ownsActorPose == 1u &&
 			pose.drivingActorCount == 2u &&

@@ -87,6 +87,7 @@ export const DEFAULT_STAGE_FORMATION: StageFormation = {
   verified: false,
   isGroupSong: false,
   trackPositionCount: 1,
+  hideUnboundPhotographyActors: true,
   slotCount: 1,
   selectedSlotIndex: 0,
   revision: 1,

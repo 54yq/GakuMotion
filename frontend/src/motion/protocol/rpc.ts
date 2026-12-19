@@ -75,6 +75,7 @@ export interface MotionMethods {
   'library.openFolder': { params: void; result: Record<string, never> }
   'actors.selectTarget': { params: { token: number; epoch: number }; result: Record<string, never> }
   'actors.getPortrait': { params: { character?: string; token?: number }; result: ActorPortraitResult }
+  'formation.hideUnbound': { params: { value: boolean }; result: Record<string, never> }
   'formation.selectSlot': { params: { slotIndex: number }; result: Record<string, never> }
   'formation.swapSlots': { params: { fromSlotIndex: number; toSlotIndex: number }; result: Record<string, never> }
   'formation.setSlotOffset': {

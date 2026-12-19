@@ -159,7 +159,7 @@ namespace GakuMotion::webpanel
 		"clock.setRunMode", "clock.configure",
 		"audioEffect.set",
 		"actors.selectTarget", "actors.getPortrait",
-		"formation.selectSlot", "formation.swapSlots", "formation.setSlotOffset",
+		"formation.hideUnbound", "formation.selectSlot", "formation.swapSlots", "formation.setSlotOffset",
 		"formation.resetSlotOffset", "formation.saveSlotOffset", "formation.setSlotSource",
 		"facial.setWeights", "facial.save",
 		"position.set", "position.save",

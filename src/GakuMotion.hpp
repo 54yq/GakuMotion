@@ -74,6 +74,30 @@ namespace GakuMotion
 
 		MotionPlayer player;
 		StageFormation formation;
+		bool hideUnboundPhotographyActors = true;
+		bool (*restorePhotographyMasks)() = nullptr;
+
+		bool HasMotionBinding(uint64_t token)
+		{
+			void* actor = sceneActorRegistry.Resolve(token, sceneActorRegistry.Epoch());
+			if (!actor) return false;
+			if (!formation.active || formationTracks.empty())
+				return actor == player.controller.targetActor && player.clip.total_frames;
+			if (formation.actorEpoch != sceneActorRegistry.Epoch()) return false;
+			const auto track = formationTracks.find(token);
+			return track != formationTracks.end() && track->second &&
+				(track->second->clip.total_frames || player.clip.total_frames) &&
+				std::any_of(formation.slots.begin(), formation.slots.end(),
+					[token](const auto& slot) { return slot.occupied && slot.actorToken == token; });
+		}
+
+		bool ShouldMaskPhotographyActors(bool photography)
+		{
+			return photography && hideUnboundPhotographyActors && KnownActorCount() > 1 &&
+				player.state != PlaybackState::Stopped && InjectionAllowed() &&
+				!captureSuspended && !ensembleRestoreUnconfirmed && !VisualHandoff::Requested() &&
+				injectionPolicy.Read().captureDepth == 0;
+		}
 		std::unordered_map<uint64_t, std::unique_ptr<MotionPlayer>> formationTracks;
 		std::unordered_map<uint64_t, ActorCustomization> actorCustomizations;
 		std::unordered_map<uint64_t, std::shared_ptr<const RestPoseBaseline>> actorRestBaselines;

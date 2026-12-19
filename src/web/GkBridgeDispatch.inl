@@ -250,6 +250,16 @@ namespace GakuMotion::webpanel
 		if (method == "actors.getPortrait") return ActorsGetPortrait(params);
 
 		// Formation ---------------------------------------------------------
+		if (method == "formation.hideUnbound")
+		{
+			bool value = false;
+			if (!BoolParam(params, "value", value)) return CmdResult::Err("invalid_params", "expected boolean value");
+			std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
+			if (const auto guard = MutationGuardLocked(); !guard.ok) return guard;
+			core_.hideUnboundPhotographyActors = value;
+			forceDomainRefresh_.store(true, std::memory_order_release);
+			return CmdResult::Ok();
+		}
 		if (method == "formation.selectSlot") return FormationSelectSlot(params);
 		if (method == "formation.swapSlots") return FormationSwapSlots(params);
 		if (method == "formation.setSlotOffset") return FormationSetSlotOffset(params);

@@ -177,6 +177,7 @@ export interface StageFormation {
   verified: boolean
   isGroupSong: boolean
   trackPositionCount: number
+  hideUnboundPhotographyActors?: boolean
   slotCount: number
   selectedSlotIndex: number
   revision: number

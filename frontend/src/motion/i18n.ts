@@ -406,6 +406,7 @@ const ZH_CN = {
   // Motion Page
   'motion.title': '动作设置',
   'motion.formationTitle': '舞台站位与角色编排',
+  'motion.hideUnbound': '隐藏未接管角色（仅摄影）',
   'motion.slotCount': '{count} 个站位',
   'motion.noLoadedTitle': '尚未加载动作素材',
   'motion.dirPrefix': '目录：',
@@ -1176,6 +1177,7 @@ const ZH_TW: Record<I18nKey, string> = {
 
   'motion.title': '動作設定',
   'motion.formationTitle': '舞台站位與角色編排',
+  'motion.hideUnbound': '隱藏未接管角色（僅攝影）',
   'motion.slotCount': '{count} 個站位',
   'motion.noLoadedTitle': '尚未載入動作素材',
   'motion.dirPrefix': '目錄：',
@@ -1937,6 +1939,7 @@ const EN: Record<I18nKey, string> = {
 
   'motion.title': 'Motion settings',
   'motion.formationTitle': 'Stage formation',
+  'motion.hideUnbound': 'Hide unbound actors (Photography only)',
   'motion.slotCount': '{count} slots',
   'motion.noLoadedTitle': 'No motion loaded',
   'motion.dirPrefix': 'Dir: ',
@@ -2698,6 +2701,7 @@ const JA: Record<I18nKey, string> = {
 
   'motion.title': 'モーション設定',
   'motion.formationTitle': 'フォーメーション',
+  'motion.hideUnbound': '未割り当てのキャラを非表示（撮影のみ）',
   'motion.slotCount': '{count} ポジション',
   'motion.noLoadedTitle': 'モーション未読込',
   'motion.dirPrefix': 'フォルダ：',

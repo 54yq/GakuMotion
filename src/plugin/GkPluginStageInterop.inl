@@ -109,6 +109,7 @@ namespace StageInterop
 			if (!requested)
 			{
 				if (core.injectionPolicy.Read().captureDepth != 0 || StageLoader::orphanedStages.Pending() ||
+					(core.restorePhotographyMasks && !core.restorePhotographyMasks()) ||
 					!core.stageManager.SyncExternalBackgroundOwnership(true)) return false;
 				return visual::state.compare_exchange_strong(ticket, ticket | visual::Released);
 			}

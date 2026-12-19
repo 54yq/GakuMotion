@@ -60,6 +60,7 @@ export const PHASE2_METHODS: MotionMethodName[] = [
   'drop.poll',
   'drop.peek',
   'actors.getPortrait',
+  'formation.hideUnbound',
   'formation.selectSlot',
   'formation.swapSlots',
   'formation.setSlotOffset',

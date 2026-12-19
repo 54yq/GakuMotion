@@ -8,6 +8,7 @@ import {
   RiSave3Fill,
   RiUserUnfollowLine,
 } from '@remixicon/react'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -102,6 +103,15 @@ export function MotionPage() {
         bodyClassName="px-3.5 pb-3 pt-1"
       >
         <ActorSlotStrip />
+        {supports('formation.hideUnbound') && (
+          <Label className="mt-2 flex items-center gap-2">
+            <Checkbox
+              checked={formation.hideUnboundPhotographyActors ?? true}
+              onCheckedChange={(value) => void motionStore.setHideUnbound(value === true)}
+            />
+            {t(lang, 'motion.hideUnbound')}
+          </Label>
+        )}
       </PropertySection>
 
       {/* Compact Active Track Strip */}

@@ -248,6 +248,15 @@ describe('SettingsPage', () => {
 })
 
 describe('MotionPage', () => {
+  it('toggles photography visibility in the formation panel', async () => {
+    render(<MotionPage />)
+    const toggle = screen.getByRole('checkbox', { name: /隐藏未接管角色/ })
+    expect(toggle).toBeChecked()
+    await userEvent.setup().click(toggle)
+    await waitFor(() => expect(motionStore.getState().formation.hideUnboundPhotographyActors).toBe(false))
+    expect(toggle).not.toBeChecked()
+  })
+
   it('renders ActorSlotStrip, expands BoneSection, and labels phase1 unsupported badges', async () => {
     bridge.close()
     bridge = new MotionMockBridgeClient({ capabilityProfile: 'phase1' })
