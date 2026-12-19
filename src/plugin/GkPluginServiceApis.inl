@@ -921,9 +921,9 @@ void MotionTick(void*, float)
 			phase = "refresh-actors";
 			RefreshSceneActors(core);
 			phase = "reconcile-physics";
-			ReconcileEnsemblePhysicsSlots(core);
 			g_releaseGraph=ActorGraphRuntime::Release;
 			GakuMotion::nativeGraphInput=ActorGraphRuntime::Published;
+			ReconcileEnsemblePhysicsSlots(core);
 			ActorGraphRuntime::Tick(core);
 			phase = "tick-studio";
 			TickStudio(core);

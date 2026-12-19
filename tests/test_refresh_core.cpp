@@ -3584,6 +3584,10 @@ int main(int argc, char** argv)
   core.StartCameraImport(creq);
   Check(core.cameraNotice == "文件夹引用不支持此操作" && !core.cameraImportBusy,
         "StartCameraImport writes cameraNotice when rejecting externalFolder");
+  std::string coverThumb, coverErr;
+  Check(!core.SetTrackCover(ext.name, true, "", coverThumb, coverErr) &&
+        coverErr == "文件夹引用不支持此操作",
+        "SetTrackCover rejects externalFolder");
   LibraryScanSnapshot snap{};
   snap.result.status = MotionLibraryScanStatus::Complete;
   snap.refreshedFolders = true;
@@ -3605,9 +3609,22 @@ int main(int argc, char** argv)
   Check(core.config.lastChangeLog.find("forearm_slots:0->1") != std::string::npos,
         "forearm_slots resize logged in lastChangeLog");
   WriteTextFile(cfgFile, R"({"forearm_slots":[{"wrist_share":0.5,"axis_degrees":15}]})");
+  LibraryScanSnapshot noVerSnap{};
+  noVerSnap.result.status = MotionLibraryScanStatus::Complete;
+  noVerSnap.refreshedFolders = true;
+  noVerSnap.scannedFolders = core.config.motionFolders;
+  noVerSnap.folders.compiled.push_back(ext);
+  Check(core.ApplyLibrarySnapshot(std::move(noVerSnap)),
+        "ApplyLibrarySnapshot handles missing version entries without throwing");
   Check(core.config.Reload(), "reload updated forearm_slots config");
   Check(core.config.lastChangeLog.find("forearm_slots:updated(1)") != std::string::npos,
         "forearm_slots value change logged in lastChangeLog");
+  WriteTextFile(cfgFile, R"({"leg_rest_basis":false,"eye_pose_relative_gain":true})");
+  Check(core.config.Reload() && core.config.legRestBasis == 0 && core.config.eyePoseRelativeGain == 1,
+        "leg_rest_basis false must not disable eye_pose_relative_gain");
+  WriteTextFile(cfgFile, R"({"leg_rest_basis":true,"eye_pose_relative_gain":false})");
+  Check(core.config.Reload() && core.config.legRestBasis == 1 && core.config.eyePoseRelativeGain == 0,
+        "eye_pose_relative_gain parses independently from leg_rest_basis");
   std::filesystem::remove_all(tempRoot, ec);
  }
  }

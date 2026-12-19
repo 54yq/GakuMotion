@@ -247,6 +247,9 @@ namespace GakuMotion
 		if (const jsonlite::Value* v = root.Find("leg_rest_basis"))
 		{
 			legRestBasis = v->AsBool(false) ? 1 : 0;
+		}
+		if (const jsonlite::Value* v = root.Find("eye_pose_relative_gain"))
+		{
 			eyePoseRelativeGain = v->AsBool(true) ? 1 : 0;
 		}
 		if (const jsonlite::Value* v = root.Find("use_rest_rotations"))

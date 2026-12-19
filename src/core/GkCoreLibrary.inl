@@ -62,6 +62,11 @@ namespace GakuMotion
 			outError = "Motion key not found: " + key;
 			return false;
 		}
+		if (motions[index].externalFolder)
+		{
+			outError = "文件夹引用不支持此操作";
+			return false;
+		}
 		const std::filesystem::path trackDir = MotionPathFromUtf8(motions[index].dir);
 		std::string savedFile;
 		if (!ApplyTrackCoverToDirectory(trackDir, clear, coverDataUri, savedFile, outError))
@@ -257,18 +262,22 @@ namespace GakuMotion
 				linkedMotions = std::move(snapshot.folders.compiled);
 				linkedVersions.clear();
 				for (const auto& entry : linkedMotions)
-					linkedVersions.emplace(entry.name, snapshot.versions.at(entry.name));
+				{
+					const auto itVer = snapshot.versions.find(entry.name);
+					linkedVersions.emplace(entry.name, itVer != snapshot.versions.end() ? itVer->second : MotionFileVersion{});
+				}
 				queuedRoots = config.motionFolders;
 				folderQueue.clear();
 				for (auto& item : snapshot.folders.files) folderQueue.push_back(std::move(item));
 			}
 		}
-        for (const auto& entry:linkedMotions)
-            if (FindPlaylistIndex(found,entry.name)<0)
-            {
-                found.push_back(entry);
-                snapshot.versions.emplace(entry.name,linkedVersions.at(entry.name));
-            }
+		for (const auto& entry : linkedMotions)
+			if (FindPlaylistIndex(found, entry.name) < 0)
+			{
+				found.push_back(entry);
+				const auto itVer = linkedVersions.find(entry.name);
+				snapshot.versions.emplace(entry.name, itVer != linkedVersions.end() ? itVer->second : MotionFileVersion{});
+			}
 		const bool complete = snapshot.result.Complete();
 		if (!complete)
 		{

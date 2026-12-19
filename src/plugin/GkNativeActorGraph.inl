@@ -118,6 +118,7 @@ struct NativeActorGraph
     bool owned{}, originalRigChanged{};
     alignas(16) Handle suspendedOriginal{};
     bool originalSuspended{}, restoredRunningOriginal{};
+    unsigned releaseFailures{};
     double nextCheck{};
     const char* reason{};
 
@@ -197,7 +198,17 @@ struct NativeActorGraph
         // graph. Use only the versioned graph handle, never the old player.
         if (originalSuspended) {
             unsigned char valid{};
-            if (!LiveIndependentGraphProbe::Read(clock.valid, suspendedOriginal.data(), valid)) return false;
+            if (!LiveIndependentGraphProbe::Read(clock.valid, suspendedOriginal.data(), valid)) {
+                if (++releaseFailures >= 3) {
+                    if (g_hostContext.logWarn)
+                        g_hostContext.logWarn("[GakuMotion][ActorGraph] abandoning suspended original graph after %u unreadable handle checks", releaseFailures);
+                    suspendedOriginal = {};
+                    originalSuspended = false;
+                    releaseFailures = 0;
+                    return true;
+                }
+                return false;
+            }
             if (valid) {
                 int gameTime = 1;
                 void* args[]{&gameTime};
@@ -207,13 +218,24 @@ struct NativeActorGraph
                             LiveIndependentGraphProbe::Read(clock.playing,suspendedOriginal.data(),playing);
                     },
                     [&]{return Invoke(clock.setMode,suspendedOriginal.data(),args);},
-                    [&]{return Invoke(clock.play,suspendedOriginal.data());})) return false;
+                    [&]{return Invoke(clock.play,suspendedOriginal.data());})) {
+                    if (++releaseFailures >= 3) {
+                        if (g_hostContext.logWarn)
+                            g_hostContext.logWarn("[GakuMotion][ActorGraph] abandoning suspended original graph after %u failed restore attempts", releaseFailures);
+                        suspendedOriginal = {};
+                        originalSuspended = false;
+                        releaseFailures = 0;
+                        return true;
+                    }
+                    return false;
+                }
             }
             if (g_hostContext.logInfo)
                 g_hostContext.logInfo("[GakuMotion][IndependentActorGraph] original_valid=%d release_complete=1",int(valid));
             restoredRunningOriginal = valid != 0;
             suspendedOriginal = {};
             originalSuspended = false;
+            releaseFailures = 0;
         }
         return true;
     }
@@ -564,6 +586,7 @@ inline void Published(const GbbFrame& packet,const GbbStatus& status) {
     if (ok && (starting || lease.seek!=core.player.SeekCount())) {
         lease.seek=core.player.SeekCount();
         ok=ResetMotionSkin(actor,packet.animator);
+        if (!ok) graph.reason="reset_dynamic_skin_failed";
     }
     if (!ok) {
         lease.disabled=true;
