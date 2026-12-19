@@ -255,6 +255,9 @@ describe('MotionPage', () => {
     await userEvent.setup().click(toggle)
     await waitFor(() => expect(motionStore.getState().formation.hideUnboundPhotographyActors).toBe(false))
     expect(toggle).not.toBeChecked()
+    const formation = motionStore.getState().formation
+    act(() => bridge.push('formation.changed', { ...formation, revision: formation.revision + 1 }))
+    expect(toggle).not.toBeChecked()
   })
 
   it('renders ActorSlotStrip, expands BoneSection, and labels phase1 unsupported badges', async () => {
