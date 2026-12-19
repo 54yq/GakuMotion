@@ -94,6 +94,15 @@ namespace GakuMotion
 			playlistNotice = "正在导入，请等待完成";
 			return;
 		}
+		if (!request.editKey.empty())
+		{
+			const int editIdx = FindPlaylistIndex(motions, request.editKey);
+			if (editIdx >= 0 && motions[editIdx].externalFolder)
+			{
+				playlistNotice = "文件夹引用不支持此操作";
+				return;
+			}
+		}
 		if (request.rebakeLibrary)
 		{
 			libraryRebakeActive = true;
@@ -143,7 +152,6 @@ namespace GakuMotion
 				pendingImportCover = {};
 				return;
 			}
-		if (motions[idx].externalFolder) { playlistNotice = "文件夹引用不支持此操作"; return; }
 			request.editDir = motions[idx].dir;
 			const bool editingActiveTrack =
 				(loadedMotionKey == request.editKey ||
@@ -226,7 +234,7 @@ namespace GakuMotion
 			cameraNotice = "镜头导入服务未就绪";
 			return;
 		}
-		if (motions[index].externalFolder) { playlistNotice = "文件夹引用不支持此操作"; return; }
+		if (motions[index].externalFolder) { cameraNotice = "文件夹引用不支持此操作"; return; }
 		request.motionDirectory = motions[index].dir;
 		request.log = logsRoot + "/camera_import.log";
 		cameraImportDirectory = request.motionDirectory;

@@ -1,5 +1,6 @@
 #pragma once
 #include "GakuBurstBridge.h"
+#include <cstdio>
 #include <cstring>
 #include "GkIdolController.hpp"
 
@@ -41,10 +42,14 @@ namespace GakuMotion {
     struct NativeSwingRenderHistory {
         GbbFrame previous{};
         uint64_t generation{};
+        uint64_t alignedCount{};
+        uint64_t skippedCount{};
         void Clear() { previous.bone_count=0; }
         bool Present(const GbbFrame& packet, const GbbStatus& status, const IdolController& ctrl) {
             const bool aligned=previous.bone_count && generation==status.generation &&
                 AlignNativeSwingRenderPose(previous, packet, status, ctrl);
+            if (aligned) ++alignedCount;
+            else ++skippedCount;
             previous=packet;
             generation=status.generation;
             return aligned;

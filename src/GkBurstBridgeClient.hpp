@@ -322,7 +322,18 @@ namespace GakuMotion
 					reason = "native_pending_stale";
 					return false;
 				}
-				if (alignPose && result == GBB_OK) renderHistory_.Present(packet, status, ctrl);
+				if (alignPose && result == GBB_OK)
+				{
+					if (renderHistory_.Present(packet, status, ctrl) && config_.log &&
+						(renderHistory_.alignedCount == 1 || (renderHistory_.alignedCount % 300) == 0))
+					{
+						char msg[128]{};
+						std::snprintf(msg, sizeof(msg), "[SwingAlign] solo aligned=%llu skipped=%llu frame=%d",
+							static_cast<unsigned long long>(renderHistory_.alignedCount),
+							static_cast<unsigned long long>(renderHistory_.skippedCount), frame);
+						config_.log(config_.log_context, 0, msg);
+					}
+				}
                 else renderHistory_.Clear();
                 reason = "native";
 				return true;

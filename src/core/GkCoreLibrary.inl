@@ -240,21 +240,29 @@ namespace GakuMotion
 		const std::string current = !loadedMotionKey.empty() ? loadedMotionKey :
 			(CurrentMotion() ? CurrentMotion()->name : "");
 		auto found = std::move(snapshot.result.motions);
-        if (snapshot.refreshedFolders)
-        {
-            if (snapshot.scannedFolders!=config.motionFolders || !snapshot.folders.error.empty())
-            {
-                libraryNotice = snapshot.folders.error.empty() ? "目录已变化，请重新刷新" : snapshot.folders.error;
-                return false;
-            }
-            linkedMotions=std::move(snapshot.folders.compiled);
-            linkedVersions.clear();
-            for (const auto& entry:linkedMotions)
-                linkedVersions.emplace(entry.name,snapshot.versions.at(entry.name));
-            queuedRoots=config.motionFolders;
-            folderQueue.clear();
-            for (auto& item:snapshot.folders.files) folderQueue.push_back(std::move(item));
-        }
+		std::string folderWarning;
+		if (snapshot.refreshedFolders)
+		{
+			if (snapshot.scannedFolders != config.motionFolders)
+			{
+				folderWarning = "外部目录已变化，请重新刷新";
+				if (queuedRoots != config.motionFolders) folderQueue.clear();
+			}
+			else if (!snapshot.folders.error.empty())
+			{
+				folderWarning = snapshot.folders.error;
+			}
+			else
+			{
+				linkedMotions = std::move(snapshot.folders.compiled);
+				linkedVersions.clear();
+				for (const auto& entry : linkedMotions)
+					linkedVersions.emplace(entry.name, snapshot.versions.at(entry.name));
+				queuedRoots = config.motionFolders;
+				folderQueue.clear();
+				for (auto& item : snapshot.folders.files) folderQueue.push_back(std::move(item));
+			}
+		}
         for (const auto& entry:linkedMotions)
             if (FindPlaylistIndex(found,entry.name)<0)
             {
@@ -301,6 +309,8 @@ namespace GakuMotion
 			: "曲库已是最新";
 		if (!snapshot.result.warnings.empty())
 			libraryNotice += detail::FormatMsg("；%zu 项扫描提示：", snapshot.result.warnings.size()) + snapshot.result.warnings.front();
+		if (!folderWarning.empty())
+			libraryNotice += "；外部目录提示：" + folderWarning;
 		return true;
 	}
 

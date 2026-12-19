@@ -206,7 +206,16 @@ public:
             if (static_cast<int64_t>(frame)-slot.status.source_frame>4 || now-slot.matched>std::chrono::milliseconds(100)) {
                 slot.reason="native_pending_stale"; return false;
             }
-            if (alignPose && result==GBB_OK) slot.renderHistory.Present(packet,slot.status,ctrl);
+            if (alignPose && result==GBB_OK) {
+                if (slot.renderHistory.Present(packet,slot.status,ctrl) && config_.log &&
+                    (slot.renderHistory.alignedCount==1 || (slot.renderHistory.alignedCount%300)==0)) {
+                    char msg[128]{};
+                    std::snprintf(msg,sizeof(msg),"[SwingAlign] slot=%zu aligned=%llu skipped=%llu frame=%d",
+                        index,static_cast<unsigned long long>(slot.renderHistory.alignedCount),
+                        static_cast<unsigned long long>(slot.renderHistory.skippedCount),frame);
+                    config_.log(config_.log_context,0,msg);
+                }
+            }
             else slot.renderHistory.Clear();
             slot.reason="native"; return true;
         }

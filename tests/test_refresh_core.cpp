@@ -3555,6 +3555,61 @@ int main(int argc, char** argv)
  Check(FolderCacheKey("a")!=FolderCacheKey("b"),"distinct paths");
  Check(ScanFolderMotions({}).files.empty(),"disabled by default");
  Check(FolderIsWithin(MotionPathFromUtf8("D:/motions/clip"),"D:/motions"),"exclude managed library");
+ {
+  const auto tempRoot = std::filesystem::temp_directory_path() / "gm_linked_hardening_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tempRoot, ec);
+  std::filesystem::create_directories(tempRoot, ec);
+  Core core;
+  core.motionsRoot = MotionPathToUtf8(tempRoot);
+  core.fnStartImport = [](const MotionImportRequest&, std::string&) { return true; };
+  core.fnPollImport = [](std::string&) { return 0; };
+  core.fnStartCameraImport = [](const CameraImportRequest&, std::string&) { return true; };
+  core.fnPollCameraImport = [](std::string&) { return 0; };
+  MotionEntry ext{};
+  ext.name = "external_folder_deadbeef";
+  ext.dir = MotionPathToUtf8(tempRoot / "ext");
+  ext.externalFolder = true;
+  core.motions.push_back(ext);
+  const auto genBefore = core.libraryMutationGeneration;
+  MotionImportRequest req{};
+  req.editKey = ext.name;
+  core.StartImport(req);
+  Check(!core.importProgress.active && core.pendingImportEditKey.empty() &&
+        core.libraryMutationGeneration == genBefore &&
+        core.playlistNotice == "文件夹引用不支持此操作",
+        "StartImport rejects externalFolder before wedging importProgress");
+  CameraImportRequest creq{};
+  creq.motionKey = ext.name;
+  core.StartCameraImport(creq);
+  Check(core.cameraNotice == "文件夹引用不支持此操作" && !core.cameraImportBusy,
+        "StartCameraImport writes cameraNotice when rejecting externalFolder");
+  LibraryScanSnapshot snap{};
+  snap.result.status = MotionLibraryScanStatus::Complete;
+  snap.refreshedFolders = true;
+  snap.scannedFolders = core.config.motionFolders;
+  snap.folders.error = "部分文件夹无法访问";
+  MotionEntry mainEntry{};
+  mainEntry.name = "main_track";
+  mainEntry.dir = MotionPathToUtf8(tempRoot / "main_track");
+  snap.result.motions.push_back(mainEntry);
+  Check(core.ApplyLibrarySnapshot(std::move(snap)),
+        "folder scan error must not block main library refresh");
+  Check(FindPlaylistIndex(core.motions, "main_track") >= 0 &&
+        core.libraryNotice.find("部分文件夹无法访问") != std::string::npos,
+        "main library updated and folder warning preserved");
+  const auto cfgFile = tempRoot / "control.json";
+  core.config.path = MotionPathToUtf8(cfgFile);
+  WriteTextFile(cfgFile, R"({"forearm_slots":[{"wrist_share":0.25,"axis_degrees":15}]})");
+  Check(core.config.Reload(), "reload forearm_slots config");
+  Check(core.config.lastChangeLog.find("forearm_slots:0->1") != std::string::npos,
+        "forearm_slots resize logged in lastChangeLog");
+  WriteTextFile(cfgFile, R"({"forearm_slots":[{"wrist_share":0.5,"axis_degrees":15}]})");
+  Check(core.config.Reload(), "reload updated forearm_slots config");
+  Check(core.config.lastChangeLog.find("forearm_slots:updated(1)") != std::string::npos,
+        "forearm_slots value change logged in lastChangeLog");
+  std::filesystem::remove_all(tempRoot, ec);
+ }
  }
  TestGroupSongLibrary();
  TestNativeAudioSettingsPersistence();

@@ -17,6 +17,7 @@ namespace GakuMotion
 
 		// ---- 变更检测快照 ----
 		const std::string prevMotion = selectedMotion;
+		const auto prevForearmSlots = forearmSlots;
 		const int prevGaze = gazeMode;
 		const int prevDesktop = desktopLookAtEnabled;
 		const float prevEye = eyeWeight;
@@ -468,6 +469,29 @@ namespace GakuMotion
 		AppendChange(log, "overrides.enabled", prevOverrides, overridesEnabled);
 		AppendChange(log, "overrides.global_file", prevGlobalFile, overrideGlobalFile);
 		AppendChange(log, "overrides.motion_file", prevMotionFile, overrideMotionFile);
+		{
+			bool forearmChanged = prevForearmSlots.size() != forearmSlots.size();
+			if (!forearmChanged)
+			{
+				for (size_t i = 0; i < forearmSlots.size(); ++i)
+				{
+					if (prevForearmSlots[i].share != forearmSlots[i].share ||
+						prevForearmSlots[i].degrees != forearmSlots[i].degrees)
+					{
+						forearmChanged = true;
+						break;
+					}
+				}
+			}
+			if (forearmChanged)
+			{
+				if (!log.empty()) log += " | ";
+				if (prevForearmSlots.size() != forearmSlots.size())
+					log += "forearm_slots:" + std::to_string(prevForearmSlots.size()) + "->" + std::to_string(forearmSlots.size());
+				else
+					log += "forearm_slots:updated(" + std::to_string(forearmSlots.size()) + ")";
+			}
+		}
 		AppendChange(log, "playback_speed_multiplier", prevPlaybackSpeed, playbackSpeedMultiplier);
 		if (seqReported)
 		{
