@@ -1,3 +1,4 @@
+#include "GkVisualHandoff.hpp"
 // Exercise the production resource-name detour at its IL2CPP/host boundary.
 // A redirected string is not evidence that a scene finished loading.
 #include "GakuPlugin.h"
@@ -269,6 +270,12 @@ namespace StageRuntimeHarness
                 "worker/unready/disabled calls avoid managed refresh while current owner is read on the Unity thread");
             Check(GakuMotion::stage_load::receipt.target.empty(), "denied request cannot create a stage receipt");
         }
+        Reset();
+        GakuMotion::VisualHandoff::Request(1);
+        void* forwarded = seam::GetEnvAssetId(background, 7, &methodToken);
+        Check(NativePreserved(background, 7, &methodToken, forwarded) && refreshCalls == 0,
+            "Actors request suppresses Motion replacement immediately");
+        GakuMotion::VisualHandoff::Request(0);
         Reset();
         StageInterop::externalBackgroundOwned = true;
         void* result = seam::GetEnvAssetId(background, 7, &methodToken);

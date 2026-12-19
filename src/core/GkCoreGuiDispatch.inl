@@ -21,6 +21,11 @@ namespace GakuMotion
 			}
 			// This command stores a future Photography-load preference only.
 			// It never touches Unity, playback or the current background.
+			if (VisualHandoff::Requested() &&
+				(cmd.action == GuiAction::StageLoadReplacement || cmd.action == GuiAction::StageSettings ||
+				 cmd.action == GuiAction::StagePreset || cmd.action == GuiAction::ToggleStageCandidate ||
+				 cmd.action == GuiAction::MountCustomStage || cmd.action == GuiAction::RestoreCameraSkybox))
+				continue;
 			if (cmd.action == GuiAction::StageLoadReplacement)
 			{
 				SetStageLoadReplacement(cmd.key);

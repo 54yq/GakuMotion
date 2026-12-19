@@ -290,6 +290,7 @@ void MotionShutdown(void*)
 		g_hostContext.logWarn("[GakuMotion][ActorGraph] shutdown release skipped (no off-thread game call)");
 	}
 	GakuMotion::capture::Shutdown();
+	GakuMotion::VisualHandoff::Request(0);
 	StageLoadOverride::Shutdown();
 	StageInterop::photographyOwner = {};
 	core.fnQueryStagePlacementAnchor = nullptr;

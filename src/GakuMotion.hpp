@@ -1,4 +1,5 @@
 #pragma once
+#include "GkVisualHandoff.hpp"
 
 #include "GkMotionData.hpp"
 #include "GkLog.hpp"

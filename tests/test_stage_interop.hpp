@@ -155,9 +155,12 @@ namespace StageInteropHarness
 		{
 			struct RegisteredPose { bool seen{false}; GakuStageMotionPoseV1 table{}; };
 			static RegisteredPose s_regPose;
+			static GakuMotion::VisualHandoff::ServiceV1 visual{};
 			s_regPose = {};
 			GakuMotion::host::api.hostContext = &s_regPose;
 			GakuMotion::host::api.registerService = [](void* ctx, const char* name, uint32_t size, const void* table) -> GakuStatus {
+				if (name && std::string_view(name) == "gakumotion.visual-handoff" && size == sizeof(visual) && table)
+					visual = *static_cast<const GakuMotion::VisualHandoff::ServiceV1*>(table);
 				if (ctx && name && std::string_view(name) == kGakuStageMotionPoseService &&
 					size == sizeof(GakuStageMotionPoseV1) && table)
 				{
@@ -172,6 +175,21 @@ namespace StageInteropHarness
 				s_regPose.table.structSize == sizeof(GakuStageMotionPoseV1) &&
 				s_regPose.table.read == StageInterop::ReadMotionPose,
 				"PublishMotionInput registers gakumotion.stage-pose/v1");
+			Check(visual.abiVersion == 1 && visual.structSize == sizeof(visual) &&
+				visual.request && visual.isReleased, "visual handoff ABI v1");
+			Check(visual.request(1) && !visual.isReleased(), "request waits for restoration");
+			core.stageManager.stageLoadRequested = true;
+			Check(!StageInterop::SyncBackgroundOwnership(core, false) && !visual.isReleased(),
+				"pending stage load blocks handoff");
+			core.stageManager.stageLoadRequested = false;
+			Check(StageInterop::SyncBackgroundOwnership(core, false) && visual.isReleased() &&
+				core.stageManager.ExternalBackgroundOwned(), "Actors receives restored background");
+			Check(visual.request(1) && visual.isReleased() && !StageInterop::SyncBackgroundOwnership(core, true),
+				"repeated request retains ownership and excludes another writer");
+			Check(visual.request(0) && !visual.isReleased() && visual.request(1) && !visual.isReleased(),
+				"re-request cannot reuse an acknowledgement");
+			Check(visual.request(0) && StageInterop::SyncBackgroundOwnership(core, false) &&
+				!core.stageManager.ExternalBackgroundOwned(), "Motion resumes after return");
 			GakuMotion::host::api = savedHostApi;
 		}
 

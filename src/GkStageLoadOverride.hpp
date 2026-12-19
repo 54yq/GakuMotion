@@ -3,6 +3,7 @@
 // Included in the plugin's private namespace after SceneOwnerRuntime.
 // Rewrite a Photography resource-name result BEFORE native bundle/scene load.
 // Native asynchronous tasks, cancellation and scene ownership are untouched.
+#include "GkVisualHandoff.hpp"
 namespace StageLoadOverride
 {
     using GetEnvFn = void* (*)(void*, int, const void*);
@@ -58,7 +59,7 @@ namespace StageLoadOverride
     {
         if (!enabled.load(std::memory_order_acquire) ||
             !g_runtimeReady.load(std::memory_order_acquire) || !ProtectionOnUnityThread() ||
-            StageInterop::OwnsPhotographyBackground()) return false;
+            GakuMotion::VisualHandoff::Requested() || StageInterop::OwnsPhotographyBackground()) return false;
         RefreshProtectedContext(true);
         return g_activeSceneVerified &&
             GakuMotion::stage_load::receipt.Context(SceneOwnerRuntime::cachedActiveScene,

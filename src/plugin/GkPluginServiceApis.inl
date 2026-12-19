@@ -914,7 +914,8 @@ void MotionTick(void*, float)
 			const bool requested = StageInterop::OwnsPhotographyBackground();
 			const bool ownershipChanged = requested != core.stageManager.ExternalBackgroundOwned();
 			RefreshProtectedContext(ownershipChanged && requested);
-			if (ownershipChanged) StageInterop::SyncBackgroundOwnership(core, requested);
+			if (ownershipChanged || GakuMotion::VisualHandoff::Requested())
+				StageInterop::SyncBackgroundOwnership(core, requested);
 			core.RefreshStagePlacementAnchor();
 			phase = "photography-probe";
 			TickPhotographyEnsemble(core, g_faceUnityFrame ? g_faceUnityFrame() : -1);

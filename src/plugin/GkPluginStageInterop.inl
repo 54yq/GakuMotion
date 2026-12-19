@@ -98,7 +98,21 @@ namespace StageInterop
 	// The caller holds the Motion state lock and runs on the Unity thread.
 	bool SyncBackgroundOwnership(GakuMotion::Core& core, bool requested)
 	{
+		namespace visual = GakuMotion::VisualHandoff;
 		const bool wasExternal = core.stageManager.ExternalBackgroundOwned();
+		auto ticket = visual::state.load();
+		if (ticket & visual::Pending)
+		{
+			// A Stage reader must never return the background to Motion
+			// while Actors holds it. Do not grant two writers at once.
+			if (ticket & visual::Released) return !requested;
+			if (!requested)
+			{
+				if (core.injectionPolicy.Read().captureDepth != 0 || StageLoader::orphanedStages.Pending() ||
+					!core.stageManager.SyncExternalBackgroundOwnership(true)) return false;
+				return visual::state.compare_exchange_strong(ticket, ticket | visual::Released);
+			}
+		}
 		if (requested)
 		{
 			const auto& activeName = SceneOwnerRuntime::cachedActiveScene;
@@ -322,6 +336,14 @@ namespace StageInterop
 		const auto poseStatus = host.registerService(
 			host.hostContext, kGakuStageMotionPoseService, sizeof(poseService), &poseService);
 		if (poseStatus != GAKU_OK) return poseStatus;
+		const GakuMotion::VisualHandoff::ServiceV1 visuals{
+			1u, sizeof(GakuMotion::VisualHandoff::ServiceV1),
+			GakuMotion::VisualHandoff::Request, GakuMotion::VisualHandoff::IsReleased
+		};
+		const auto visualStatus = host.registerService(
+			host.hostContext, GakuMotion::VisualHandoff::ServiceName, sizeof(visuals), &visuals);
+		if (visualStatus != GAKU_OK)
+			GakuMotion::host::Warn("[GakuMotion] visual handoff unavailable: %d", visualStatus);
 		const GakuMotion::CameraHandoffServiceV1 cameraHandoff{
 			GakuMotion::kCameraHandoffVersion, sizeof(GakuMotion::CameraHandoffServiceV1),
 			GakuMotion::StageCameraHandoff::Request, GakuMotion::StageCameraHandoff::IsReleased
