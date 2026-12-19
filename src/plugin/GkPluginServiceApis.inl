@@ -684,6 +684,7 @@ GakuStatus PublishActorReleaseApi()
 		}};
 	return GakuMotion::host::api.registerService(GakuMotion::host::api.hostContext,
 		GAKU_MOTION_ACTOR_RELEASE_SERVICE, sizeof(service), &service);
+}
 
 GakuStatus PublishActorRosterApi()
 {
