@@ -72,6 +72,7 @@ private:
     }
     bool Fail(size_t index,std::string why) {
         auto& slot=slots_[index];
+        slot.renderHistory.Clear();
         if (slot.token && api_.clear_context) ClearApi(api_,slot.token,0);
         slot.faulted=true; slot.reason=std::move(why); slot.status.state=GBB_STATE_FAULTED;
         slot.status.injection_fault=1; return false;
@@ -147,8 +148,10 @@ public:
             GbbStatus initial{}; initial.size=sizeof(initial); initial.version=GBB_API_VERSION;
             if (Status(api_,slot.token,&initial)!=GBB_OK || initial.size!=sizeof(initial) || initial.version!=GBB_API_VERSION ||
                 !initial.generation || initial.actor || initial.sequence || initial.writes || initial.injected || initial.injection_fault ||
-                initial.state==GBB_STATE_SHUTDOWN || initial.state==GBB_STATE_FAULTED)
+                initial.state==GBB_STATE_SHUTDOWN || initial.state==GBB_STATE_FAULTED) {
+                slot.outstanding=true;
                 return Fail(index,"context_lifetime_unconfirmed");
+            }
             slot.generation=initial.generation; slot.minimumFrame=frame;
         }
         if (!binding.cachedAnimator || !ctrl.fnGetLocalRotation || !ctrl.fnGetLocalPosition) {

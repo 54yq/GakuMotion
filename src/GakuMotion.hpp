@@ -204,6 +204,7 @@ namespace GakuMotion
         std::map<std::string, MotionFileVersion> linkedVersions;
         std::vector<std::string> queuedRoots;
         std::deque<FolderMotionCandidate> folderQueue;
+        bool pendingImportFromQueue{false};
 		uint64_t libraryScanGeneration{0};
 		std::string playlistPath;
 		std::string initialPositionPath;

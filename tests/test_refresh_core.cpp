@@ -3625,6 +3625,42 @@ int main(int argc, char** argv)
   WriteTextFile(cfgFile, R"({"leg_rest_basis":true,"eye_pose_relative_gain":false})");
   Check(core.config.Reload() && core.config.legRestBasis == 1 && core.config.eyePoseRelativeGain == 0,
         "eye_pose_relative_gain parses independently from leg_rest_basis");
+  {
+   static std::vector<std::string> startedTitles;
+   static int pollResult = 0;
+   startedTitles.clear();
+   pollResult = 0;
+   core.fnStartImport = [](const MotionImportRequest& r, std::string&) {
+    startedTitles.push_back(r.title);
+    pollResult = 0;
+    return true;
+   };
+   core.fnPollImportProgress = nullptr;
+   core.fnPollImport = [](std::string& out) {
+    if (pollResult > 0) out = "ok";
+    return pollResult;
+   };
+   core.player.fnCanPlay = [] { return true; };
+   core.player.state = PlaybackState::Stopped;
+   core.queuedRoots = core.config.motionFolders;
+   core.folderQueue.push_back({"C:/fake/a.vmd", "folder_a", "", ""});
+   core.folderQueue.push_back({"C:/fake/b.vmd", "folder_b", "", ""});
+   core.PollLibraryRefresh();
+   Check(startedTitles.size() == 1 && startedTitles[0] == "folder_a" && core.pendingImportFromQueue,
+         "first queued VMD starts and sets pendingImportFromQueue");
+   pollResult = 1;
+   core.PollImport();
+   Check(!core.pendingImportFromQueue && core.player.state == PlaybackState::Stopped,
+         "queued import keeps player Stopped instead of entering Preview");
+   core.PollLibraryRefresh();
+   Check(startedTitles.size() == 2 && startedTitles[1] == "folder_b" && core.folderQueue.empty(),
+         "second queued VMD drains without stalling in Preview");
+   pollResult = 1;
+   core.PollImport();
+   core.fnStartImport = nullptr;
+   core.fnPollImport = nullptr;
+   core.player.fnCanPlay = nullptr;
+  }
   std::filesystem::remove_all(tempRoot, ec);
  }
  }

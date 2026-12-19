@@ -145,6 +145,7 @@ namespace GakuMotion
 
 		bool Fail(const char* detail)
 		{
+			renderHistory_.Clear();
 			if (!faulted_ && api_.clear) ClearGuarded(api_, 0);
 			faulted_ = true;
 			reason = detail;

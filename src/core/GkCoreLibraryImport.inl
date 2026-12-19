@@ -193,6 +193,7 @@ namespace GakuMotion
 			pendingImportEditKey.clear();
 			pendingImportExistingKeys.clear();
 			pendingImportCover = {};
+			pendingImportFromQueue = false;
 		}
 		else if (request.rebakeLibrary)
 		{

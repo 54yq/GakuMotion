@@ -103,13 +103,15 @@ namespace GakuMotion
 		{
 			const auto& entry = *it;
 			if (entry.path().filename() == LibraryDelete::LegacyTrashDirectoryName) continue;
-			if (!entry.is_directory(ec)) continue;
+			if (!entry.is_directory(ec)) { ec.clear(); continue; }
 			const auto utf8Name = entry.path().filename().u8string();
 			std::string name(utf8Name.begin(), utf8Name.end());
 			if (pendingImportExistingKeys.count(name)) continue;
 			for (const char* candidate : {"motion.gkclip", "motion.gk_world_dump", "motion.gkmotion"})
 			{
-				if (std::filesystem::exists(entry.path() / candidate, ec))
+				const bool hasFile = std::filesystem::exists(entry.path() / candidate, ec);
+				if (ec) { ec.clear(); continue; }
+				if (hasFile)
 				{
 					if (!found.empty()) return {};
 					found = MotionPathToUtf8(entry.path());
@@ -203,7 +205,7 @@ namespace GakuMotion
 					}
 					lastImportedKey = importedKey;
 
-					if (isNewImport && !importedKey.empty() && player.state != PlaybackState::Playing)
+					if (isNewImport && !pendingImportFromQueue && !importedKey.empty() && player.state != PlaybackState::Playing)
 					{
 						const int idx = FindPlaylistIndex(motions, importedKey);
 						if (idx >= 0) SelectMotionByIndex(idx, false, /*forcePreview=*/true);
@@ -223,6 +225,7 @@ namespace GakuMotion
 				pendingImportEditKey.clear();
 				pendingImportExistingKeys.clear();
 				pendingImportCover = {};
+				pendingImportFromQueue = false;
 				playlistNotice = result;
 			}
 		}
@@ -364,6 +367,7 @@ namespace GakuMotion
                 request.audio=file.audio;
                 request.cameraVmd=file.camera;
                 StartImport(std::move(request));
+                if (importBusy) pendingImportFromQueue = true;
             }
         }
 		if (!libraryScan.valid() || libraryScan.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
