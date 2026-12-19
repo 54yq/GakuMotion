@@ -195,6 +195,10 @@ namespace GakuMotion
 		std::map<std::string, MotionFileVersion> libraryVersions;
 		bool loadedSourceMissing{false}, loadedSourceChanged{false};
 		std::future<LibraryScanSnapshot> libraryScan;
+        std::vector<MotionEntry> linkedMotions;
+        std::map<std::string, MotionFileVersion> linkedVersions;
+        std::vector<std::string> queuedRoots;
+        std::deque<FolderMotionCandidate> folderQueue;
 		uint64_t libraryScanGeneration{0};
 		std::string playlistPath;
 		std::string initialPositionPath;
