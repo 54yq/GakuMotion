@@ -2434,6 +2434,13 @@ static void TestSecondaryPhysicsConfig()
 	Check(core.config.secondaryPhysicsBackend == 2, "native is the default backend");
 	Check(core.config.beforeQuartzExperiment && core.config.independentActorGraph && !core.config.sleeveMuscleDiagnostics,
 	      "generated template internalizes BeforeQuartz and enables independentActorGraph on native while keeping reader diagnostics off");
+	Check(!core.config.photographySwingRenderAlignment, "photography alignment is opt-in");
+	WriteTextFile(file, R"({"secondary_physics":{"photography_swing_render_alignment":true}})");
+	core.config.Reload();
+	Check(core.config.photographySwingRenderAlignment, "explicit alignment opt-in");
+	WriteTextFile(file, R"({"secondary_physics":{"photography_swing_render_alignment":1}})");
+	core.config.Reload();
+	Check(!core.config.photographySwingRenderAlignment, "invalid alignment option resets to off");
 	Check(RuntimeConfig::DefaultTemplate().find("before_quartz_experiment") == std::string::npos,
 	      "generated template omits obsolete before_quartz_experiment toggle");
 	WriteTextFile(file, R"({"secondary_physics":{"independent_actor_graph":false}})");

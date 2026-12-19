@@ -114,6 +114,7 @@ namespace GakuMotion
 		int secondaryPhysicsBackend{2}; // 0=off, 1=fallback, 2=native
 		bool beforeQuartzExperiment{true}; // Internalized always-on for native injection.
 		bool independentActorGraph{true};
+		bool photographySwingRenderAlignment{false};
 		bool sleeveMuscleDiagnostics{false}; // Bounded read-only native-reader samples.
 		int overridesEnabled{-1}; // 三态
 		int auxMode{-1}; // 三态：辅助骨驱动模式 0=normal 1=silence 2=identity 3=replay

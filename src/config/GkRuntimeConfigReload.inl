@@ -28,6 +28,7 @@ namespace GakuMotion
 		const int prevPhysicsBackend = secondaryPhysicsBackend;
 		const bool prevBeforeQuartz = beforeQuartzExperiment;
 		const bool prevIndependentActorGraph = independentActorGraph;
+		const bool prevAlignment = photographySwingRenderAlignment;
 		const bool prevSleeveDiagnostics = sleeveMuscleDiagnostics;
 		const int prevRest = useRestRotations;
 		const int prevOverrides = overridesEnabled;
@@ -283,6 +284,8 @@ namespace GakuMotion
 		independentActorGraph = true;
 		if (const auto* v = root.FindPath("secondary_physics.independent_actor_graph"); v && v->IsBool())
 			independentActorGraph = v->boolValue;
+		const auto* alignment = root.FindPath("secondary_physics.photography_swing_render_alignment");
+		photographySwingRenderAlignment = alignment && alignment->IsBool() && alignment->boolValue;
 		sleeveMuscleDiagnostics = false;
 		if (const auto* v = root.FindPath("secondary_physics.sleeve_muscle_diagnostics"); v && v->IsBool())
 			sleeveMuscleDiagnostics = v->boolValue;
@@ -456,6 +459,8 @@ namespace GakuMotion
 		AppendChange(log, "secondary_physics.before_quartz_experiment", prevBeforeQuartz, beforeQuartzExperiment);
 		AppendChange(log, "secondary_physics.independent_actor_graph", prevIndependentActorGraph,
 		             independentActorGraph);
+		AppendChange(log, "secondary_physics.photography_swing_render_alignment", prevAlignment,
+		             photographySwingRenderAlignment);
 		AppendChange(log, "secondary_physics.sleeve_muscle_diagnostics", prevSleeveDiagnostics, sleeveMuscleDiagnostics);
 		AppendChange(log, "use_rest_rotations", prevRest, useRestRotations);
 		AppendChange(log, "aux.mode", prevAuxMode, auxMode);
