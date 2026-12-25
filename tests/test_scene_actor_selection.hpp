@@ -15,6 +15,13 @@ static void TestSceneActorSelection()
 		GakuActorsPresetName("krnh | GakuActors[x] | preset:错误").empty() &&
 		GakuActorsPresetName("普通角色").empty(), "preset names are read only from valid actor markers");
 	StageCastCallbacks callbacks;
+	Check(ExternalActorLabel("External_ 姓名_A_2_-102",-102) == "姓名_A_2" &&
+		ExternalActorLabel("External_同名_102",102) == "同名" &&
+		ExternalActorLabel("External_同名_102",103).empty() &&
+		ExternalActorLabel("External_a/b_-1",-1).empty() &&
+		ExternalActorLabel("External_   _1",1).empty() &&
+		ExternalActorLabel("External_bad\n_1",1).empty(), "Stage and Actors labels retain underscores and match the signed instance");
+	Check(ActorNamePrefix("中文名", 8) == "中文", "ABI label limit never splits a UTF-8 character");
 	SceneActorEntry stampA{}, stampB{};
 	stampA.token = 11;
 	stampB.token = 12;
@@ -68,6 +75,47 @@ static void TestSceneActorSelection()
 		snapshot.abiVersion == GAKU_MOTION_ACTOR_VERSION, "the selected actor service represents an empty scene");
 	void* a = reinterpret_cast<void*>(0x7100);
 	void* b = reinterpret_cast<void*>(0x7200);
+	for (auto state : {PlaybackState::Preview, PlaybackState::Playing, PlaybackState::Paused, PlaybackState::Stopped})
+	{
+		auto game = std::make_unique<Core>();
+		int ids[8]{};
+		std::vector<SceneActorObservation> cast;
+		for (int i = 0; i < 4; ++i) cast.push_back({&ids[i], -101-i, "amao"});
+		game->PublishGameSceneActors(cast);
+		game->player.state = state;
+		game->SetSlotOffset(0, {2,3,4}, 37);
+		game->SelectSlot(2);
+		auto& fm = game->formation;
+		const auto first = fm.slots[0].actorToken;
+		const auto target = game->player.controller.targetActor;
+		static void* pending;
+		game->fnEnsembleActorEligible = [](void* actor){return actor != pending;};
+		for (int i = 4; i < 8; ++i)
+		{
+			pending = &ids[i];
+			cast.push_back({pending,-101-i,"amao"});
+			game->PublishGameSceneActors(cast);
+			Check(fm.slotCount == i && !game->AdmitStableActor(pending, ""), "first scan sees but cannot admit the new actor");
+			pending = nullptr;
+			const auto rev = fm.revision;
+			const auto label = "External_外部_同名_" + std::to_string(-101-i);
+			Check(!game->AdmitStableActor(&ids[i], label) && fm.slotCount == i+1 &&
+				fm.slots[i].shortName == "外部_同名" && fm.slots[i].displayName == "外部_同名" &&
+				fm.slots[i].actorInstanceId == -101-i && fm.revision == rev+1 &&
+				!game->TrackForSlot(i), "late actor admitted without census, duplicate names stay independent and unbound");
+			game->AdmitStableActor(&ids[i], label);
+			Check(fm.revision == rev+1 && fm.slots[0].actorToken == first && fm.selectedSlotIndex == 2 &&
+				fm.slots[0].offset.x == 2 && fm.slots[0].offset.y == 3 && fm.slots[0].offset.z == 4 &&
+				fm.slots[0].yawDegrees == 37 && game->player.controller.targetActor == target &&
+				game->player.state == state, "admission preserves selection, target, placement and playback");
+		}
+		game->AdmitStableActor(&ids[3], "External_新名字_-104");
+		game->SetControlActive(true);
+		GakuMotionActorSnapshot selected{};
+		Check(game->ReadSelectedActor(sizeof(selected), &selected) == GAKU_OK &&
+			std::string(selected.displayName) == "新名字" && fm.slots[0].shortName == "新名字",
+			"external label replaces host alias in selected service and existing slot");
+	}
 	core.PublishSceneActors({{a, 101, "hski"}, {b, 102, "ttmr"}, {a, 101, "hski"}});
 	{
 		auto game = std::make_unique<Core>();

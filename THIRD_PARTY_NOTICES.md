@@ -97,6 +97,15 @@ The independent x64 status layout references only the service ABI of
 [54yq/GakuStage](https://github.com/54yq/GakuStage) caab7a6,
 include/GakuStageApi.h (AGPL-3.0). No Stage implementation or binary is bundled.
 
+## Photography scene actor labels
+
+Motion independently reads the signed instance suffix written by
+[54yq/GakuActors](https://github.com/54yq/GakuActors) (local baseline
+ee4d5e1, src/NativeStaticFbx.inl) and follows the label convention used by
+[54yq/GakuStage](https://github.com/54yq/GakuStage) (bf8df69,
+frontend/stage-characters.js). Format reference only. No implementation,
+assets or binaries from either project are included for this feature.
+
 ## Live player interaction reference
 
 The transport interaction in frontend/src/motion/components/LiveClock.tsx and

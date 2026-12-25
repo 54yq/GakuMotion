@@ -491,6 +491,17 @@ static void TestEnsembleRuntime(const std::string& repoRoot)
         Check(core.TrackForSlot(3) == origTrack3 && core.formation.slots[3].occupied &&
             core.formation.slots[3].actorToken == token3,
             "surviving extra actor keeps its track across transient epoch-bump probe miss");
+        const auto oldPosition = Position(&actors5[3].hips);
+        const auto oldTime = origTrack3->currentTime;
+        const auto oldSource = core.formation.slots[3].sourceSlotIndex;
+        s_probeMode = 2;
+        Check(!core.AdmitStableActor(&actors5[4], "External_测试_804") &&
+            core.formation.slots[4].actorInstanceId == 804 && !core.TrackForSlot(4) &&
+            core.TrackForSlot(3) == origTrack3 && origTrack3->currentTime == oldTime &&
+            core.formation.slots[3].sourceSlotIndex == oldSource &&
+            EnsembleNear(Position(&actors5[3].hips), oldPosition),
+            "late stability fills group vacancy without reloading, seeking or moving a bound actor");
+        s_probeMode = 1;
 
         // Now simulate prolonged (>5 misses) forced eviction + re-addition even if Hips remained shifted on disk/scene,
         // then switch Solo -> Group back and verify no double-shift occurs.

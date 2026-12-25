@@ -173,12 +173,14 @@ static bool RefreshSceneActors(GakuMotion::Core& core, bool force = false, void*
 				std::string character = identity.character;
 				if (character.empty()) character = GakuMotion::DetectIdolCharacterCode(faceName);
 				const auto actorName = HelperGetActorName(actor);
+				const auto external = GakuMotion::ExternalActorLabel(actorName, id);
 				const auto presetName = GakuMotion::GakuActorsPresetName(actorName);
-				if (character.empty()) character = GakuMotion::DetectIdolCharacterCode(
+				if (external.empty() && character.empty()) character = GakuMotion::DetectIdolCharacterCode(
 					presetName.empty() ? actorName : actorName.substr(0, actorName.find(" | GakuActors[")));
 				if (!includeInactive && !character.empty()) g_portraitCache.EnqueueIfUncached(character);
 				out.push_back({actor, id, std::move(character), identity.displayName,
 					GakuMotion::facial_fit::StripCloneSuffix(std::move(faceName)), presetName});
+				if (!external.empty()) GakuMotion::ApplyExternalActorLabel(out.back(), external);
 			}
 		}
 		return true;
@@ -281,12 +283,17 @@ static void TickPhotographyEnsemble(GakuMotion::Core& core, int nativeFrame, voi
 {
 	const bool probeEnabled = core.InjectionAllowed();
 	PhotographyEnsembleProbe::SetEnabled(probeEnabled);
-	if (nativeFrame > 0 && probeEnabled) PhotographyEnsembleProbe::Tick(static_cast<uint64_t>(nativeFrame), callbackActor);
+	bool newlyStable = false;
+	if (nativeFrame > 0 && probeEnabled) PhotographyEnsembleProbe::Tick(static_cast<uint64_t>(nativeFrame), callbackActor, &newlyStable);
 	else if (!probeEnabled) PhotographyEnsembleProbe::Tick(0);
 	const auto& observed = PhotographyEnsembleProbe::CurrentFrame();
 	core.formation.available = nativeFrame > 0 && PhotographyEnsembleProbe::Eligible() &&
 		PhotographyEnsembleProbe::resolved && observed.available && observed.number == static_cast<uint64_t>(nativeFrame);
 	core.formation.verified = core.formation.available && PhotographyEnsembleProbe::ReadyForInjection();
+	if (newlyStable && core.formation.available && callbackActor &&
+		g_sceneOwner.AllowedContext() == GakuMotion::injection::Context::Photography &&
+		core.AdmitStableActor(callbackActor, HelperGetActorName(callbackActor)))
+		RefreshSceneActors(core, true, callbackActor);
 	if (core.formation.active && !probeEnabled && HasEnsemblePhysics())
 	{
 		ClearSecondaryPhysics(true);

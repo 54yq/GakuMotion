@@ -31,6 +31,31 @@ namespace GakuMotion
 		for(unsigned char c:label)if(c<32)return {};
 		return label;
 	}
+	// Actors names the GameObject External_<label>_<signed controller ID>.
+	// As in Stage, underscores inside the label are significant.
+	inline std::string ExternalActorLabel(const std::string& name, int instance)
+	{
+		if (!instance || !name.starts_with("External_")) return {};
+		const auto suffix = "_" + std::to_string(instance);
+		if (!name.ends_with(suffix) || name.size() <= 9 + suffix.size()) return {};
+		auto label = name.substr(9, name.size() - 9 - suffix.size());
+		for (unsigned char c : label) if (c < 32 || c == '/' || c == '\\' || c == 127) return {};
+		label.erase(0, label.find_first_not_of(' '));
+		label.erase(label.find_last_not_of(' ') + 1);
+		return label;
+	}
+	inline std::string ActorNamePrefix(const std::string& name, size_t limit)
+	{
+		if (name.size() <= limit) return name;
+		while (limit && (static_cast<unsigned char>(name[limit]) & 0xc0) == 0x80) --limit;
+		return name.substr(0, limit);
+	}
+	inline void ApplyExternalActorLabel(SceneActorObservation& item, const std::string& label)
+	{
+		// Keep the host face and character code for fitting, never for the external label.
+		item.presetName = item.displayName = ActorNamePrefix(label, 95);
+		item.shortName = ActorNamePrefix(label, 47);
+	}
 	struct SceneActorEntry : SceneActorObservation { uint64_t token{0}; };
 	struct GuiSceneActor
 	{
@@ -150,6 +175,16 @@ namespace GakuMotion
 	public:
 		uint64_t Epoch() const { return epoch_; }
 		const auto& Entries() const { return entries_; }
+		const SceneActorEntry* RefreshExternalLabel(void* actor, const std::string& name)
+		{
+			for (auto& item : entries_) if (item.actor == actor)
+			{
+				const auto label = ExternalActorLabel(name, item.instanceId);
+				if (!label.empty()) ApplyExternalActorLabel(item, label);
+				return &item;
+			}
+			return nullptr;
+		}
 		void Clear() { entries_.clear(); ++epoch_; }
 		const SceneActorEntry* Find(void* actor) const
 		{

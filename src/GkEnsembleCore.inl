@@ -922,6 +922,71 @@
 					SwapActorIdentity(slots[j-1], slots[j]);
 		}
 
+		static void SetSlotIdentity(StageSlotState& slot, const SceneActorEntry& item)
+		{
+			slot.occupied = true;
+			slot.actorToken = item.token;
+			slot.actorInstanceId = item.instanceId;
+			slot.character = item.character;
+			slot.displayName = ResolveSceneActorDisplayName(item);
+			slot.shortName = ResolveSceneActorShortName(item);
+		}
+
+		void AppendFormationSlot(const MotionEntry* motion)
+		{
+			StageSlotState next;
+			const int i = static_cast<int>(formation.slots.size());
+			next.slotIndex = next.sourceSlotIndex = i;
+			next.isOverflow = formation.isGroupSong && i >= formation.trackPositionCount;
+			next.offset = ComputeDefaultSlotOffset(motion, i, savedSlot0InitialOffset, formation.slots);
+			next.yawDegrees = ComputeDefaultSlotYaw(motion, i);
+			formation.slots.push_back(std::move(next));
+		}
+
+		bool AutomaticLineup() const
+		{
+			return formation.newestFirst && !formation.manualOrder && player.state == PlaybackState::Stopped &&
+				formationTracks.empty() && trackChoices.empty() &&
+				std::none_of(formation.slots.begin(), formation.slots.end(), [](const auto& s) { return s.placementDirty; });
+		}
+
+		// Called only on a fresh callback's stability edge. Never visit other Unity
+		// objects here: Stage can have sleeping actors, and this can run mid-frame.
+		bool AdmitStableActor(void* actor, const std::string& name)
+		{
+			if (!actor || formation.actorEpoch != sceneActorRegistry.Epoch() ||
+				!sceneActorRegistry.Find(actor) || !fnEnsembleActorEligible || !fnEnsembleActorEligible(actor) ||
+				(player.controller.fnCanDriveActor && !player.controller.fnCanDriveActor(actor))) return false;
+			const auto* item = sceneActorRegistry.RefreshExternalLabel(actor, name);
+			if (!item) return false;
+			slotProbeMissStreak.erase(item->token);
+			const int index = formation.FindSlotIndexByToken(item->token);
+			if (index >= 0)
+			{
+				auto& slot = formation.slots[index];
+				if (slot.actorInstanceId == item->instanceId &&
+					(slot.displayName != ResolveSceneActorDisplayName(*item) || slot.shortName != ResolveSceneActorShortName(*item)))
+				{
+					SetSlotIdentity(slot, *item);
+					++formation.revision;
+				}
+				return false;
+			}
+			// Solo handoff and the unedited idle lineup need a fresh census before
+			// touching existing controllers. Active formations only fill a vacancy.
+			if (!formation.active || AutomaticLineup()) return true;
+			const auto* motion = CurrentMotion();
+			size_t i = 0;
+			while (i < formation.slots.size() && formation.slots[i].occupied) ++i;
+			if (i == formation.slots.size()) AppendFormationSlot(motion);
+			formation.slotCount = static_cast<int>(formation.slots.size());
+			auto& slot = formation.slots[i];
+			SetSlotIdentity(slot, *item);
+			EnsureActorCustomizationInitialized(slot, motion);
+			++formation.revision;
+			return false;
+		}
+
 		// Called from PublishSceneActors when scene actors arrive, depart, or reuse addresses.
 		void SyncFormationWithRoster()
 		{
@@ -1046,6 +1111,7 @@
 				const auto found = eligibleByToken.find(slot.actorToken);
 				const bool stillValid = (found != eligibleByToken.end()) &&
 					(found->second.instanceId == slot.actorInstanceId);
+				if (stillValid) SetSlotIdentity(slot, found->second);
 				if (!stillValid)
 				{
 					if (auto trIt = formationTracks.find(slot.actorToken); trIt != formationTracks.end())
@@ -1131,14 +1197,7 @@
 				const int oldCount = static_cast<int>(formation.slots.size());
 				for (int i = oldCount; i < formation.slotCount; ++i)
 				{
-					StageSlotState next;
-					next.slotIndex = i;
-					next.isOverflow = formation.isGroupSong ? (i >= formation.trackPositionCount) : false;
-					next.sourceSlotIndex = i;
-					next.offset = ComputeDefaultSlotOffset(motion, i, savedSlot0InitialOffset, formation.slots);
-					next.yawDegrees = ComputeDefaultSlotYaw(motion, i);
-					next.placementDirty = false;
-					formation.slots.push_back(std::move(next));
+					AppendFormationSlot(motion);
 				}
 			}
 			else if (static_cast<int>(formation.slots.size()) > formation.slotCount)
@@ -1159,12 +1218,7 @@
 				{
 					if (!slot.occupied)
 					{
-						slot.occupied = true;
-						slot.actorToken = item.token;
-						slot.actorInstanceId = item.instanceId;
-						slot.character = item.character;
-						slot.displayName = ResolveSceneActorDisplayName(item);
-						slot.shortName = ResolveSceneActorShortName(item);
+						SetSlotIdentity(slot, item);
 						assignedTokens.insert(item.token);
 						break;
 					}
@@ -1173,7 +1227,8 @@
 
 			// Actors may arrive one at a time. Tokens survive Unity census reshuffles.
 			if (eligible.empty()) formation.manualOrder = false;
-			if (formation.newestFirst && !formation.manualOrder && player.state == PlaybackState::Stopped)
+			const bool automatic = AutomaticLineup();
+			if (automatic)
 			{
 				SortAutomaticSlots();
 				const auto& slots = formation.slots;
@@ -1226,7 +1281,7 @@
 			if (formation.active)
 			{
 				UpdateFormationDuration();
-				if ((formation.newestFirst && !formation.manualOrder && player.state == PlaybackState::Stopped) ||
+				if (automatic ||
 					!player.controller.targetActor || !sceneActorRegistry.Find(player.controller.targetActor))
 				{
 					if (void* primary = formationAnchorActor ? formationAnchorActor : (!eligible.empty() ? eligible.front().actor : nullptr))

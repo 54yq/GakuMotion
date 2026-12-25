@@ -56,20 +56,23 @@ namespace GakuMotion::photography_ensemble_probe
         }
     public:
         void Reset() { entries_.clear(); }
-        void Observe(const ExtraActorSample& sample)
+        // Only the transition needs to notify formation, never steady-state frames.
+        bool Observe(const ExtraActorSample& sample)
         {
-            if (!sample.actor || !sample.frame) return;
+            if (!sample.actor || !sample.frame) return false;
             for (auto& entry : entries_) if (entry.sample.actor == sample.actor)
             {
+                const bool wasStable = entry.stable;
                 if (sample.frame == entry.sample.frame)
                 {
                     if (!SameIdentity(entry.sample, sample)) entry.stable = false;
                 }
                 else entry.stable = sample.frame == entry.sample.frame + 1 && SameIdentity(entry.sample, sample);
                 entry.sample = sample;
-                return;
+                return !wasStable && entry.stable;
             }
             entries_.push_back({sample, false});
+            return false;
         }
         bool Eligible(const ExtraActorSample& sample) const
         {

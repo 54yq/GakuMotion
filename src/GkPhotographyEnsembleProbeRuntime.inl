@@ -276,7 +276,7 @@ namespace PhotographyEnsembleProbe
             }
         }
     }
-    inline void Tick(uint64_t number, void* callbackActor = nullptr)
+    inline void Tick(uint64_t number, void* callbackActor = nullptr, bool* newlyStable = nullptr)
     {
         if (!Eligible())
         {
@@ -320,7 +320,8 @@ namespace PhotographyEnsembleProbe
         if (!officialActor)
         {
             policy::ExtraActorSample extra;
-            if (SampleExtraActor(callbackActor, number, extra)) extraActors.Observe(extra);
+            if (SampleExtraActor(callbackActor, number, extra) && extraActors.Observe(extra) && newlyStable)
+                *newlyStable = true;
         }
         for (auto& slot : frame.slots)
             if (slot.actor == reinterpret_cast<uintptr_t>(callbackActor))
