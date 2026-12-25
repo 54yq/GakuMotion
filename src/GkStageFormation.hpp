@@ -12,6 +12,8 @@
 
 namespace GakuMotion
 {
+	inline constexpr float ActorOffsetLimitMeters = 256.0f;
+
 	// =============================================================================
 	// StageFormation — Unified multi-actor slot assignment and customization model
 	// =============================================================================

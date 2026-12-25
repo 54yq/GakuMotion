@@ -1,3 +1,5 @@
+export const ACTOR_OFFSET_LIMIT_METERS = 256
+
 export function deepEqual(left: unknown, right: unknown): boolean {
   if (left === right) return true
   if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) return false

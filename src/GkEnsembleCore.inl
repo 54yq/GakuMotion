@@ -1415,9 +1415,9 @@
 			}
 			auto& slot = formation.slots[static_cast<size_t>(slotIndex)];
 			slot.offset = {
-				std::clamp(offset.x, -256.0f, 256.0f),
-				std::clamp(offset.y, -256.0f, 256.0f),
-				std::clamp(offset.z, -256.0f, 256.0f)
+				std::clamp(offset.x, -ActorOffsetLimitMeters, ActorOffsetLimitMeters),
+				std::clamp(offset.y, -ActorOffsetLimitMeters, ActorOffsetLimitMeters),
+				std::clamp(offset.z, -ActorOffsetLimitMeters, ActorOffsetLimitMeters)
 			};
 			slot.yawDegrees = std::remainder(yawDegrees, 360.0f);
 			slot.placementDirty = true;

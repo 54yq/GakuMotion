@@ -4,7 +4,7 @@ import {
   type CameraSettings,
   type MotionStateSnapshot,
 } from '../../protocol'
-import { clamp } from '../../utils'
+import { ACTOR_OFFSET_LIMIT_METERS, clamp } from '../../utils'
 import type { MockHandlerContext, MockHandlerMap } from '../context'
 import { MOCK_COVER_PNG, MOCK_KNOWN_IDOL_CODES, buildMockFormation } from '../seed'
 
@@ -307,16 +307,13 @@ export function createSceneHandlers(ctx: MockHandlerContext): MockHandlerMap {
         idx >= state.formation.slots.length ||
         typeof x !== 'number' ||
         !Number.isFinite(x) ||
-        x < -10 ||
-        x > 10 ||
+        Math.abs(x) > ACTOR_OFFSET_LIMIT_METERS ||
         typeof y !== 'number' ||
         !Number.isFinite(y) ||
-        y < -10 ||
-        y > 10 ||
+        Math.abs(y) > ACTOR_OFFSET_LIMIT_METERS ||
         typeof z !== 'number' ||
         !Number.isFinite(z) ||
-        z < -10 ||
-        z > 10 ||
+        Math.abs(z) > ACTOR_OFFSET_LIMIT_METERS ||
         typeof yaw !== 'number' ||
         !Number.isFinite(yaw) ||
         yaw < -360 ||
@@ -442,8 +439,12 @@ export function createSceneHandlers(ctx: MockHandlerContext): MockHandlerMap {
     },
     'position.set': (p) => {
       ctx.requireAllowed()
+      const { x, y, z } = p
+      if ([x, y, z].some(v => typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > ACTOR_OFFSET_LIMIT_METERS)) {
+        throw new BridgeError('invalid_params', 'Invalid position offset')
+      }
       state.position = {
-        offset: { x: clamp(Number(p.x), -10, 10), y: clamp(Number(p.y), -10, 10), z: clamp(Number(p.z), -10, 10) },
+        offset: { x: Number(x), y: Number(y), z: Number(z) },
         notice: '',
       }
       ctx.emit('position.changed', { offset: { ...state.position.offset }, notice: '' })

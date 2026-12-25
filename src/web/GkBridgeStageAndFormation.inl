@@ -222,8 +222,8 @@ namespace GakuMotion::webpanel
 			!NumberParam(params, "x", x) || !NumberParam(params, "y", y) || !NumberParam(params, "z", z))
 			return CmdResult::Err("invalid_params", "slotIndex, x, y, z are required");
 		for (const double v : {x, y, z})
-			if (v < -10.0 || v > 10.0)
-				return CmdResult::Err("invalid_params", "offset x/y/z must be within -10..10");
+			if (v < -ActorOffsetLimitMeters || v > ActorOffsetLimitMeters)
+				return CmdResult::Err("invalid_params", "offset x/y/z must be within -256..256 meters");
 		if (params.Find("yawDegrees"))
 		{
 			if (!NumberParam(params, "yawDegrees", yawDegrees) || yawDegrees < -360.0 || yawDegrees > 360.0)

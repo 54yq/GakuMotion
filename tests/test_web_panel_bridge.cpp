@@ -484,8 +484,9 @@ static void TestFacialPositionSettings()
 	Check(f.Ok(f.Req("position.set", "{\"x\":0.5,\"y\":1,\"z\":-2}")), "position.set accepted");
 	const auto* position = f.FindCommand(Core::GuiAction::InitialPosition);
 	Check(position && position->position.y == 1.0f && position->position.z == -2.0f, "position forwarded");
-	Check(f.ErrorCode(f.Req("position.set", "{\"x\":11,\"y\":0,\"z\":0}")) == "invalid_params",
-		"position beyond 10m rejected");
+	Check(f.Ok(f.Req("position.set", R"({"x":11,"y":-256,"z":256})")), "initial XYZ accepts both 256m limits");
+	Check(f.ErrorCode(f.Req("position.set", R"({"x":256.01,"y":0,"z":0})")) == "invalid_params",
+		"initial position beyond 256m rejected");
 	Check(f.Ok(f.Req("position.save")), "position.save accepted");
 	Check(f.FindCommand(Core::GuiAction::SaveInitialPosition) != nullptr, "position.save queued");
 
@@ -2071,6 +2072,13 @@ static void TestM4PortraitsAndFormation()
 	const auto* fm = res ? res->Find("formation") : nullptr;
 	Check(fm && fm->Find("slotCount")->numberValue == 2.0, "formation snapshot present with 2 slots");
 	Check(f.Ok(f.Req("formation.selectSlot", "{\"slotIndex\":1}")), "formation.selectSlot ok");
+	Check(f.Ok(f.Req("formation.setSlotOffset", R"({"slotIndex":1,"x":-256,"y":10.01,"z":256,"yawDegrees":30})")),
+		"formation accepts XYZ beyond 10m through both limits");
+	f.core.ProcessPendingGuiCommands();
+	const auto moved = f.core.formation.slots[1].offset;
+	Check(moved.x == -256 && moved.y == 10.01f && moved.z == 256, "full XYZ reaches the selected runtime slot");
+	Check(f.ErrorCode(f.Req("formation.setSlotOffset", R"({"slotIndex":1,"x":0,"y":-256.01,"z":0})")) == "invalid_params",
+		"formation rejects a coordinate below -256m");
 	Check(f.Ok(f.Req("formation.setSlotOffset", "{\"slotIndex\":1,\"x\":0.75,\"y\":0,\"z\":-0.5,\"yawDegrees\":30}")),
 		"formation.setSlotOffset ok");
 	f.core.ProcessPendingGuiCommands();

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MotionApp from '@/motion/components/MotionApp'
@@ -24,6 +24,24 @@ afterEach(() => {
 })
 
 describe('MotionApp shell', () => {
+  it('commits XYZ past ten metres and clamps each axis at 256 metres', async () => {
+    const user = userEvent.setup()
+    await motionStore.selectMotion('hikari-no-saki', true)
+    render(<MotionApp />)
+    await user.click(screen.getByRole('button', { name: '动作' }))
+    for (const [axis, raw, expected] of [['X', '10.01', 10.01], ['Y', '-257', -256], ['Z', '257', 256]] as const) {
+      const field = await screen.findByLabelText('角色位置 ' + axis)
+      fireEvent.keyDown(field, { key: 'Enter' })
+      fireEvent.change(field, { target: { value: raw } })
+      fireEvent.keyDown(field, { key: 'Enter' })
+      await waitFor(() => {
+        const formation = motionStore.getState().formation
+        const offset = formation.slots[formation.selectedSlotIndex].offset
+        expect(offset[axis.toLowerCase() as 'x' | 'y' | 'z']).toBe(expected)
+      })
+    }
+  })
+
   it('renders sidebar, status bar, transport and the dev-mock banner', async () => {
     render(<MotionApp />)
     expect(screen.queryByText('编辑布局')).toBeNull()

@@ -303,8 +303,8 @@ namespace GakuMotion::webpanel
 			if (!NumberParam(params, "x", x) || !NumberParam(params, "y", y) || !NumberParam(params, "z", z))
 				return CmdResult::Err("invalid_params", "x/y/z numbers are required");
 			for (const double value : {x, y, z})
-				if (value < -10.0 || value > 10.0)
-					return CmdResult::Err("invalid_params", "Position offset must be within -10..10 meters");
+				if (value < -ActorOffsetLimitMeters || value > ActorOffsetLimitMeters)
+					return CmdResult::Err("invalid_params", "Position offset must be within -256..256 meters");
 			std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
 			if (const auto guard = MutationGuardLocked(); !guard.ok) return guard;
 			core_.QueueInitialPosition({static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)});

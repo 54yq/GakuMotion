@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 import { t } from '../i18n'
+import { ACTOR_OFFSET_LIMIT_METERS } from '../utils'
 import type { FacialWeights, StageSlotOffset } from '../protocol'
 import { motionStore, useMotionLanguage, useMotionStore } from '../store'
 import { PerformanceControls } from '../components/PerformanceControls'
@@ -149,8 +150,8 @@ export function MotionPage() {
                       <Vector3Field
                         labelPrefix={t(lang, 'motion.initialPosPrefix')}
                         value={{ x: activeOffset.x, y: activeOffset.y, z: activeOffset.z }}
-                        min={-10}
-                        max={10}
+                        min={-ACTOR_OFFSET_LIMIT_METERS}
+                        max={ACTOR_OFFSET_LIMIT_METERS}
                         step={0.01}
                         disabled={!supports('formation.setSlotOffset')}
                         onChange={(pos) => updateOffset({ ...activeOffset, ...pos })}
