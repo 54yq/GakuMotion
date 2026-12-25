@@ -32,6 +32,23 @@ afterEach(() => {
 })
 
 describe('CameraPage', () => {
+  it('gates Live filter suppression on takeover and keeps depth of field independent', async () => {
+    const { unmount } = render(<CameraPage />)
+    expect(await screen.findByRole('checkbox', { name: '屏蔽 Live 滤镜' })).toBeDisabled()
+    unmount()
+    await bridge.request('performance.control', { action: 'takeover', value: 1, key: '', revision: 1, motion: '' })
+    render(<CameraPage />)
+    const filter = await screen.findByRole('checkbox', { name: '屏蔽 Live 滤镜' })
+    expect(filter).not.toBeChecked()
+    for (const suppressed of [true, false]) {
+      await userEvent.click(filter)
+      await waitFor(() => expect(filter).toHaveAttribute('aria-checked', String(suppressed)))
+      const { effects } = await bridge.request('performance.get', {})
+      expect(effects?.paraffin).toBe(!suppressed)
+      expect(effects?.dof).toBe(false)
+    }
+  })
+
   it('disables depth of field by default and restores it on demand', async () => {
     await bridge.request('performance.control', { action: 'takeover', value: 1, key: '', revision: 1, motion: '' })
     render(<CameraPage />)
@@ -69,6 +86,8 @@ describe('CameraPage', () => {
     const spy = vi.spyOn(bridge, 'request')
     render(<CameraPage />)
     const bind = screen.getByRole('button', { name: '绑定人物朝向', pressed: false })
+    expect(bind.closest('section')).toHaveAttribute('data-gm-module', 'transform')
+    expect(bind.closest('section')).toHaveTextContent('镜头位置与旋转偏移')
     await user.click(bind)
     await waitFor(() => expect(bind.getAttribute('aria-pressed')).toBe('true'))
     await waitFor(() => expect(motionStore.getState().camera.settings.followPlacementYaw).toBe(true))

@@ -143,18 +143,6 @@ export function CameraPage() {
         </div>
 
         {hasEffects && <PerformanceControls cameraOnly />}
-        <div className="flex items-center gap-3 border-t border-border/60 px-3.5 py-2.5">
-          <Button
-            size="sm"
-            variant={draft.followPlacementYaw ? 'default' : 'outline'}
-            aria-pressed={draft.followPlacementYaw}
-            disabled={disabled}
-            onClick={() => patch({ followPlacementYaw: !draft.followPlacementYaw })}
-          >
-            <RiCompass3Fill aria-hidden="true" className="size-4" />
-            {t(lang, 'camera.followPlacementYaw')}
-          </Button>
-        </div>
         <div className="divide-y divide-border/60 border-t border-border/60">
         {userMode === 0 && (
           <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
@@ -315,7 +303,20 @@ export function CameraPage() {
             )}
 
             <div className="space-y-1.5 px-3.5 py-2.5">
-              <Label className="text-xs text-muted-foreground">{t(lang, 'camera.posLabel')}</Label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label className="text-xs text-muted-foreground">{t(lang, 'camera.posLabel')}</Label>
+                <Button
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  variant={draft.followPlacementYaw ? 'default' : 'outline'}
+                  aria-pressed={draft.followPlacementYaw}
+                  disabled={disabled}
+                  onClick={() => patch({ followPlacementYaw: !draft.followPlacementYaw })}
+                >
+                  <RiCompass3Fill aria-hidden="true" className="size-3.5" />
+                  {t(lang, 'camera.followPlacementYaw')}
+                </Button>
+              </div>
               <Vector3Field
                 labelPrefix={t(lang, 'camera.posPrefix')}
                 value={activeTransform.position}

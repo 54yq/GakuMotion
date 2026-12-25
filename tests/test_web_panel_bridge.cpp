@@ -1995,7 +1995,23 @@ static void TestPerformancePanel()
 	p.pending.clear();
 	Check(f.Ok(send("takeover",1)), "explicit session takeover");
 	p.pending.clear();
+	const auto filter = [&](bool enabled) {
+		return f.Req("performance.control", std::string(R"({"action":"effect","key":"paraffin","revision":1,"value":)") +
+			(enabled ? "1}" : "0}"));
+	};
+	Check(!f.Ok(filter(false)), "Live filter requires active takeover");
 	p.active=p.writable=true;
+	f.core.effects.paraffinReady = true;
+	for (const bool enabled : {false, true}) {
+		Check(f.Ok(filter(enabled)) && p.pending == "effect" && p.key == "paraffin" && p.value == int(enabled),
+			"Live filter command preserves native enable polarity");
+		f.core.SetPerformanceOption(p.key, p.value);
+		p.pending.clear();
+		const auto snapshot = f.Req("performance.get");
+		Check(snapshot.find(enabled ? "\"paraffin\":true" : "\"paraffin\":false") != std::string::npos &&
+			snapshot.find("\"paraffinReady\":true") != std::string::npos && !f.core.effects.liveDof,
+			"Live filter round trip leaves depth of field unchanged");
+	}
 	Check(!f.Ok(send("pause",1)), "no native pause during takeover");
 	p.viewing=false;
 	p.paused=false;
@@ -2008,6 +2024,7 @@ static void TestPerformancePanel()
 	Check(!f.Ok(send("pause",0)) && !f.Ok(send("repeat",1)), "frozen Live cannot run");
 	p.writable=false;
 	Check(!f.Ok(send("seek",8)), "protected capture blocks seek");
+	Check(!f.Ok(filter(false)), "protected capture blocks Live filter changes");
 	p.writable=true;
 	Check(!f.Ok(send("actor",1)), "reject missing token");
 	p.actors.push_back({"17","actor","actor",false,true});
