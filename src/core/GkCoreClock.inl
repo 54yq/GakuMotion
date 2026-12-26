@@ -241,6 +241,8 @@ namespace GakuMotion
 		if (++run.frame == run.offline.frames)
 		{
 			EndCapturePlayback();
+			// Keep the accepted sample, which can precede the timeline endpoint.
+			player.endHeld = true;
 			return true;
 		}
 		if (!player.fixedClock_.SetFrameIndex(static_cast<int64_t>(run.frame)))
@@ -429,7 +431,7 @@ namespace GakuMotion
 		const double maxDur = static_cast<double>(player.TimelineDuration());
 		const double clamped = maxDur > 0.0 ? (std::min)(startSeconds, maxDur) : startSeconds;
 		player.loop = false;
-		player.finished = false;
+		player.finished = player.endHeld = false;
 		player.scrubbing = false;
 		player.waitingForRenderComplete = false;
 		player.lastStepDeltaSeconds = 0.0;

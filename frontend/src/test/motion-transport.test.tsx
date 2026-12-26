@@ -28,7 +28,84 @@ afterEach(() => {
   bridge.close()
   motionStore.reset()
   setMotionBridge(null)
+  vi.useRealTimers()
   vi.restoreAllMocks()
+})
+
+describe('Mock playback at the end of a track', () => {
+  beforeEach(async () => {
+    // Advance the playback clock independently of the bridge's async request delay.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    await motionStore.setPlayMode(0)
+    await motionStore.selectMotion('hikari-no-saki', true)
+    await motionStore.seekRelative(motionStore.getState().player.duration - 0.05)
+  })
+
+  it('holds the final pose through reload and resumes from zero without previewing frame zero first', async () => {
+    const { duration } = motionStore.getState().player
+    const offset = { x: 1, y: 0, z: -2, yawDegrees: 10 }
+    await bridge.request('formation.setSlotOffset', { slotIndex: 0, ...offset })
+    const times: number[] = []
+    bridge.on('player.stateChanged', (player) => times.push(player.time))
+    vi.advanceTimersByTime(500)
+    expect(motionStore.getState().player).toMatchObject({ state: 'paused', time: duration })
+    await motionStore.reloadMotion()
+    expect(times).toEqual([duration, duration])
+    expect(motionStore.getState().player).toMatchObject({ state: 'paused', time: duration })
+    expect(bridge.snapshot().formation.slots[0].offset).toEqual(offset)
+    renderBar()
+    expect(screen.getByRole('slider', { name: '播放进度' })).toHaveAttribute('aria-valuenow', String(duration))
+    expect(screen.getByRole('button', { name: '播放' })).toBeEnabled()
+    await act(async () => motionStore.play())
+    expect(motionStore.getState().player).toMatchObject({ state: 'playing', time: 0 })
+  })
+
+  it('restarts on direct play but preserves the position of an ordinary pause', async () => {
+    vi.advanceTimersByTime(100)
+    await bridge.request('player.play')
+    expect(motionStore.getState().player).toMatchObject({ state: 'playing', time: 0 })
+    vi.advanceTimersByTime(100)
+    await motionStore.pause()
+    await motionStore.play()
+    expect(motionStore.getState().player).toMatchObject({ state: 'playing', time: 0.1 })
+  })
+
+  it('cancels the end hold on frame stepping and scrubbing', async () => {
+    vi.advanceTimersByTime(100)
+    await motionStore.stepFrame(-1)
+    const { time, duration } = motionStore.getState().player
+    expect(time).toBeLessThan(duration)
+    await motionStore.play()
+    expect(motionStore.getState().player).toMatchObject({ state: 'playing', time })
+    vi.advanceTimersByTime(100)
+    expect(motionStore.getState().player.state).toBe('paused')
+    await bridge.request('player.scrubBegin', { seconds: duration })
+    await bridge.request('player.scrubUpdate', { seconds: 10 })
+    await bridge.request('player.scrubEnd', { seconds: 8 })
+    await motionStore.play()
+    expect(motionStore.getState().player).toMatchObject({ state: 'playing', time: 8 })
+  })
+
+  it('still resets on explicit stop', async () => {
+    vi.advanceTimersByTime(100)
+    await motionStore.stop()
+    expect(motionStore.getState().player).toMatchObject({ state: 'stopped', time: 0 })
+  })
+
+  it('clears the hold when selecting another track', async () => {
+    vi.advanceTimersByTime(100)
+    await motionStore.selectMotion('practice-room', false)
+    expect(motionStore.getState().loaded.motionKey).toBe('practice-room')
+    expect(motionStore.getState().player).toMatchObject({ state: 'preview', time: 0 })
+  })
+
+  it.each([1, 2, 3])('continues playback in loop or shuffle mode %i', async (mode) => {
+    await motionStore.setPlayMode(mode)
+    const { generation } = motionStore.getState().loaded
+    vi.advanceTimersByTime(100)
+    expect(motionStore.getState().player).toMatchObject({ state: 'playing', time: 0 })
+    expect(motionStore.getState().loaded.generation).toBe(mode === 1 ? generation : generation + 1)
+  })
 })
 
 describe('TransportBar', () => {

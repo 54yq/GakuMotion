@@ -827,14 +827,33 @@ static void TestPlayerSeekSync()
 	Check(std::fabs(g_lastResumeArg - tPaused) < 1e-3f, "续播位置等于暂停时刻");
 	Check(g_playCalls == 1, "Resume 未重新触发「从头播放」");
 
-	// D. 非循环播到末尾后自动停止
+	// D. 自然结束保留末帧，重播起点与手动定位相互独立。
 	player.loop = false;
 	player.Seek(19.95f);
 	for (int i = 0; i < 20 && player.state == PlaybackState::Playing; ++i)
 	{
 		player.Tick(1.0f / 30.0f, actor, nullptr, nullptr);
 	}
-	Check(player.state == PlaybackState::Stopped, "非循环模式播放到结尾后自动停止");
+	Check(player.state == PlaybackState::Paused && player.currentTime == 20.f && player.endHeld && player.finished &&
+		!player.audioStarted && g_audioPos < 0, "非循环播完关闭音频，保留末帧和待处理的播放列表通知");
+	const auto serial = player.evaluatedFrameSerial;
+	player.Tick(1.f, actor, nullptr, nullptr);
+	Check(player.currentTime == 20.f && player.evaluatedFrameSerial > serial, "暂停保持期间继续写末帧");
+	player.fnCanOpenAudio = [](void*) { return false; };
+	player.Resume();
+	Check(player.currentTime == 20.f && player.endHeld && player.state == PlaybackState::Paused && g_playCalls == 1,
+		"音频文件变化导致重播被拒时保留末帧");
+	player.fnCanOpenAudio = nullptr;
+	player.Resume();
+	Check(player.state == PlaybackState::Playing && player.currentTime == 0.f && !player.endHeld &&
+		!player.finished && g_playCalls == 2 && g_resumeCalls == 1, "自然结束后重播从零打开音频");
+	player.Seek(20.f);
+	player.AdvancePerformance(.5f);
+	player.Seek(7.f);
+	player.Resume();
+	Check(player.currentTime == 7.f && !player.endHeld && !player.finished && g_lastSeekArg == 7.f,
+		"末帧手动定位后从选定时间继续");
+	player.Stop();
 	Check(player.clip.total_frames == 600, "Stop 后保留已载入的 clip 数据（不被抹零）");
 
 	// E. 活跃 Actor 实例变更生命周期安全保护
@@ -2731,8 +2750,18 @@ static void TestPlaylistLifecycle(const std::string& repoRoot)
 	      "reaching end automatically starts next playlist song");
 	core.playlist.mode = PlaylistMode::Once;
 	core.OnLateUpdate(reinterpret_cast<void*>(0x1000), nullptr, nullptr, 1000);
-	Check(core.player.state == PlaybackState::Stopped, "play-once ends without changing song");
+	Check(core.currentMotionIndex == 1 && core.player.state == PlaybackState::Paused && core.player.endHeld &&
+		core.player.currentTime == core.player.TimelineDuration() && !core.player.finished,
+		"play-once consumes the playlist edge without releasing the final pose");
+	core.OnLateUpdate(reinterpret_cast<void*>(0x1000), nullptr, nullptr, 1000);
+	Check(core.currentMotionIndex == 1 && core.player.endHeld && !core.player.finished &&
+		core.player.currentTime == core.player.TimelineDuration(), "late ticks do not advance a held song");
+	Check(core.ReloadCurrentMotion() && core.player.state == PlaybackState::Paused && core.player.endHeld &&
+		core.player.currentTime == core.player.TimelineDuration(), "reload keeps the held endpoint");
+	core.player.Resume();
+	Check(core.player.currentTime == 0 && core.player.state == PlaybackState::Playing, "replay after reload starts at zero");
 	core.player.Stop();
+	Check(!core.player.endHeld && core.player.state == PlaybackState::Stopped, "explicit stop clears the hold");
 	restarted.player.Stop();
 	fs::remove_all(root);
 }

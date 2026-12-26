@@ -401,6 +401,14 @@ static void TestRealtimeCaptureTransport()
 	Check(!core.ReserveCapture(false), "fixed step is incompatible with realtime video");
 	player.clockConfig = {};
 	f.LoadSyntheticClip();
+	Check(core.AcquireRecordingLease("lockstep", 60, 1, &lease) == GAKU_OK &&
+		core.RecordingBegin(lease, player.TimelineDuration()) == GAKU_OK &&
+		core.NotifyFrameRendered(lease, 0, 1) == GAKU_OK &&
+		player.state == PlaybackState::Paused && player.endHeld && !player.finished &&
+		player.currentTime == player.TimelineDuration(), "external capture finishes without playlist or actor release");
+	Check(core.RecordingBegin(lease, 1.) == GAKU_OK && !player.endHeld && player.currentTime == 1 &&
+		core.RecordingStop(lease) == GAKU_OK && core.ReleaseRecordingLease(lease) == GAKU_OK,
+		"new external take clears the prior hold and releases its own lease");
 	int actor{}, second{};
 	SceneActorObservation first;
 	first.actor = &actor;
@@ -434,12 +442,14 @@ static void TestRealtimeCaptureTransport()
 		"encoder drain keeps the reservation");
 	core.ReleaseCapture();
 	player.Play();
+	Check(player.state == PlaybackState::Playing && player.currentTime == 0 && !player.endHeld,
+		"replaying a completed take starts immediately at zero");
 	player.AdvancePerformance(1);
-	Check(player.state == PlaybackState::Playing && player.currentTime == 0, "normal looping resumes");
+	Check(player.state == PlaybackState::Playing && player.currentTime == 1, "normal looping resumes");
 	Check(core.ReserveCapture(false), "manual take while playing");
 	player.AdvancePerformance(1);
 	core.ReleaseCapture();
-	Check(player.state == PlaybackState::Playing && player.currentTime == 1, "manual release does not pause or seek");
+	Check(player.state == PlaybackState::Playing && player.currentTime == 2, "manual release does not pause or seek");
 
 	Check(core.ReserveCapture(true), "reserve before track change");
 	++core.loadedMotionGeneration;

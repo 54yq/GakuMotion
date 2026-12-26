@@ -684,6 +684,17 @@ namespace StageInteropHarness
 					Check(std::fabs(otherHips.pos.x-(8.25f+time))<1e-4f && std::fabs(otherHips.pos.z-(5-time))<1e-4f &&
 						std::fabs(otherHips.pos.y-(2.9f+.4f*time))<1e-4f, "motion, seek, replay and manual edits remain relative");
 				}
+				c.player.clip = moving;
+				c.player.clip.duration_seconds = 2.f;
+				c.player.loop = false;
+				c.player.AdvancePerformance(3.f);
+				Check(c.player.state == GakuMotion::PlaybackState::Paused && c.player.endHeld &&
+					c.AcquirePerformance() && c.handoffOrigins.size() == 2,
+					"natural finish keeps the existing Stage pose and camera claim");
+				c.SelectHandoffOrigin(ic, &other);
+				ic.ApplyMotion(moving, c.player.currentTime, &other);
+				Check(std::fabs(otherHips.pos.x - 9.25f) < 1e-4f && std::fabs(otherHips.pos.z - 4.f) < 1e-4f,
+					"held last sample keeps the original Stage position and manual edit");
 				c.sceneActorRegistry.Publish({{&other, 88, "replacement"}});
 				c.SelectHandoffOrigin(ic,&other);
 				Check(!ic.HasHandoffOrigin(secondBinding), "same pointer with new instance cannot inherit a previous performer");

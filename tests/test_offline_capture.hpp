@@ -59,8 +59,9 @@ static void TestOfflineCapture()
 		player.clockConfig.fixedFrameRate.numerator == 30 && !player.clockConfig.autoMode,
 		"hold last sample and restore custom clock during encoder drain");
 	core.ReleaseCapture();
-	player.Seek(0);
-	player.Play();
+	player.Resume();
+	Check(player.state == PlaybackState::Playing && player.currentTime == 0 && !player.endHeld,
+		"replaying a completed offline take starts at zero without an extra seek");
 	Check(core.StepFrame(1) && player.state == PlaybackState::Paused &&
 		std::abs(player.currentTime - 1.f / 30) < 1.e-6 && !core.StepFrame(5) &&
 		core.StepFrame(-1) && player.currentTime == 0 && core.StepFrame(-1) && player.currentTime == 0,

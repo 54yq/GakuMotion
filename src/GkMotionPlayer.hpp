@@ -81,6 +81,7 @@ namespace GakuMotion
 		// Temporary capture policy. Never persist this as a play mode.
 		bool capturePlayOnce{false};
 		bool finished{false}; // Consumed by Core for automatic playlist advancement.
+		bool endHeld{false}; // Survives playlist dispatch. Play resumes from zero until the user seeks.
 		bool muted{false};
 		float musicVolume{1.0f};
 		bool (*fnSetAudioVolume)(float){nullptr};
@@ -454,7 +455,7 @@ namespace GakuMotion
 				if (std::isfinite(hintedDur) && hintedDur > 0.0f) audioSourceDuration = hintedDur;
 			}
 			scrubbing = false;
-			finished = false;
+			finished = endHeld = false;
 			waitingForRenderComplete = false;
 			lastStepDeltaSeconds = 0.0;
 
@@ -486,35 +487,64 @@ namespace GakuMotion
 		void Play()
 		{
 			if (clip.total_frames == 0 || (fnCanPlay && !fnCanPlay())) return;
+			const double priorTime = preciseTimeSeconds;
+			if (endHeld)
+			{
+				SyncClockState(0.0);
+			}
+			if (!StartAudioAtCurrentTime())
+			{
+				// A changed audio file requires a reload. Keep the visible pose intact.
+				if (endHeld) SyncClockState(priorTime);
+				return;
+			}
+			if (endHeld) navigationFrame = -1;
 			capturePlayOnce = false;
-			finished = false;
+			finished = endHeld = false;
 			scrubbing = false;
 			waitingForRenderComplete = false;
 			lastStepDeltaSeconds = 0.0;
-			if (!StartAudioAtCurrentTime()) return;
 			state = PlaybackState::Playing;
 			engineClock_.Resume();
 			fixedClock_.Resume();
+		}
+
+		void PauseClocks()
+		{
+			capturePlayOnce = false;
+			state = PlaybackState::Paused;
+			waitingForRenderComplete = false;
+			lastStepDeltaSeconds = 0.0;
+			audioPllErrorFiltered_ = 0.0;
+			engineClock_.Pause();
+			fixedClock_.Pause();
+		}
+
+		// Keep actor bindings and camera ownership alive. Each source clamps the
+		// common timeline endpoint to its own last sample, even at different FPS.
+		void HoldAtEnd(double duration)
+		{
+			finished = !capturePlayOnce && recordingLeaseId == 0;
+			endHeld = true;
+			navigationFrame = -1;
+			SyncClockState(duration);
+			PauseClocks();
+			if (audioStarted && fnStopAudio) fnStopAudio();
+			audioStarted = audioWaitingForTiming = false;
 		}
 
 		void Pause()
 		{
 			if (state == PlaybackState::Playing)
 			{
-				capturePlayOnce = false;
-				state = PlaybackState::Paused;
-				waitingForRenderComplete = false;
-				lastStepDeltaSeconds = 0.0;
-				audioPllErrorFiltered_ = 0.0;
-				engineClock_.Pause();
-				fixedClock_.Pause();
+				PauseClocks();
 				if (fnPauseAudio) fnPauseAudio();
 			}
 		}
 
 		void Resume()
 		{
-			if (state == PlaybackState::Preview)
+			if (state == PlaybackState::Preview || (state == PlaybackState::Paused && endHeld))
 			{
 				Play();
 				return;
@@ -558,7 +588,7 @@ namespace GakuMotion
 			audioWaitingForTiming = false;
 			navigationFrame = -1;
 			scrubbing = false;
-			finished = false;
+			finished = endHeld = false;
 			audioStarted = false;
 			waitingForRenderComplete = false;
 			lastStepDeltaSeconds = 0.0;
@@ -591,7 +621,7 @@ namespace GakuMotion
 			SyncClockState(0.0);
 			scrubbing = false;
 			audioStarted = false;
-			finished = false;
+			finished = endHeld = false;
 			waitingForRenderComplete = false;
 			lastStepDeltaSeconds = 0.0;
 			audioSeekOffset = 0.0f;
@@ -640,6 +670,7 @@ namespace GakuMotion
 		void SeekPosition(float timeSeconds, float upperBound)
 		{
 			if (!std::isfinite(timeSeconds) || !std::isfinite(upperBound) || upperBound < 0.0f) return;
+			finished = endHeld = false;
 			navigationFrame = -1;
 			scrubbing = false;
 			waitingForRenderComplete = false;
@@ -718,6 +749,7 @@ namespace GakuMotion
 		void BeginScrub(float timeSeconds)
 		{
 			if (!std::isfinite(timeSeconds)) return;
+			finished = endHeld = false;
 			navigationFrame = -1;
 			if (clip.total_frames == 0)
 			{
@@ -804,7 +836,7 @@ namespace GakuMotion
 			if (clip.total_frames == 0 || state != PlaybackState::Playing)
 			{
 				if (outNewTimeSeconds) *outNewTimeSeconds = preciseTimeSeconds;
-				if (outFinished) *outFinished = finished;
+				if (outFinished) *outFinished = endHeld;
 				return false;
 			}
 			ReconcileExternalCurrentTime();
@@ -827,19 +859,18 @@ namespace GakuMotion
 			const double dur = static_cast<double>(TimelineDuration());
 			if (dur > 0.0 && preciseTimeSeconds >= dur)
 			{
-				if (loop)
+				if (loop && !capturePlayOnce)
 				{
 					SyncClockState(0.0);
 					waitingForRenderComplete = false;
 				}
 				else
 				{
-					Stop();
-					finished = true;
+					HoldAtEnd(dur);
 				}
 			}
 			if (outNewTimeSeconds) *outNewTimeSeconds = preciseTimeSeconds;
-			if (outFinished) *outFinished = finished;
+			if (outFinished) *outFinished = endHeld;
 			return true;
 		}
 
@@ -914,31 +945,16 @@ namespace GakuMotion
 				const float duration = TimelineDuration();
 				if (currentTime >= duration)
 				{
-					// Both solo and ensemble clocks pass here. Hold the final pose
-					// even when a long frame crosses the end before the recorder
-					// polls again. Never signal playlist advancement for this run.
-					if (capturePlayOnce)
+					if (capturePlayOnce || !loop)
 					{
-						SyncClockState(duration);
-						Pause();
+						HoldAtEnd(duration);
 						return;
 					}
-					if (loop)
-					{
-						SyncClockState(0.0);
-						audioSeekOffset = 0.0f;
-						audioSyncSettleFrames = (fnGetAudioTime != nullptr) ? kAudioSettleFrames : 0;
-						audioPllErrorFiltered_ = 0.0;
-						if (fnStopAudio) fnStopAudio();
-						audioStarted = false;
-						if (!StartAudioAtCurrentTime()) { Pause(); return; }
-					}
-					else
-					{
-						Stop();
-						finished = true;
-						return;
-					}
+					SyncClockState(0.0);
+					if (fnStopAudio) fnStopAudio();
+					audioStarted = false;
+					ResetAudioClock();
+					if (!StartAudioAtCurrentTime()) { Pause(); return; }
 				}
 			}
 		}

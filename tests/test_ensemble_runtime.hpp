@@ -266,6 +266,112 @@ static void TestEnsembleRuntime(const std::string& repoRoot)
             "Stop restores all four saved poses and original Animator ownership");
     }
 
+    BeginTest("Once holds the entire ensemble and its camera until explicit release");
+    {
+        Fixture fixture(repoRoot); auto& core = fixture.core;
+        // The longest actor has 240 samples at 60 Hz. Use a different camera
+        // rate so that ending the primary's one-second clip cannot pass.
+        {
+            std::ofstream out(fixture.root / "motions/group-0/camera.gkcamera", std::ios::binary);
+            const uint32_t version = 1, count = 4;
+            const float fps = 1.f;
+            out.write("GKCAM\0\0\0", 8);
+            auto write = [&](const auto& v) { out.write(reinterpret_cast<const char*>(&v), sizeof(v)); };
+            write(version); write(fps); write(count);
+            for (uint32_t i = 0; i < count; ++i)
+                write(CameraFrame{{float(i), 1.5f, -4}, Quaternion::Identity(), 35.f + i});
+            Check(out.good(), "write synthetic camera samples for hot reload");
+        }
+        static CameraFrame screen;
+        const CameraFrame original{{-8, 2, 4}, Quaternion::Identity(), 57.f};
+        screen = original;
+        static unsigned cameraWrites, poseClaims;
+        cameraWrites = poseClaims = 0;
+        core.camera.settings.enabled = true;
+        core.camera.settings.mode = CameraMode::Track;
+        core.camera.fnGetCamera = []() -> void* { return &screen; };
+        core.camera.fnGetTransform = [](void*) -> void* { return &screen.position; };
+        core.camera.fnAlive = [](void* p) { return p != nullptr; };
+        core.camera.fnRead = [](void*, void*, CameraFrame& frame) { frame = screen; return true; };
+        core.camera.fnWrite = [](void*, void*, const CameraFrame& frame) { screen = frame; ++cameraWrites; };
+        core.camera.fnActorPose = [](void* p, Vector3& origin, Quaternion& rotation, Vector3& hips) {
+            auto& actor = *static_cast<Actor*>(p);
+            origin = Position(&actor.root); rotation = Rotation(&actor.root); hips = Position(&actor.hips);
+            return true;
+        };
+        core.stageManager.SyncExternalBackgroundOwnership(true);
+        core.fnReleaseStage = [](uint32_t mask) {
+            if (mask & PerformanceHandoff::Pose) ++poseClaims;
+            return mask;
+        };
+        core.playlist.mode = PlaylistMode::Once;
+        core.player.loop = false;
+        Check(fixture.SelectGroup(false), "load group with camera and four distinct Stage positions");
+        fixture.Frame(1, 0);
+        Check(core.camera.owned && EnsembleNear(screen.fov, 35) && poseClaims == 1 &&
+            EnsembleNear(Position(&fixture.actors[1].hips), fixture.initialHips[1]),
+            "first takeover captures individual standing positions and the first camera key");
+        const auto originalOffset = core.formation.slots[1].offset;
+        const Vector3 edit{.75f, .125f, -1.25f};
+        Check(core.SetSlotOffset(1, edit, 30.f), "edit second actor placement after takeover");
+        const auto placed = fixture.initialHips[1] + (edit - originalOffset);
+        const auto finalPosition = placed + Quaternion::FromEulerDegreesXYZ(0, 30, 0).Rotate({239.f / 60.f, 0, 0});
+        auto calibrationKept = [&] {
+            const auto& slot = core.formation.slots[1];
+            return slot.placementDirty && EnsembleNear(slot.offset, edit) && EnsembleNear(slot.yawDegrees, 30);
+        };
+        auto held = [&] {
+            if (core.player.state != PlaybackState::Paused || !EnsembleNear(core.player.currentTime, 4) ||
+                !core.camera.owned || !EnsembleNear(screen.fov, 38) || !EnsembleNear(screen.position, {3, 1.5f, -4}) ||
+                !EnsembleNear(Position(&fixture.actors[1].hips), finalPosition) || !calibrationKept() || poseClaims != 1)
+                return false;
+            for (int i = 0; i < 4; ++i) {
+                const auto* track = core.TrackForSlot(i);
+                if (!track || track->state != PlaybackState::Paused || !EnsembleNear(track->currentTime, 4)) return false;
+            }
+            return true;
+        };
+        core.player.Play();
+        fixture.Frame(2, .25f);
+        fixture.Frame(3, 4.f);
+        Check(held(), "crossing the end samples the final pose and lens for all four actors in that frame");
+        const auto priorWrites = cameraWrites;
+        const int plays = audioPlays;
+        screen = original;
+        fixture.actors[1].hips.localPosition = {0, 1, 0};
+        fixture.Frame(4, .5f, {1, 0, 2, 3});
+        Check(held() && cameraWrites > priorWrites && audioPlays == plays,
+            "subsequent callbacks reapply the held pose and lens without advancing or replaying audio");
+        Check(core.ReloadCurrentMotion(), "hot reload of the held performance succeeds");
+        fixture.Frame(5, .25f);
+        Check(held() && audioPlays == plays, "hot reload preserves end time, inherited positions, calibration and camera");
+        Check(core.SelectMotionByIndex(0, false, true), "reselect the same song for preview");
+        fixture.Frame(6, 0);
+        Check(calibrationKept() && core.TrackForSlot(1) && EnsembleNear(Position(&fixture.actors[1].hips), placed),
+            "same song preview keeps the manually placed slot and its binding at the opening pose");
+        core.StopPerformance();
+        bool restored = !core.camera.owned && EnsembleNear(screen.position, original.position) &&
+            EnsembleNear(screen.fov, original.fov) && core.player.state == PlaybackState::Stopped;
+        for (size_t i = 0; i < fixture.actors.size(); ++i)
+            restored &= fixture.actors[i].animator.enabled &&
+                fixture.actors[i].animator.controller == reinterpret_cast<void*>(uintptr_t{0x100} + i) &&
+                EnsembleNear(Position(&fixture.actors[i].hips), fixture.initialHips[i]);
+        Check(restored, "explicit Stop still restores the camera, rest poses and animator ownership");
+
+        const auto other = fixture.root / "motions/group-1";
+        WriteClip(other / "motion.gkclip", 30.f, 30, 15.f);
+        WriteClip(other / "positions/slot_2/motion.gkclip", 30.f, 30, 20.f);
+        WriteTextFile(other / "info.json",
+            R"({"version":1,"title":"Other","is_group":true,"position_count":2,"positions":[{"slot":1,"x":0,"y":0,"z":0},{"slot":2,"x":-2,"y":0,"z":1,"yaw_degrees":-15}]})");
+        core.RefreshMotionLibrary();
+        const int next = FindPlaylistIndex(core.motions, "group-1");
+        Check(next >= 0 && core.SelectMotionByIndex(next, false, true), "select a different group song");
+        const auto& fresh = core.formation.slots[1];
+        Check(!fresh.placementDirty && EnsembleNear(fresh.offset, {-2, 0, 1}) &&
+            EnsembleNear(fresh.yawDegrees, -15) && !core.TrackForSlot(1),
+            "a different song loads its own placement and clears old explicit secondary choices");
+    }
+
     BeginTest("capture suspend/resume and per-slot overrides stay isolated across slots");
     {
         Fixture fixture(repoRoot); auto& core = fixture.core;

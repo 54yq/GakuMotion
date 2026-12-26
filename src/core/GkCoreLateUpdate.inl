@@ -85,6 +85,22 @@ namespace GakuMotion
 		actorController.eyePoseWriteStamp.mask = 0;
 		actorController.eyePoseWriteStamp.transforms = {};
 
+		// A finished track without a successor still needs this frame's pose
+		// and camera writes. Only an explicit Stop releases the performance.
+		const auto advancePlaylist = [&]() {
+			if (!player.finished) return false;
+			player.finished = false;
+			const int next = playlist.Next(motions, currentMotionIndex);
+			if (next >= 0)
+			{
+				SelectMotionByIndex(next, true, false, /*keepAutoHide=*/true);
+				return true;
+			}
+			SyncFormationTracksToPlayer();
+			NotifyMotionPlaying(false);
+			return false;
+		};
+
 		if (formation.active && !formationTracks.empty())
 		{
 			const bool isNewFrame = advanceClock && (!physicalFrame || formationLastFrame != physicalFrame);
@@ -95,14 +111,7 @@ namespace GakuMotion
 				formationFrameWrittenActors.clear();
 				formationCameraTicked = false;
 				player.AdvancePerformance(deltaTime);
-				if (player.finished)
-				{
-					player.finished = false;
-					const int next = playlist.Next(motions, currentMotionIndex);
-					if (next >= 0) SelectMotionByIndex(next, true, false, /*keepAutoHide=*/true);
-					else StopPerformance();
-					return;
-				}
+				if (advancePlaylist()) return;
 			}
 
 			const int slotIdx = SlotIndexForActor(actor);
@@ -272,13 +281,7 @@ namespace GakuMotion
 		if (experimentalSoleIk.enabled) ApplyExperimentalSoleIk(actor, priorFootPoseSerial);
 		else ApplyExperimentalSolePitch(actor); // Opt-in demo, separate from #078 evidence.
 		WriteRequestedSolePitchSnapshot(actor);
-		if (advanceClock && player.finished)
-		{
-			player.finished = false;
-			const int next = playlist.Next(motions, currentMotionIndex);
-			if (next >= 0) SelectMotionByIndex(next, true, false, /*keepAutoHide=*/true);
-			else NotifyMotionPlaying(false);
-		}
+		if (advanceClock && advancePlaylist()) return;
 
 		// A stable target prevents multiple actors from fighting over one camera.
 		void* cameraActor = player.controller.targetActor;

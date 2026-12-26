@@ -58,6 +58,7 @@ export interface MockRuntimeState {
   refreshTimer: ReturnType<typeof setTimeout> | null
   importTimers: Array<ReturnType<typeof setTimeout>>
   scrubbing: boolean
+  heldAtEnd: boolean
   permission: PermissionState
   player: PlayerState
   entries: LibraryEntry[]
@@ -114,6 +115,7 @@ export function createInitialMockState(capabilityProfile: MockCapabilityProfile)
     refreshTimer: null,
     importTimers: [],
     scrubbing: false,
+    heldAtEnd: false,
     permission: { injectionAllowed: true, notice: '' },
     player: { ...DEFAULT_PLAYER_STATE },
     entries: seedEntries(),
@@ -237,7 +239,7 @@ export interface MockHandlerContext {
   cloneFormation: () => StageFormation
   snapshot: () => MotionStateSnapshot
   startTick: () => void
-  loadEntry: (entry: LibraryEntry, autoplay: boolean) => void
+  loadEntry: (entry: LibraryEntry, autoplay: boolean, pausedAt?: number) => void
   cycle: (direction: number | 'random') => void
   requireClip: () => void
   requireAllowed: () => void

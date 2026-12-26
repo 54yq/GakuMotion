@@ -698,8 +698,9 @@
 		}
 
 		// Called when loading a new track in SelectMotionByIndex, or initializing with 0..N actors.
-		void RebuildFormationForTrack(const MotionEntry* motion)
+		void RebuildFormationForTrack(const MotionEntry* motion, bool sameTrack = false)
 		{
+			const bool keepPlacement = sameTrack && formation.actorEpoch == sceneActorRegistry.Epoch();
 			SyncSelectedFacialWeightsFromPlayer();
 			auto drivable = CollectDrivableSceneActors();
 			if (formation.newestFirst) std::reverse(drivable.begin(), drivable.end());
@@ -738,7 +739,7 @@
 			}
 
 			// A newly loaded track must consider the entire cast, including late arrivals.
-			if (formation.newestFirst && !formation.manualOrder) SortAutomaticSlots();
+			if (!keepPlacement && formation.newestFirst && !formation.manualOrder) SortAutomaticSlots();
 
 			// Determine actor ordering: preserve existing slot occupants when they still
 			// exist in eligible and fit within [0, slotCount), otherwise compact and fill.
@@ -748,7 +749,7 @@
 
 			for (const auto& prevSlot : formation.slots)
 			{
-				if (formation.newestFirst && !formation.manualOrder) break;
+				if (!keepPlacement && formation.newestFirst && !formation.manualOrder) break;
 				if (!prevSlot.occupied || prevSlot.actorToken == 0) continue;
 				for (const auto& item : eligible)
 				{
@@ -799,6 +800,21 @@
 					dst.character = item.character;
 					dst.displayName = ResolveSceneActorDisplayName(item);
 					dst.shortName = ResolveSceneActorShortName(item);
+				}
+			}
+			// Resolve all defaults first so an edited leading slot never displaces
+			// its neighbours. Do not transfer edits to a replacement actor.
+			if (keepPlacement)
+			{
+				for (size_t i = 0; i < nextSlots.size() && i < formation.slots.size(); ++i)
+				{
+					const auto& prev = formation.slots[i];
+					auto& dst = nextSlots[i];
+					if (!prev.placementDirty || !prev.occupied || !dst.occupied || prev.slotIndex != dst.slotIndex ||
+						prev.actorToken != dst.actorToken || prev.actorInstanceId != dst.actorInstanceId) continue;
+					dst.offset = prev.offset;
+					dst.yawDegrees = prev.yawDegrees;
+					dst.placementDirty = true;
 				}
 			}
 			formation.slots = std::move(nextSlots);
