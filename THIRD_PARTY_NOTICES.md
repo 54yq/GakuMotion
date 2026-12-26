@@ -100,9 +100,9 @@ include/GakuStageApi.h (AGPL-3.0). No Stage implementation or binary is bundled.
 ## Optional capture service
 
 The new MIT contract in `include/GakuStageCapture.h` defines
-`gakustage.capture/v1` for this client and [54yq/GakuStage](https://github.com/54yq/GakuStage).
-The provider builds on Stage 70741d7 (AGPL-3.0-only). We checked
-`src/StageMovieSettings.hpp`, `src/StageMovie.hpp` and `src/StagePhoto.hpp` for
+`gakustage.capture/v1` and `gakustage.capture/v2` for this client and [54yq/GakuStage](https://github.com/54yq/GakuStage).
+The provider builds on Stage 70741d7 and 9d64b23 (AGPL-3.0-only). We checked
+`src/StageMovieSettings.hpp`, `src/StageMovie.hpp`, `src/StageOutputCamera.hpp` and `src/StagePhoto.hpp` for
 parameter and session semantics. Motion implements its own UI and transport
 and discovers the optional provider at runtime via GakuLoader. No Stage
 implementation, assets, encoder libraries or executables are bundled with Motion.

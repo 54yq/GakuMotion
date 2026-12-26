@@ -39,8 +39,8 @@ describe('TransportBar', () => {
     expect(screen.getByRole('button', { name: '播放' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '预览第一帧' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '快退' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '快进' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '上一帧' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '下一帧' })).toBeDisabled()
     expect(screen.getByRole('slider', { name: '播放进度' })).toHaveAttribute('data-disabled', '')
     // Secondary prev/next controls are tucked inside PrecisionControlPanel, not in the center main bar
     expect(screen.queryByRole('button', { name: '上一曲' })).not.toBeInTheDocument()
@@ -51,19 +51,32 @@ describe('TransportBar', () => {
     expect(within(menu).getByRole('menuitem', { name: '停止并复位' })).toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('plays, pauses, fast-forwards, rewinds, and stops a loaded motion via precision menu', async () => {
+  it('steps one motion frame in either direction independently of the keyboard seek interval', async () => {
+    await motionStore.selectMotion('hikari-no-saki', false)
+    motionStore.setSeekStepSeconds(15)
+    const user = userEvent.setup()
+    const rpc = vi.spyOn(bridge, 'request')
+    renderBar()
+    expect(screen.queryByRole('button', { name: /快退|快进/ })).toBeNull()
+    const fps = motionStore.getState().player.fps
+    await user.click(screen.getByRole('button', { name: '下一帧' }))
+    await waitFor(() => expect(motionStore.getState().player.time).toBeCloseTo(1 / fps, 6))
+    expect(motionStore.getState().player.state).toBe('paused')
+    await user.click(screen.getByRole('button', { name: '上一帧' }))
+    await waitFor(() => expect(motionStore.getState().player.time).toBe(0))
+    expect(rpc.mock.calls.filter(([op]) => op.startsWith('player.'))).toEqual([
+      ['player.stepFrame', { delta: 1 }],
+      ['player.stepFrame', { delta: -1 }],
+    ])
+  })
+
+  it('plays, pauses, and stops a loaded motion via precision menu', async () => {
     await motionStore.selectMotion('hikari-no-saki', false)
     const user = userEvent.setup()
     renderBar()
     expect(screen.getByTestId('transport-title')).toHaveTextContent('輝きの先へ')
     await user.click(screen.getByRole('button', { name: '播放' }))
     await waitFor(() => expect(motionStore.getState().player.state).toBe('playing'))
-
-    await user.click(screen.getByRole('button', { name: '快进' }))
-    await waitFor(() => expect(motionStore.getState().player.time).toBeGreaterThanOrEqual(4.9))
-
-    await user.click(screen.getByRole('button', { name: '快退' }))
-    await waitFor(() => expect(motionStore.getState().player.time).toBeLessThan(1.5))
 
     await user.click(screen.getByRole('button', { name: '暂停' }))
     await waitFor(() => expect(motionStore.getState().player.state).toBe('paused'))

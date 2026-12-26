@@ -78,7 +78,7 @@ namespace GakuMotion
 		int64_t navigationFrame{-1};
 		float navigationFrameTime{0.0f};
 		bool loop{true};
-		// Temporary realtime capture policy. Never persist this as a play mode.
+		// Temporary capture policy. Never persist this as a play mode.
 		bool capturePlayOnce{false};
 		bool finished{false}; // Consumed by Core for automatic playlist advancement.
 		bool muted{false};
@@ -904,6 +904,10 @@ namespace GakuMotion
 		{
 			if (state == PlaybackState::Playing && !scrubbing)
 			{
+				// An accepted Stage sample supplies the next time and its simulation
+				// delta. Actor ticks must not replace that delta with wall time or zero.
+				if (capturePlayOnce && clockConfig.runMode == performance::PlaybackRunMode::ForRecording &&
+					clockConfig.source == performance::ClockSource::External) return;
 				AdvanceClock(deltaTime);
 
 				// Loop handling

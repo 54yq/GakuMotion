@@ -23,19 +23,22 @@ afterEach(() => {
 })
 
 describe('Motion capture', () => {
-  it('delegates a whole track to the native session and keeps it running across navigation', async () => {
+  it('defaults to a whole-track offline export and keeps it running across navigation', async () => {
     const user = userEvent.setup()
     await motionStore.selectMotion('hikari-no-saki', false)
     const rpc = vi.spyOn(bridge, 'request')
     render(<MotionApp />)
     const click = async (name: string) => user.click(await screen.findByRole('button', { name }))
     await click('拍摄')
-    const start = await screen.findByRole('button', { name: '开始录制' })
+    const start = await screen.findByRole('button', { name: '开始导出' })
     await waitFor(() => expect(start).toBeEnabled())
+    expect(screen.getByRole('combobox', { name: '画面来源' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: '画面来源' })).toHaveTextContent('净画面')
+    expect(screen.getByRole('combobox', { name: '声音来源' })).toHaveTextContent('导入的音轨')
     await user.click(start)
     expect(await screen.findByRole('progressbar', { name: '录制进度' })).toBeVisible()
     expect(rpc).toHaveBeenCalledWith('capture.session', {
-      op: 'start', whole: true, fps: 60, encoder: 'auto', size: 'fit1080', format: 'mp4',
+      op: 'start', offline: true, clean: true, whole: true, fps: 60, encoder: 'auto', size: 'fit1080', format: 'mp4',
       audio: true, audioCodec: 'aac', audioKbps: 256,
     })
     await click('舞台')
@@ -43,7 +46,7 @@ describe('Motion capture', () => {
     await click('拍摄')
     await user.click(await screen.findByRole('tab', { name: '照片' }))
     expect(screen.getByRole('button', { name: '直接截图' })).toBeDisabled()
-    await click('停止录制')
+    await click('停止导出')
     await user.click(screen.getByRole('tab', { name: '游戏内录' }))
     expect(await screen.findByText(/preview\.mp4/)).toBeVisible()
     await click('打开文件夹')
@@ -56,13 +59,15 @@ describe('Motion capture', () => {
     const rpc = vi.spyOn(bridge, 'request')
     render(<CapturePage />)
     await screen.findByText(/请先在曲库载入/)
-    const start = screen.getByRole('button', { name: '开始录制' })
+    const start = screen.getByRole('button', { name: '开始导出' })
     expect(start).toBeDisabled()
     const choose = async (name: string, value: string) => {
       await user.click(screen.getByRole('combobox', { name }))
       await user.click(await screen.findByRole('option', { name: value }))
     }
     await choose('录制方式', '手动录制')
+    expect(screen.getByRole('combobox', { name: '画面来源' })).toHaveTextContent('游戏窗口')
+    expect(screen.getByRole('combobox', { name: '声音来源' })).toHaveTextContent('游戏进程混音')
     await choose('音频编码', 'ALAC 无损')
     await choose('视频格式', 'MKV')
     expect(screen.getByRole('combobox', { name: '音频编码' })).toHaveTextContent('AAC · 256 kbps')
@@ -72,14 +77,103 @@ describe('Motion capture', () => {
     await user.click(await screen.findByRole('button', { name: '停止录制' }))
     expect(await screen.findByText(/preview\.mkv/)).toBeVisible()
     expect(rpc).toHaveBeenCalledWith('capture.session',
-      expect.objectContaining({ op: 'start', whole: false, format: 'mkv', audioCodec: 'aac', audio: false }))
+      expect.objectContaining({ op: 'start', offline: false, clean: false, whole: false, format: 'mkv', audioCodec: 'aac', audio: false }))
     await user.click(screen.getByRole('tab', { name: '照片' }))
     await user.click(screen.getByRole('button', { name: '直接截图' }))
+    expect(await screen.findByText(/clean\.png/)).toBeVisible()
+    expect(rpc).toHaveBeenCalledWith('capture.session', { op: 'photo', clean: true })
+    await choose('画面来源', '游戏窗口')
+    await user.click(screen.getByRole('button', { name: '直接截图' }))
+    expect(rpc).toHaveBeenCalledWith('capture.session', { op: 'photo', clean: false })
     expect(await screen.findByText(/preview\.png/)).toBeVisible()
     await user.click(screen.getByRole('button', { name: '打开文件夹' }))
     expect(rpc).toHaveBeenCalledWith('capture.session', { op: 'openPhoto' })
     expect(rpc.mock.calls.some(([method]) => method === 'screenshot.capture')).toBe(false)
   })
+
+  it('honors real-time clean feed and limits offline rates to 60 and 120 FPS', async () => {
+    await motionStore.selectMotion('hikari-no-saki', false)
+    const rpc = vi.spyOn(bridge, 'request')
+    const user = userEvent.setup()
+    render(<CapturePage />)
+    await waitFor(() => expect(screen.getByRole('button', { name: '开始导出' })).toBeEnabled())
+    const choose = async (name: string, value: string) => {
+      await user.click(screen.getByRole('combobox', { name }))
+      await user.click(await screen.findByRole('option', { name: value }))
+    }
+    await choose('录制方式', '实时整曲录制')
+    await choose('画面来源', '净画面')
+    await choose('帧率', '30 FPS')
+    await user.click(screen.getByRole('button', { name: '开始录制' }))
+    expect(rpc).toHaveBeenCalledWith('capture.session', expect.objectContaining({
+      op: 'start', offline: false, whole: true, clean: true, fps: 30, audio: true,
+    }))
+    await user.click(await screen.findByRole('button', { name: '停止录制' }))
+    await screen.findByText(/preview\.mp4/)
+    await choose('录制方式', '离线导出')
+    const fps = screen.getByRole('combobox', { name: '帧率' })
+    expect(fps).toHaveTextContent('60 FPS')
+    await user.click(fps)
+    expect((await screen.findAllByRole('option')).map(el => el.textContent)).toEqual(['60 FPS', '120 FPS'])
+    await user.click(screen.getByRole('option', { name: '120 FPS' }))
+    await user.click(screen.getByRole('button', { name: '开始导出' }))
+    expect(rpc).toHaveBeenCalledWith('capture.session', expect.objectContaining({
+      op: 'start', offline: true, clean: true, whole: true, fps: 120,
+    }))
+  })
+
+  it('requires explicit silence when a motion has no audio track', async () => {
+    await motionStore.selectMotion('practice-room', false)
+    const user = userEvent.setup()
+    const rpc = vi.spyOn(bridge, 'request')
+    render(<CapturePage />)
+    expect(await screen.findByText(/没有可用音轨/)).toBeVisible()
+    const start = screen.getByRole('button', { name: '开始导出' })
+    expect(start).toBeDisabled()
+    await user.click(screen.getByRole('combobox', { name: '声音来源' }))
+    await user.click(await screen.findByRole('option', { name: '静音' }))
+    await user.click(start)
+    expect(rpc).toHaveBeenCalledWith('capture.session', expect.objectContaining({ op: 'start', offline: true, audio: false }))
+  })
+
+  it('never silently downgrades a missing clean feed to a window capture', async () => {
+    const status = await bridge.request('capture.session', { op: 'status' })
+    vi.spyOn(bridge, 'request').mockResolvedValue({ ...status, canPlay: true, canClean: false })
+    const user = userEvent.setup()
+    render(<CapturePage />)
+    await screen.findByText(/当前无法读取净画面.*更新 GakuStage/)
+    expect(screen.getByRole('button', { name: '开始导出' })).toBeDisabled()
+    await user.click(screen.getByRole('tab', { name: '照片' }))
+    const take = screen.getByRole('button', { name: '直接截图' })
+    expect(take).toBeDisabled()
+    await user.click(screen.getByRole('combobox', { name: '画面来源' }))
+    await user.click(await screen.findByRole('option', { name: '游戏窗口' }))
+    expect(take).toBeEnabled()
+  })
+
+  it('shows binding and clock guidance if a loaded track cannot start', async () => {
+    await motionStore.selectMotion('hikari-no-saki', false)
+    const status = await bridge.request('capture.session', { op: 'status' })
+    vi.spyOn(bridge, 'request').mockResolvedValue({ ...status, canPlay: false })
+    render(<CapturePage />)
+    expect(await screen.findByText(/请检查角色绑定、场景控制权和播放时钟/)).toBeVisible()
+    expect(screen.queryByText(/请先在曲库载入/)).toBeNull()
+    expect(screen.getByRole('button', { name: '开始导出' })).toBeDisabled()
+  })
+
+  it.each([['waiting', '等待首帧'], ['paused', '已暂停']] as const)(
+    'keeps the stop button available when a status poll fails during %s', async (phase, label) => {
+      const status = await bridge.request('capture.session', { op: 'status' })
+      vi.spyOn(bridge, 'request')
+        .mockResolvedValueOnce({ ...status, phase, offline: true, whole: true, busy: true, owned: true })
+        .mockRejectedValue(new Error('Stage 正在更新画面'))
+      render(<CapturePage />)
+      await screen.findByText('Stage 正在更新画面')
+      expect(screen.getByText(label)).toBeVisible()
+      expect(screen.getByRole('button', { name: '停止导出' })).toBeEnabled()
+      expect(screen.queryByRole('button', { name: '开始导出' })).toBeNull()
+    },
+  )
 
   it.each([
     { available: true, busy: true, message: 'Stage 正在录制' },
@@ -90,7 +184,7 @@ describe('Motion capture', () => {
     render(<CapturePage />)
     expect(await screen.findByText(blocked.message)).toBeVisible()
     expect(screen.queryByRole('button', { name: '停止录制' })).toBeNull()
-    expect(screen.getByRole('button', { name: '开始录制' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '开始导出' })).toBeDisabled()
     await userEvent.setup().click(screen.getByRole('tab', { name: '照片' }))
     expect(screen.getByRole('button', { name: '直接截图' })).toBeDisabled()
   })

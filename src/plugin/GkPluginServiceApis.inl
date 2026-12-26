@@ -1036,7 +1036,9 @@ void MotionTick(void*, float)
 			core.RejectObsoleteControlCommands();
 		}
 		phase = "stage-capture";
-		g_stageCapture.Tick(GakuMotion::Core::Instance());
+		const bool ready = g_runtimeReady.load(std::memory_order_acquire);
+		g_stageCapture.Tick(GakuMotion::Core::Instance(), ready && g_faceUnityFrame ? g_faceUnityFrame() : 0,
+			ready ? CurrentCaptureTexture : nullptr, ready ? g_unityRenderedFrameCount : nullptr);
 	}
 	catch (const std::exception& e)
 	{

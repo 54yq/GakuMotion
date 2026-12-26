@@ -452,7 +452,11 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
 
 `capture.session` 的 `op` 可选 `status`、`start`、`stop`、`photo`、`openMovie`、`openPhoto`。整曲使用 `start` 和 `whole: true`，手动使用 `whole: false`。照片直接写入 PNG。仅原生端持有票据，界面轮询只读状态，不负责心跳和停止计时。服务缺失时 `available=false`，其他任务占用时 `busy=true` 且 `owned=false`。时间单位为秒。
 
-原生接口见 `include/GakuStageCapture.h`。Motion 逐次查询 `gakustage.capture/v1`，用 `command` 预约，游戏线程通过 `update` 确认起播。只有当前任务的票据能够停止录制。收到停止命令后，在文件写完并归还资源前保持忙碌。该接口只处理实时游戏窗口，不申请 Motion 的外部锁步时钟。
+原生接口见 `include/GakuStageCapture.h`。游戏窗口仍走 `gakustage.capture/v1`。净画面录像和照片用 `clean: true`，要求 `gakustage.capture/v2`。离线录像用 `offline: true`，强制整曲和净画面，帧率为 60 或 120。此时 `audio: true` 使用已导入的音轨，音频路径和时长由原生端从曲目读取。实时录像的同一选项使用游戏进程混音。
+
+状态中的 `canClean` 和 `canOffline` 表示服务能力，实际能否读到纹理由游戏线程检查。`hasAudio` 表示已找到导入音轨。`offline` 和 `clean` 表示当前任务类型。离线进度用已提交帧数除以输出帧率。准备音轨、采集、封装期间保持忙碌。
+
+Motion 逐次查询服务，用 `command` 预约。游戏线程通过 `update` 确认起播。离线时从第 0 帧开始，每次只在 Stage 接受当前画面后推进一次。FrameIndex 与 Unity 帧必须连续。只有当前任务的票据能够停止录制，写入完成后才允许重新预约。
 
 以上方法与事件已在 `src/web/GkBridgeTypes.hpp` 与 `src/web/GkBridgeDispatch.inl` 实现并纳入 `motion.hello.supportedMethods` / `supportedEvents`，前端据此自动启用对应控件。
 

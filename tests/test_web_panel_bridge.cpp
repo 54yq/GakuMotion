@@ -222,7 +222,10 @@ static void TestStageCaptureBridge()
 	Check(!f.Ok(f.Req(method, R"({"op":"stop"})")) && !stops, "cannot stop Stage");
 	occupied = false;
 	Check(!f.Ok(f.Req(method, R"({"op":"start","fps":24.5})")), "reject non-integral rate");
-	const auto* start = R"({"v":1,"id":9,"type":"request","method":"capture.session","params":{"op":"start","fps":60,"offline":true}})";
+	Check(!f.Ok(f.Req(method, R"({"op":"start","fps":60,"offline":true})")) &&
+		!f.Ok(f.Req(method, R"({"op":"photo","clean":true})")) && !starts && !core.captureReserved,
+		"v1 cannot silently downgrade offline or clean to game-window capture");
+	const auto* start = R"({"v":1,"id":9,"type":"request","method":"capture.session","params":{"op":"start","fps":60}})";
 	uint32_t bytes{};
 	Check(f.bridge->HandleMessage(start, 0, nullptr, &bytes) == GAKU_E_SIZE && bytes && !starts,
 		"size probe cannot start the transport");
@@ -257,6 +260,121 @@ static void TestStageCaptureBridge()
 	client.Shutdown(core);
 	client.Shutdown(core);
 	Check(!core.captureReserved && stops == 2, "shutdown stop is idempotent");
+}
+
+static void TestOfflineCaptureBridge()
+{
+	BeginTest("offline_capture_bridge");
+	Fixture f;
+	auto& core = f.core;
+	f.LoadSyntheticClip();
+	int actor{};
+	SceneActorObservation first;
+	first.actor = &actor;
+	first.instanceId = 1;
+	core.sceneActorRegistry.Publish({first});
+	core.initialized = core.controlActive = core.performancePanel.writable = true;
+	core.currentActor = core.player.controller.targetActor = &actor;
+	core.player.state = PlaybackState::Preview;
+	core.player.SyncClockState(2);
+	static uint64_t ticket{}, accepted{}, length{};
+	static int stops{}, rt{};
+	static bool available = true, audio{};
+	static std::string mix;
+	StageCaptureClient client([](GakuStageCaptureServiceV1&) { return false; },
+		[](GakuStageCaptureServiceV2& api) {
+			api = {2, sizeof(api)};
+			api.command = [](const char* action, uint64_t id, const char* options, uint64_t frames,
+				const char* wav, GakuStageCaptureStateV1* state) -> GakuStatus {
+				std::string_view op(action);
+				if (op == "start") {
+					const auto args = ParseJson(options);
+					Check(!id && !ticket && args.BoolPath("offline", false) && args.BoolPath("whole", false) &&
+						args.BoolPath("clean", false), "whole and clean are enforced even for raw RPC");
+					Check(frames == 480 && args.IntPath("fps", 0) == 120, "exact duration on v2");
+					Check(audio ? wav && wav == mix : !wav, "no source substitution");
+					accepted = 0;
+					length = frames;
+					id = ticket = 42;
+				} else if (op == "stop") {
+					Check(id == ticket && id, "cancel own take");
+					++stops;
+					ticket = 0;
+				} else if (op == "photo") {
+					Check(ParseJson(options).BoolPath("clean", false), "clean still routed to v2");
+					id = ticket = 17;
+				}
+				state->ticket = ticket == id ? ticket : 0;
+				state->busy = ticket != 0;
+				return GAKU_OK;
+			};
+			api.update = [](uint64_t id, uint32_t playing, uint64_t frame, uint64_t unityFrame,
+				void* target, uint32_t* action) -> GakuStatus {
+				if (!ticket || ticket != id) return GAKU_E_CONFLICT;
+				Check(target == &rt, "provides the borrowed texture");
+				if (ticket == 17) { ticket = 0; return GAKU_OK; }
+				if (!playing) {
+					Check(frame == UINT64_MAX, "no sampling before ready");
+					*action = GAKU_STAGE_CAPTURE_PLAY;
+				} else {
+					Check(frame == accepted && unityFrame == frame + 10, "sequential source frames");
+					*action = ++accepted == length ? GAKU_STAGE_CAPTURE_FINISHED : GAKU_STAGE_CAPTURE_ACCEPTED;
+				}
+				return GAKU_OK;
+			};
+			return available;
+		}, [](const Core::OfflineCaptureInfo&, const std::string&, const std::string& path) {
+			mix = path;
+			std::ofstream(MotionPathFromUtf8(path)) << "synthetic";
+			return std::string{};
+		});
+	HostHooks hooks;
+	hooks.captureSession = [&](const jsonlite::Value& params) { return client.Command(core, params); };
+	f.bridge = std::make_unique<Bridge>(core, hooks);
+	constexpr auto method = "capture.session";
+	constexpr auto mute = R"({"op":"start","offline":true,"whole":false,"clean":false,"fps":120,"audio":false})";
+	constexpr auto sound = R"({"op":"start","offline":true,"fps":120,"audio":true})";
+	const auto texture = +[]() -> void* { return &rt; };
+	Check(!f.Ok(f.Req(method, sound)) && !core.captureReserved, "missing audio must not silently mute");
+	Check(!f.Ok(f.Req(method, R"({"op":"start","offline":true,"fps":30})")) && !ticket, "unsupported offline rate");
+	Check(f.Ok(f.Req(method, mute)) && core.captureReserved && ticket, "start offline");
+	Check(f.ErrorCode(f.Req("player.stepFrame", R"({"delta":1})")) == "busy", "cannot step during export");
+	client.Tick(core, 9, texture);
+	for (uint64_t i=0; i<480; ++i) {
+		++core.player.evaluatedFrameSerial;
+		client.Tick(core, i+10, texture);
+	}
+	Check(accepted == 480 && core.captureReserved && core.player.state == PlaybackState::Paused &&
+		!stops && !f.Ok(f.Req(method, mute)), "exact end holds final pose and drains before next take");
+	ticket = 0;
+	client.Tick(core);
+	Check(!core.captureReserved && f.Ok(f.Req(method, mute)), "can start again after drain");
+	client.Tick(core, 9, texture);
+	client.Tick(core, 10, texture);
+	Check(!core.captureReserved && stops == 1 && !accepted, "missing pose cannot duplicate a frame");
+	Check(f.Ok(f.Req(method, mute)), "restart after pose loss");
+	client.Tick(core, 9, texture, []{return 88;});
+	++core.player.evaluatedFrameSerial;
+	client.Tick(core, 10, texture, []{return 88;});
+	Check(!core.captureReserved && stops == 2 && !accepted, "no render despite actor tick cannot repeat a frame");
+	Check(f.Ok(f.Req(method, R"({"op":"photo","clean":true})")), "clean photo admitted");
+	client.Tick(core, 12, texture);
+	client.Tick(core);
+	Check(!core.captureReserved && stops == 2, "photo releases without movie stop");
+	auto temp = std::filesystem::temp_directory_path().u8string();
+	core.configRoot.assign(temp.begin(), temp.end());
+	core.player.currentMotionDir = "synthetic/no-track-files";
+	core.player.hasResolvedAudio = audio = true;
+	Check(f.Ok(f.Req(method, sound)) && !ticket && core.captureReserved, "mixing reserves clock before starting encoder");
+	for (int i=0; i<200 && !ticket && core.captureReserved; ++i) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		client.Tick(core, 9, texture);
+	}
+	Check(ticket && !mix.empty() && std::filesystem::exists(MotionPathFromUtf8(mix)), "local mix lifetime");
+	available = false;
+	client.Tick(core, 10, texture);
+	Check(!core.captureReserved && core.player.clockConfig.runMode == performance::PlaybackRunMode::Realtime &&
+		!std::filesystem::exists(MotionPathFromUtf8(mix)), "provider loss restores clock and removes temporary mix");
 }
 
 static void TestRealtimeCaptureTransport()
@@ -2855,6 +2973,7 @@ int main()
 	TestWireFraming();
 	TestRealtimeCaptureTransport();
 	TestStageCaptureBridge();
+	TestOfflineCaptureBridge();
 	TestHelloCapabilities();
 	TestStateSnapshot();
 	TestTransportQueue();

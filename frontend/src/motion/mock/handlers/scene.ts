@@ -16,6 +16,7 @@ export function createSceneHandlers(ctx: MockHandlerContext): MockHandlerMap {
   let clockEnd = 0
   const capture: CaptureState = {
     available: true, busy: false, owned: false, whole: false, phase: 'idle', message: '',
+    offline: false, clean: false, canClean: true, canOffline: true, hasAudio: false,
     path: '', photoPath: '', elapsed: 0, duration: 0, canPlay: false, encoded: 0, repeats: 0,
   }
   let recording: { start: number; fps: number; format: string } | undefined
@@ -42,18 +43,25 @@ export function createSceneHandlers(ctx: MockHandlerContext): MockHandlerMap {
     },
   }
   return {
-    'capture.session': ({ op, whole, fps, format }) => {
+    'capture.session': ({ op, whole, fps, format, clean, offline, audio }) => {
       ctx.requireCapability('capture.session')
       capture.canPlay = state.player.duration > 0
+      capture.hasAudio = !!state.entries.find(entry => entry.id === state.loaded.motionKey)?.hasAudio
+      capture.canOffline = capture.canPlay && !state.clock.leaseId
       if (!recording) capture.duration = state.player.duration
       if (op === 'start' || op === 'photo') {
         ctx.requireAllowed()
         if (recording) throw new BridgeError('not_ready', '拍摄任务尚未结束。')
-        if (op === 'photo') capture.photoPath = 'GakuStage/Photos/preview.png'
+        if (op === 'photo') capture.photoPath = 'GakuStage/Photos/' + (clean ? 'clean' : 'preview') + '.png'
         else {
           if (whole) ctx.requireClip()
+          if (offline && (!whole || !clean || (fps !== 60 && fps !== 120) || !capture.canOffline || (audio && !capture.hasAudio))) {
+            throw new BridgeError('not_ready', '离线导出条件未满足。')
+          }
           recording = { start: performance.now(), fps: Number(fps), format: String(format) }
           capture.whole = Boolean(whole)
+          capture.offline = Boolean(offline)
+          capture.clean = Boolean(clean)
           capture.path = ''
         }
       }

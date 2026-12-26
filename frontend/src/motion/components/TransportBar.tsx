@@ -5,9 +5,9 @@ import {
   RiPlayFill,
   RiRepeatFill,
   RiRepeatOneFill,
-  RiRewindFill,
+  RiSkipBackFill,
   RiShuffleFill,
-  RiSpeedFill,
+  RiSkipForwardFill,
   RiEyeLine,
   RiStopFill,
 } from '@remixicon/react'
@@ -64,7 +64,6 @@ export function TransportBar() {
   const clockRunMode = useMotionStore((state) => state.clock.runMode)
   const audioEffect = useMotionStore((state) => state.audioEffect)
   const capabilities = useMotionStore((state) => state.capabilities)
-  const seekStepSeconds = useMotionStore((state) => state.seekStepSeconds)
   const precisionOpen = useMotionStore((state) => state.precisionPanelOpen)
   const precisionJumpOpen = useMotionStore((state) => state.precisionJumpOpen)
   const scrubActive = useMotionStore((state) => state.scrub.active)
@@ -76,6 +75,7 @@ export function TransportBar() {
   const duration = player.duration > 0 ? player.duration : 0
   const scrubEnabled = hasClip && duration > 0 && supports('player.scrubBegin')
   const transportSupported = supports('player.play')
+  const canStep = hasClip && !scrubActive && supports('player.stepFrame')
 
   const isPlaying = player.state === 'playing'
   const isPaused = player.state === 'paused'
@@ -185,7 +185,7 @@ export function TransportBar() {
             </div>
           </div>
 
-          {/* Center: PlayMode hot-toggle + Rewind + Play/Pause + Fast-Forward + Preview First Frame */}
+          {/* Center: play mode, frame stepping, playback, first frame and unload */}
           <div className="gm-controls flex shrink-0 items-center gap-1.5">
             <IconTooltip label={t(lang, 'transport.playModeTooltip', { mode: currentPlayModeLabel })}>
               <Button
@@ -202,17 +202,17 @@ export function TransportBar() {
               </Button>
             </IconTooltip>
 
-            <IconTooltip label={t(lang, 'transport.rewindTooltip', { seconds: seekStepSeconds })}>
+            <IconTooltip label={t(lang, 'precision.prevFrame') + ' (Shift + ←)'}>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
                 className="size-9 rounded-md text-foreground/85 hover:bg-accent"
-                aria-label={t(lang, 'transport.rewindAria')}
-                disabled={!hasClip || !supports('player.seek')}
-                onClick={() => void motionStore.seekRelative(-seekStepSeconds)}
+                aria-label={t(lang, 'precision.prevFrame')}
+                disabled={!canStep}
+                onClick={() => void motionStore.stepFrame(-1)}
               >
-                <RiRewindFill className="size-[18px]" />
+                <RiSkipBackFill className="size-[18px]" />
               </Button>
             </IconTooltip>
 
@@ -238,17 +238,17 @@ export function TransportBar() {
               </Button>
             </IconTooltip>
 
-            <IconTooltip label={t(lang, 'transport.forwardTooltip', { seconds: seekStepSeconds })}>
+            <IconTooltip label={t(lang, 'precision.nextFrame') + ' (Shift + →)'}>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
                 className="size-9 rounded-md text-foreground/85 hover:bg-accent"
-                aria-label={t(lang, 'transport.forwardAria')}
-                disabled={!hasClip || !supports('player.seek')}
-                onClick={() => void motionStore.seekRelative(seekStepSeconds)}
+                aria-label={t(lang, 'precision.nextFrame')}
+                disabled={!canStep}
+                onClick={() => void motionStore.stepFrame(1)}
               >
-                <RiSpeedFill className="size-[18px]" />
+                <RiSkipForwardFill className="size-[18px]" />
               </Button>
             </IconTooltip>
 

@@ -33,6 +33,8 @@ namespace StageLoader
 	inline const void *setActive = nullptr, *activeSelf = nullptr;
 	inline const void *setPosition = nullptr, *setRotation = nullptr;
 	inline const void *cameraMain = nullptr, *cameraSetFlags = nullptr, *cameraGetFlags = nullptr;
+	inline const void *cameraTexture = nullptr, *cameraComponent = nullptr, *vlTexture = nullptr;
+	inline void* vlCameraClass = nullptr;
 	inline const void *cameraSetColor = nullptr, *cameraGetColor = nullptr;
 	inline const void *cameraGetFarClip = nullptr, *cameraSetFarClip = nullptr;
 	inline const void *cameraGetOcclusion = nullptr, *cameraSetOcclusion = nullptr;
@@ -494,6 +496,11 @@ namespace StageLoader
 		setPosition = find(transformClass, "set_position", false, {0x01}, {{0x11, unity("Vector3")}});
 		setRotation = find(transformClass, "set_rotation", false, {0x01}, {{0x11, unity("Quaternion")}});
 		cameraMain = find(camera, "get_main", true, {0x12, camera}, {});
+		auto* renderTexture = unity("RenderTexture");
+		cameraTexture = find(camera, "get_targetTexture", false, {0x12, renderTexture}, {});
+		cameraComponent = find(componentClass, "GetComponent", false, {0x12, componentClass}, {{0x12, type}});
+		vlCameraClass = FindClass("vl-unity.Runtime.dll", "VL.Rendering", "VLSRPAdditionalCameraData");
+		vlTexture = vlCameraClass ? find(vlCameraClass, "get_targetTexture", false, {0x12, renderTexture}, {}) : nullptr;
 		cameraSetFlags = find(camera, "set_clearFlags", false, {0x01}, {{0x11, clearFlags}});
 		cameraGetFlags = find(camera, "get_clearFlags", false, {0x11, clearFlags}, {});
 		cameraSetColor = find(camera, "set_backgroundColor", false, {0x01}, {{0x11, color}});
@@ -597,6 +604,22 @@ bool HelperTryGetActiveSelf(void* go, bool& value)
 	return true;
 }
 void* HelperCameraGetMain() { return StageLoader::Invoke(StageLoader::cameraMain); }
+
+// Borrow the camera's completed output before UI composition. Photography
+// may put it on the render pipeline component instead of Camera itself.
+// Never retarget a camera, force a second render or retain a Unity object.
+void* CurrentCaptureTexture()
+{
+	using namespace StageLoader;
+	auto* camera = HelperCameraGetMain();
+	if (!camera) return nullptr;
+	if (auto* texture = Invoke(cameraTexture, camera)) return texture;
+	if (!cameraComponent || !vlTexture || !il2cpp_class_get_type || !il2cpp_type_get_object) return nullptr;
+	auto* type = il2cpp_class_get_type(vlCameraClass);
+	void* args[]{type ? il2cpp_type_get_object(type) : nullptr};
+	auto* data = args[0] ? Invoke(cameraComponent, camera, args) : nullptr;
+	return data ? Invoke(vlTexture, data) : nullptr;
+}
 void HelperCameraSetClearFlags(void* camera, int flags)
 {
 	void* args[1]{&flags};

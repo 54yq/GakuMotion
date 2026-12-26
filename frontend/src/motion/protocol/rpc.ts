@@ -80,6 +80,8 @@ export type PerformanceAction = 'clockTrial' | 'effect' | 'step' | 'bind' | 'det
 
 export interface CaptureSettings {
   whole: boolean
+  offline: boolean
+  clean: boolean
   fps: number
   size: string
   format: string
@@ -90,7 +92,8 @@ export interface CaptureSettings {
 }
 
 export type CaptureRequest =
-  | { op: 'status' | 'photo' | 'stop' | 'openPhoto' | 'openMovie' }
+  | { op: 'status' | 'stop' | 'openPhoto' | 'openMovie' }
+  | { op: 'photo'; clean: boolean }
   | ({ op: 'start' } & CaptureSettings)
 
 export interface CaptureState {
@@ -98,7 +101,12 @@ export interface CaptureState {
   busy: boolean
   owned: boolean
   whole: boolean
-  phase: 'idle' | 'preparing' | 'starting' | 'recording' | 'finishing' | 'photo' | 'busy'
+  offline: boolean
+  clean: boolean
+  canClean: boolean
+  canOffline: boolean
+  hasAudio: boolean
+  phase: 'idle' | 'preparing' | 'waiting' | 'starting' | 'recording' | 'paused' | 'finishing' | 'photo' | 'busy'
   message: string
   path: string
   photoPath: string

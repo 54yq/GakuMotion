@@ -1,5 +1,18 @@
 namespace GakuMotion
 {
+	inline bool Core::StepFrame(int delta)
+	{
+		std::lock_guard lock(stateMutex);
+		if ((delta != -1 && delta != 1) || captureReserved || player.recordingLeaseId ||
+			captureSuspended || player.scrubbing || !InjectionAllowed() || ensembleRestoreUnconfirmed ||
+			!ValidTransportTimeline(player.clip.total_frames, player.clip.fps) ||
+			!(player.timing.motion.speed > 0.f)) return false;
+		// Use the loaded clip's source grid, including its offset and speed.
+		player.StepFrame(delta);
+		SyncFormationTracksToPlayer();
+		return true;
+	}
+
 	inline void Core::ProcessPendingGuiCommands()
 	{
 		std::deque<GuiCommand> commands;
@@ -58,6 +71,7 @@ namespace GakuMotion
 			if (positionCommand && (cmd.key != player.loadedMotionFile ||
 				cmd.loadedGeneration != loadedMotionGeneration || cmd.sceneSession != injectionSession))
 				continue;
+			if (cmd.action == GuiAction::StepFrame && (captureReserved || player.recordingLeaseId || player.scrubbing)) continue;
 			if (canStartInjection && !PrepareInjection()) continue;
 			if (canStartInjection) stageStoppedByTransport = false;
 #ifdef GKMOTION_SCRUB_TRACE
@@ -94,8 +108,7 @@ namespace GakuMotion
 				SyncFormationTracksToPlayer();
 				break;
 			case GuiAction::StepFrame:
-				player.StepFrame(static_cast<int>(cmd.value));
-				SyncFormationTracksToPlayer();
+				StepFrame(static_cast<int>(cmd.value));
 				break;
 			case GuiAction::ReloadMotion: ReloadCurrentMotion();
 				break;

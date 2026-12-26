@@ -37,6 +37,11 @@ export function createTransportSlice(ctx: StoreContext): SliceBundle<ReturnType<
 
       patchCaptureSettings: (patch: Partial<CaptureSettings>): void => {
         const next = { ...ctx.getState().captureSettings, ...patch }
+        if (next.offline) {
+          next.whole = true
+          next.clean = true
+          if (next.fps !== 120) next.fps = 60
+        }
         if (next.format !== 'mp4' && next.audioCodec === 'alac') {
           next.audioCodec = 'aac'
           next.audioKbps = 256

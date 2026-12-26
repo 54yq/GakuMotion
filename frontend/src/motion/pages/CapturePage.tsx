@@ -42,10 +42,9 @@ function useCaptureSession(supported: boolean) {
       if (id === sequence.current) {
         const message = error instanceof Error ? error.message : String(error)
         if (write) setActionError(message)
-        else {
-          setPollError(message)
-          setState(undefined)
-        }
+        // Stage may be submitting an offline frame. Keep the last owner and
+        // the stop button visible until the next successful status reply.
+        else setPollError(message)
       }
     } finally {
       if (write) {
@@ -70,7 +69,7 @@ function useCaptureSession(supported: boolean) {
       sequence.current++
     }
   }, [request, supported, state?.busy])
-  return { state, pending, error: pollError || actionError, request }
+  return { state, pending, stale: Boolean(pollError), error: pollError || actionError, request }
 }
 
 function Choice({ label, items, value, disabled, onChange }: {
@@ -92,9 +91,10 @@ function Choice({ label, items, value, disabled, onChange }: {
 }
 
 const rates = Object.fromEntries([24, 25, 30, 48, 50, 60, 90, 120].map(fps => [fps, fps + ' FPS']))
+const offlineRates = { '60': rates[60], '120': rates[120] }
 const bitrates = Object.fromEntries([128, 192, 256, 320].map(kbps => [kbps, 'AAC · ' + kbps + ' kbps']))
 
-function OutputSettings({ disabled }: { disabled: boolean }) {
+function OutputSettings({ disabled, offline }: { disabled: boolean; offline: boolean }) {
   const lang = useMotionLanguage()
   const config = useMotionStore(s => s.captureSettings)
   const patch = motionStore.patchCaptureSettings
@@ -111,14 +111,15 @@ function OutputSettings({ disabled }: { disabled: boolean }) {
     bodyClassName="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-3 p-3.5">
     <Choice label={t(lang, 'capture.size')} items={sizes} value={config.size}
       disabled={disabled} onChange={size => patch({ size })} />
-    <Choice label={t(lang, 'capture.fps')} items={rates} value={String(config.fps)}
+    <Choice label={t(lang, 'capture.fps')} items={offline ? offlineRates : rates} value={String(config.fps)}
       disabled={disabled} onChange={value => patch({ fps: Number(value) })} />
     <Choice label={t(lang, 'capture.format')} items={{ mp4: 'MP4', mkv: 'MKV', mov: 'MOV' }}
       value={config.format} disabled={disabled} onChange={format => patch({ format })} />
     <Choice label={t(lang, 'capture.encoder')} items={encoders} value={config.encoder}
       disabled={disabled} onChange={encoder => patch({ encoder })} />
-    <Choice label={t(lang, 'capture.sound')} items={{ mix: t(lang, 'capture.mix'), silent: t(lang, 'capture.silent') }}
-      value={config.audio ? 'mix' : 'silent'} disabled={disabled} onChange={value => patch({ audio: value === 'mix' })} />
+    <Choice label={t(lang, 'capture.sound')}
+      items={{ audio: t(lang, offline ? 'capture.trackAudio' : 'capture.mix'), silent: t(lang, 'capture.silent') }}
+      value={config.audio ? 'audio' : 'silent'} disabled={disabled} onChange={value => patch({ audio: value === 'audio' })} />
     <Choice label={t(lang, 'capture.audioCodec')} disabled={disabled || !config.audio}
       items={config.format === 'mp4' ? { ...bitrates, alac: t(lang, 'capture.lossless') } : bitrates}
       value={config.audioCodec === 'alac' ? 'alac' : String(config.audioKbps)}
@@ -131,18 +132,28 @@ export function CapturePage() {
   const supported = useMotionStore(s => s.capabilities.includes('capture.session'))
   const config = useMotionStore(s => s.captureSettings)
   const title = useMotionStore(s => s.player.title)
-  const { state, request, pending, error } = useCaptureSession(supported)
+  const hasTrack = useMotionStore(s => s.player.totalFrames > 0 && s.player.state !== 'stopped')
+  const { state, request, pending, stale, error } = useCaptureSession(supported)
   const [tab, setTab] = React.useState('movie')
+  const [photoClean, setPhotoClean] = React.useState(true)
   const movie = tab === 'movie'
   const path = movie ? state?.path : state?.photoPath
-  const locked = pending || !state?.available || state.busy
+  const locked = pending || stale || !state?.available || state.busy
   const active = state?.busy && state.owned && state.phase !== 'photo'
   const whole = active ? state.whole : config.whole
+  const offline = active ? state.offline : config.offline
+  const clean = active ? state.clean : config.clean
+  const sources = { clean: t(lang, 'capture.clean'), window: t(lang, 'capture.gameWindow') }
   const unavailable = state && !state.available
   const blocked = state?.busy && !state.owned
   const notice = error || state?.message ||
     (unavailable ? t(lang, 'capture.unavailable') : blocked ? t(lang, 'capture.busy') : '')
-  const needTrack = state?.available && !state.busy && whole && !state.canPlay
+  const photoWarning = !locked && photoClean && !state.canClean
+  const movieWarning = locked ? '' :
+    clean && !state.canClean ? t(lang, 'capture.noClean') :
+    whole && !state.canPlay ? t(lang, hasTrack ? 'capture.playBlocked' : 'capture.needTrack') :
+    offline && !state.canOffline ? t(lang, 'capture.noOffline') :
+    offline && config.audio && !state.hasAudio ? t(lang, 'capture.noAudio') : ''
   const heading = t(lang, 'nav.capture')
 
   if (!supported) return <UnsupportedPanel title={heading} methods={['capture.session']} />
@@ -161,14 +172,14 @@ export function CapturePage() {
       {active && <PropertySection className="mt-3" bodyClassName="space-y-2 p-3.5" divided={false}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
-            <span role="status">{t(lang, `capture.${state.phase}`)}</span>
+            <span role="status">{t(lang, offline && state.phase === 'recording' ? 'capture.exporting' : `capture.${state.phase}`)}</span>
             <span className="tabular-nums">
               {formatMmSs(state.elapsed)}{whole && state.duration > 0 && ' / ' + formatMmSs(state.duration)}
             </span>
           </div>
           <Button size="sm" variant="destructive" disabled={pending || state.phase === 'finishing'}
             onClick={() => void request({ op: 'stop' })}>
-            <RiStopFill />{t(lang, 'capture.stop')}
+            <RiStopFill />{t(lang, offline ? 'capture.stopExport' : 'capture.stop')}
           </Button>
         </div>
         {whole && state.duration > 0 && <Progress aria-label={t(lang, 'capture.progress')}
@@ -180,27 +191,38 @@ export function CapturePage() {
         <PropertySection>
           <div className="flex flex-wrap items-end gap-3 px-3.5 py-3">
             <div className="min-w-0 flex-[1_1_12rem]">
-              <Choice label={t(lang, 'capture.mode')} disabled={locked} value={whole ? 'whole' : 'manual'}
-                items={{ whole: t(lang, 'capture.whole'), manual: t(lang, 'capture.manual') }}
-                onChange={value => motionStore.patchCaptureSettings({ whole: value === 'whole' })} />
+              <Choice label={t(lang, 'capture.mode')} disabled={locked} value={offline ? 'offline' : whole ? 'whole' : 'manual'}
+                items={{ offline: t(lang, 'capture.offline'), whole: t(lang, 'capture.whole'), manual: t(lang, 'capture.manual') }}
+                onChange={value => motionStore.patchCaptureSettings({
+                  offline: value === 'offline', whole: value !== 'manual', clean: !offline && clean,
+                })} />
             </div>
-            {!active && <Button disabled={locked || needTrack} onClick={() => void request({ op: 'start', ...config })}>
-              <RiRecordCircleFill />{t(lang, 'capture.start')}
+            <div className="min-w-0 flex-[1_1_12rem]">
+              <Choice label={t(lang, 'capture.picture')} disabled={locked || offline} value={clean ? 'clean' : 'window'}
+                items={sources} onChange={value => motionStore.patchCaptureSettings({ clean: value === 'clean' })} />
+            </div>
+            {!active && <Button disabled={locked || !!movieWarning} onClick={() => void request({ op: 'start', ...config })}>
+              <RiRecordCircleFill />{t(lang, offline ? 'capture.export' : 'capture.start')}
             </Button>}
           </div>
           <div className="space-y-1 px-3.5 py-2.5 text-xs text-muted-foreground">
-            {needTrack ? <p className="text-warning">{t(lang, 'capture.needTrack')}</p> :
+            {movieWarning ? <p className="text-warning">{movieWarning}</p> :
               <p>{whole && title && <span className="mr-2 font-medium text-foreground">{title}</span>}
-                {t(lang, whole ? 'capture.wholeHelp' : 'capture.manualHelp')}</p>}
-            <p>{t(lang, 'capture.window')}</p>
+                {t(lang, offline ? 'capture.offlineHelp' : whole ? 'capture.wholeHelp' : 'capture.manualHelp')}</p>}
+            <p>{t(lang, clean ? 'capture.cleanHelp' : 'capture.window')}</p>
           </div>
         </PropertySection>
-        <OutputSettings disabled={locked} />
+        <OutputSettings disabled={locked} offline={offline} />
       </TabsContent>
       <TabsContent value="photos">
         <PropertySection>
+          <div className="px-3.5 py-3">
+            <Choice label={t(lang, 'capture.picture')} disabled={locked} value={photoClean ? 'clean' : 'window'}
+              items={sources} onChange={value => setPhotoClean(value === 'clean')} />
+            {photoWarning && <p className="mt-1 text-xs text-warning">{t(lang, 'capture.noClean')}</p>}
+          </div>
           <PropertyRow label="PNG" description={t(lang, 'capture.photoHelp')}>
-            <Button disabled={locked} onClick={() => void request({ op: 'photo' })}>
+            <Button disabled={locked || photoWarning} onClick={() => void request({ op: 'photo', clean: photoClean })}>
               <RiCameraFill />{t(lang, state?.owned && state.phase === 'photo' ? 'capture.photo' : 'capture.take')}
             </Button>
           </PropertyRow>

@@ -33,6 +33,20 @@ namespace GakuMotion
 		}
 		if (!AcquirePerformance()) return;
 
+		if (captureRun_.offlineClock && advanceClock)
+		{
+			// More Unity frames than accepted samples would integrate native
+			// springs twice for a single pose. Do not silently encode that run.
+			if (captureRun_.actorFrameSeen && (!physicalFrame || physicalFrame != captureRun_.physicalFrame))
+			{
+				captureRun_.discontinuity = true;
+				player.lastStepDeltaSeconds = 0;
+				return;
+			}
+			captureRun_.actorFrameSeen = true;
+			captureRun_.physicalFrame = physicalFrame;
+		}
+
 		// A multi-actor scene can still use the single-player path until secondary tracks load.
 		const auto resolveCameraAnchor = [&](CameraStageAnchor& anchor, float& yaw, bool primaryAvailable) {
 			if (!formation.active || !ResolveEffectiveStageAnchor(anchor.origin, anchor.rotation)) return false;

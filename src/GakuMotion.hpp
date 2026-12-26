@@ -464,8 +464,7 @@ namespace GakuMotion
 		performance::ClockConfiguration savedClockBeforeLease{};
 		bool savedLoopBeforeLease{true};
 		bool hasSavedLeaseState{false};
-		// Realtime Stage capture keeps the normal audio/engine clock running.
-		// The reservation outlives playback until the encoder has drained.
+		// Both Stage capture modes hold the reservation through encoder drain.
 		bool captureReserved{false};
 
 		// ---- 路径 ----
@@ -549,6 +548,7 @@ namespace GakuMotion
 		void QueueSeek(float seconds) { QueueGui(PositionCommand(GuiAction::Seek, seconds)); }
 		void QueueSeekFrame(int64_t frame);
 		void QueueStepFrame(int delta) { QueueGui(PositionCommand(GuiAction::StepFrame, static_cast<float>(delta))); }
+		bool StepFrame(int delta);
 		void QueueReloadMotion() { QueueGui(PositionCommand(GuiAction::ReloadMotion)); }
 		void QueueScrubBegin(float seconds);
 		void QueueScrubUpdate(float seconds);
@@ -658,6 +658,17 @@ namespace GakuMotion
 		GakuStatus ConfigureClock(uint32_t clockSource, uint32_t fpsNumerator, uint32_t fpsDenominator);
 		bool CanStartCapture();
 		bool ReserveCapture(bool whole);
+		struct OfflineCaptureInfo
+		{
+			std::string audioPath;
+			double duration{}, playbackSpeed{}, audioOffset{}, audioSpeed{}, volume{};
+			uint64_t frames{};
+			uint32_t fps{};
+			bool muted{}, hasAudio{};
+		};
+		bool ReserveOfflineCapture(uint32_t fps, OfflineCaptureInfo& out);
+		bool OfflineFrameReady(uint64_t index);
+		bool ConfirmOfflineFrame(uint64_t index);
 		bool StartCapturePlayback();
 		bool CaptureShouldStop();
 		void EndCapturePlayback();
@@ -778,10 +789,18 @@ namespace GakuMotion
 			PlaybackState initialState{};
 			double lastTime{};
 			std::chrono::steady_clock::time_point lastProgress{};
+			OfflineCaptureInfo offline;
+			performance::ClockConfiguration savedClock{};
+			performance::FixedStep savedFixedClock{};
+			bool offlineClock{}, discontinuity{}, actorFrameSeen{};
+			uint64_t frame{}, serial{}, physicalFrame{}, formationRevision{};
+			std::vector<std::pair<uint64_t, uint64_t>> actorSerials;
 		} captureRun_;
 		bool CaptureClockReadyLocked() const;
 		bool CaptureTrackReadyLocked();
 		bool SameCaptureTrackLocked() const;
+		bool SameOfflineSettingsLocked() const;
+		void RestoreOfflineClockLocked();
 		void NotifyMotionPlaying(bool playing) const;
 		void LogInfo(const std::string& message) const;
 		void LogWarn(const std::string& message) const;

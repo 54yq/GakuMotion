@@ -2991,6 +2991,7 @@ static void TestInjectionRuntimeBoundary()
 }
 
 #include "test_playback_timing.hpp"
+#include "test_offline_capture.hpp"
 #include "test_track_timing.hpp"
 #include "test_actorless_library.hpp"
 #include "test_control_api.hpp"
@@ -3643,6 +3644,7 @@ int main(int argc, char** argv)
  TestPlayerSeekSync();
  TestPlaybackSpeedAndClock();
  TestPlaybackTiming();
+ TestOfflineCapture();
  TestTrackTimingMetadata();
  TestActorlessLibraryCommands(repoRoot);
  TestPlaylistLifecycle(repoRoot);

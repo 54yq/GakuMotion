@@ -109,9 +109,13 @@ namespace GakuMotion
 	inline bool Core::CaptureClockReadyLocked() const
 	{
 		const auto& clock = player.clockConfig;
-		return !player.recordingLeaseId && clock.runMode == performance::PlaybackRunMode::Realtime &&
-			(clock.source == performance::ClockSource::Audio || clock.source == performance::ClockSource::EngineDelta) &&
-			!captureSuspended && !injectionPolicy.Read().captureDepth;
+		if (player.recordingLeaseId || captureSuspended || injectionPolicy.Read().captureDepth) return false;
+		if (captureRun_.offlineClock)
+			return clock.runMode == performance::PlaybackRunMode::ForRecording &&
+				clock.source == performance::ClockSource::External &&
+				clock.fixedFrameRate.numerator == captureRun_.offline.fps && clock.fixedFrameRate.denominator == 1;
+		return clock.runMode == performance::PlaybackRunMode::Realtime &&
+			(clock.source == performance::ClockSource::Audio || clock.source == performance::ClockSource::EngineDelta);
 	}
 
 	inline bool Core::CaptureTrackReadyLocked()
@@ -165,6 +169,116 @@ namespace GakuMotion
 		return true;
 	}
 
+	inline bool Core::ReserveOfflineCapture(uint32_t fps, OfflineCaptureInfo& out)
+	{
+		std::lock_guard lock(stateMutex);
+		out = {};
+		if (!fps || fps > 120 || !CanStartCapture() || !CanOpenLoadedAudio()) return false;
+		OfflineCaptureInfo info{};
+		info.fps = fps;
+		info.duration = player.TimelineDuration();
+		info.playbackSpeed = player.playbackSpeedMultiplier;
+		info.audioOffset = player.timing.audio.offsetSeconds;
+		info.audioSpeed = player.timing.audio.speed;
+		info.volume = player.musicVolume;
+		info.muted = player.muted;
+		info.hasAudio = player.hasResolvedAudio && !player.currentMotionDir.empty();
+		if (info.hasAudio) info.audioPath = player.AudioPath();
+		if (!ValidPerformanceTiming(player.timing) || !std::isfinite(info.volume) ||
+			!std::isfinite(info.playbackSpeed) || info.playbackSpeed < 0.1 || info.playbackSpeed > 5) return false;
+		// Samples are [0, duration). Do not add a duplicate terminal sample
+		// when a decimal clip duration was rounded up to float in its header.
+		const double count = std::ceil(info.duration * fps / info.playbackSpeed);
+		if (count < 1 || count > (std::numeric_limits<uint32_t>::max)()) return false;
+		info.frames = static_cast<uint64_t>(count);
+		if (info.frames > 1 && static_cast<float>((info.frames - 1) * info.playbackSpeed / fps) >= info.duration)
+			--info.frames;
+		std::vector<std::pair<uint64_t, uint64_t>> actors;
+		if (formation.active && !formationTracks.empty())
+			for (const auto& [token, track] : formationTracks)
+				if (track && HasMotionBinding(token)) actors.emplace_back(token, track->evaluatedFrameSerial);
+		out = info;
+		if (!ReserveCapture(true)) return false;
+		captureRun_.offline = std::move(info);
+		captureRun_.actorSerials = std::move(actors);
+		captureRun_.formationRevision = formation.revision;
+		return true;
+	}
+
+	inline bool Core::SameOfflineSettingsLocked() const
+	{
+		const auto& run = captureRun_;
+		const auto& info = run.offline;
+		return !run.discontinuity && run.frame < info.frames && formation.revision == run.formationRevision &&
+			player.playbackSpeedMultiplier == info.playbackSpeed && player.TimelineDuration() == info.duration &&
+			player.timing.audio.offsetSeconds == info.audioOffset && player.timing.audio.speed == info.audioSpeed &&
+			player.musicVolume == info.volume && player.muted == info.muted;
+	}
+
+	inline bool Core::OfflineFrameReady(uint64_t index)
+	{
+		std::lock_guard lock(stateMutex);
+		const auto& run = captureRun_;
+		if (!run.offlineClock || !run.started || run.frame != index || CaptureShouldStop() ||
+			player.evaluatedFrameSerial == run.serial) return false;
+		if (!run.actorSerials.empty() && !formationCameraTicked) return false;
+		for (const auto& [token, serial] : run.actorSerials)
+		{
+			const auto actor = formationTracks.find(token);
+			if (actor == formationTracks.end() || !actor->second || actor->second->evaluatedFrameSerial == serial)
+				return false;
+		}
+		return true;
+	}
+
+	// Called exactly once after Stage has accepted this sample. Keep the fixed
+	// clock anchored at zero; never seek the transport or reset physics per frame.
+	inline bool Core::ConfirmOfflineFrame(uint64_t index)
+	{
+		std::lock_guard lock(stateMutex);
+		if (!OfflineFrameReady(index)) return false;
+		auto& run = captureRun_;
+		if (++run.frame == run.offline.frames)
+		{
+			EndCapturePlayback();
+			return true;
+		}
+		if (!player.fixedClock_.SetFrameIndex(static_cast<int64_t>(run.frame)))
+		{
+			run.discontinuity = true;
+			return false;
+		}
+		const double next = player.fixedClock_.Time().seconds;
+		player.lastStepDeltaSeconds = next - player.preciseTimeSeconds;
+		player.preciseTimeSeconds = next;
+		player.currentTime = static_cast<float>(next);
+		player.lastClockSource = "recording(stage-offline)";
+		run.actorFrameSeen = false;
+		run.serial = player.evaluatedFrameSerial;
+		for (auto& [token, serial] : run.actorSerials)
+			serial = formationTracks.at(token)->evaluatedFrameSerial;
+		run.lastProgress = std::chrono::steady_clock::now();
+		return true;
+	}
+
+	inline void Core::RestoreOfflineClockLocked()
+	{
+		auto& run = captureRun_;
+		if (!run.offlineClock) return;
+		run.offlineClock = false;
+		player.fixedClock_ = run.savedFixedClock;
+		player.SyncClockState(player.preciseTimeSeconds);
+		player.lastStepDeltaSeconds = 0;
+		if (player.state == PlaybackState::Playing)
+		{
+			player.fixedClock_.Resume();
+			// A user-selected replacement may have started while audio was suppressed.
+			player.audioWaitingForTiming = !player.muted && !player.audioStarted;
+		}
+		else player.fixedClock_.Pause();
+		player.SetClockConfiguration(run.savedClock);
+	}
+
 	// Unity thread, after the recorder has armed its video and audio inputs.
 	inline bool Core::StartCapturePlayback()
 	{
@@ -173,9 +287,31 @@ namespace GakuMotion
 		if (!run.whole || run.started || CaptureShouldStop() || !PrepareInjection() ||
 			!CanOpenLoadedAudio()) return false;
 		player.Pause();
+		if (run.offline.fps)
+		{
+			run.savedClock = player.clockConfig;
+			run.savedFixedClock = player.fixedClock_;
+			run.offlineClock = true;
+			run.serial = player.evaluatedFrameSerial;
+			for (auto& [token, serial] : run.actorSerials)
+			{
+				const auto actor = formationTracks.find(token);
+				if (actor == formationTracks.end() || !actor->second)
+				{
+					RestoreOfflineClockLocked();
+					return false;
+				}
+				serial = actor->second->evaluatedFrameSerial;
+			}
+			player.fixedClock_ = performance::FixedStep{};
+			player.fixedClock_.SetPlaybackRate(run.offline.playbackSpeed);
+			player.SetClockConfiguration({performance::PlaybackRunMode::ForRecording,
+				performance::ClockSource::External, {run.offline.fps, 1}, false});
+		}
 		player.Seek(0);
 		player.Play();
 		run.started = player.state == PlaybackState::Playing;
+		if (!run.started) RestoreOfflineClockLocked();
 		player.capturePlayOnce = run.started;
 		run.seeks = player.SeekCount();
 		run.lastProgress = std::chrono::steady_clock::now();
@@ -193,6 +329,7 @@ namespace GakuMotion
 		if (!run.whole) return false;
 		if (!SameCaptureTrackLocked() || run.actorEpoch != sceneActorRegistry.Epoch() ||
 			run.seeks != player.SeekCount() || !CaptureTrackReadyLocked()) return true;
+		if (run.offline.fps && !SameOfflineSettingsLocked()) return true;
 		if (!run.started) return player.state != run.initialState;
 		if (!player.capturePlayOnce || player.state != PlaybackState::Playing ||
 			player.currentTime >= player.TimelineDuration()) return true;
@@ -211,11 +348,13 @@ namespace GakuMotion
 		std::lock_guard lock(stateMutex);
 		if (!captureReserved || captureRun_.ended) return;
 		captureRun_.ended = true;
-		if (!captureRun_.started) return;
+		if (!captureRun_.started) return RestoreOfflineClockLocked();
 		const bool owned = player.capturePlayOnce;
 		player.capturePlayOnce = false;
-		if (!SameCaptureTrackLocked()) return;
-		if (owned && player.state == PlaybackState::Playing) player.Pause();
+		const bool same = SameCaptureTrackLocked();
+		if (same && owned && player.state == PlaybackState::Playing) player.Pause();
+		RestoreOfflineClockLocked();
+		if (!same) return;
 		if (player.state == PlaybackState::Paused)
 		{
 			SyncFormationTracksToPlayer();

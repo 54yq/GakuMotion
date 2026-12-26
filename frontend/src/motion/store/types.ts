@@ -376,7 +376,7 @@ export function initialState(): MotionAppState {
     portraitCache: {},
     page: 'library',
     captureSettings: {
-      whole: true, fps: 60, size: 'fit1080', format: 'mp4', encoder: 'auto',
+      whole: true, offline: true, clean: true, fps: 60, size: 'fit1080', format: 'mp4', encoder: 'auto',
       audio: true, audioCodec: 'aac', audioKbps: 256,
     },
     developerMode: false,

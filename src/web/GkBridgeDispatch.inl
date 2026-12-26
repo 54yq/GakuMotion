@@ -98,6 +98,8 @@ namespace GakuMotion::webpanel
 			std::lock_guard<std::recursive_mutex> lock(core_.stateMutex);
 			if (const auto guard = MutationGuardLocked(); !guard.ok) return guard;
 			if (!core_.player.clip.total_frames) return CmdResult::Err("not_ready", "No motion is loaded");
+			if (core_.captureReserved || core_.player.recordingLeaseId || core_.player.scrubbing)
+				return CmdResult::Err("busy", "拍摄或拖动进度期间无法逐帧移动");
 			core_.QueueStepFrame(static_cast<int>(delta));
 			ForcePlayerEvent();
 			return CmdResult::Ok();

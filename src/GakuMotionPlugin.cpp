@@ -89,6 +89,14 @@ namespace
 	GakuMotion::webpanel::StageCaptureClient g_stageCapture([](GakuStageCaptureServiceV1& api) {
 		return GakuMotion::host::active && GakuMotion::host::api.queryService &&
 			GakuMotion::host::Query(GAKU_STAGE_CAPTURE_SERVICE, api) == GAKU_OK;
+	}, [](GakuStageCaptureServiceV2& api) {
+		// host::Query is pinned to the Loader's v1 built-in service ABI.
+		const auto& host = GakuMotion::host::api;
+		return GakuMotion::host::active && host.queryService &&
+			host.queryService(host.hostContext, GAKU_STAGE_CAPTURE_SERVICE_V2,
+				GAKU_STAGE_CAPTURE_VERSION_V2, sizeof(api), &api) == GAKU_OK;
+	}, [](const GakuMotion::Core::OfflineCaptureInfo& info, const std::string& preset, const std::string& wav) {
+		return GakuMotion::capture::Bake(GakuMotion::audio::EmbeddedAudio({}), info, preset, wav);
 	});
 #include "plugin/GkPluginIl2CppDecls.inl"
 #include "plugin/GkPluginTransformHelpers.inl"
