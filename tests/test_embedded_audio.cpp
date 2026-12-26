@@ -58,7 +58,7 @@ int main(int argc, char**)
     // playback speed a +0.25 s track offset becomes exactly 6000 samples.
     struct Mix {
         std::string audioPath;
-        double playbackSpeed{2}, audioSpeed{.5}, audioOffset{.25}, volume{.5};
+        double playbackSpeed{2}, audioSpeed{.5}, audioOffset{.25}, volume{.5}, startSeconds{};
         uint64_t frames{121};
         uint32_t fps{120};
     } mix{input};
@@ -81,6 +81,23 @@ int main(int argc, char**)
     assert(sample(6049)>0 && sample(6050)<0 && sample(6070)<-980 && sample(48399)<0);
     tmp.Clear();
     assert(!fs::exists(wav.parent_path()));
+    // At 64 fps the track starts on frame 8. A cut one frame earlier
+    // keeps 750 samples of leading silence; one frame later starts on
+    // the negative half of the synthetic wave, 750 source samples in.
+    mix.fps=64;
+    mix.frames=8;
+    mix.startSeconds=7.*mix.playbackSpeed/mix.fps;
+    assert(GakuMotion::capture::Bake(svc, mix, "off", tmp.Create(root, 1)).empty());
+    assert(fs::file_size(wav)==44 + 8*750*4);
+    assert(!sample(0) && !sample(749) && sample(750)>980 && sample(800)<0);
+    tmp.Clear();
+    mix.startSeconds=9.*mix.playbackSpeed/mix.fps;
+    assert(GakuMotion::capture::Bake(svc, mix, "off", tmp.Create(root, 1)).empty());
+    assert(fs::file_size(wav)==44 + 8*750*4);
+    assert(sample(0)<0 && sample(49)<0 && sample(50)>0 && sample(70)>980);
+    tmp.Clear();
+    mix.startSeconds=0;
+    mix.frames=121;
     mix.audioOffset=-.5;
     mix.audioSpeed=2;
     mix.fps=60;

@@ -6,6 +6,7 @@ import {
   type MotionStateSnapshot,
 } from '../../protocol'
 import { ACTOR_OFFSET_LIMIT_METERS, clamp } from '../../utils'
+import { exportFrames } from '../../captureSettings'
 import type { MockHandlerContext, MockHandlerMap } from '../context'
 import { MOCK_COVER_PNG, MOCK_KNOWN_IDOL_CODES, buildMockFormation } from '../seed'
 
@@ -43,12 +44,16 @@ export function createSceneHandlers(ctx: MockHandlerContext): MockHandlerMap {
     },
   }
   return {
-    'capture.session': ({ op, whole, fps, format, clean, offline, audio }) => {
+    'capture.session': ({ op, whole, fps, format, clean, offline, audio, range, inPoint, outPoint, generation }) => {
       ctx.requireCapability('capture.session')
       capture.canPlay = state.player.duration > 0
       capture.hasAudio = !!state.entries.find(entry => entry.id === state.loaded.motionKey)?.hasAudio
       capture.canOffline = capture.canPlay && !state.clock.leaseId
-      if (!recording) capture.duration = state.player.duration
+      if (!recording) {
+        capture.duration = state.player.duration
+        capture.range = false
+        capture.preRollFrames = capture.preparedFrames = 0
+      }
       if (op === 'start' || op === 'photo') {
         ctx.requireAllowed()
         if (recording) throw new BridgeError('not_ready', '拍摄任务尚未结束。')
@@ -58,6 +63,13 @@ export function createSceneHandlers(ctx: MockHandlerContext): MockHandlerMap {
           if (offline && (!whole || !clean || (fps !== 60 && fps !== 120) || !capture.canOffline || (audio && !capture.hasAudio))) {
             throw new BridgeError('not_ready', '离线导出条件未满足。')
           }
+          if (range) {
+            const frames = exportFrames(Number(inPoint), Number(outPoint), state.player.duration, Number(fps), state.player.speed)
+            if (!offline || !frames || generation !== state.loaded.generation) throw new BridgeError('invalid_params', '导出区间无效')
+            capture.range = true
+            capture.preRollFrames = exportFrames(0, Number(inPoint), state.player.duration, Number(fps), state.player.speed)
+            capture.duration = frames / Number(fps)
+          }
           recording = { start: performance.now(), fps: Number(fps), format: String(format) }
           capture.whole = Boolean(whole)
           capture.offline = Boolean(offline)
@@ -66,7 +78,9 @@ export function createSceneHandlers(ctx: MockHandlerContext): MockHandlerMap {
         }
       }
       if (recording) {
-        capture.elapsed = (performance.now() - recording.start) / 1000
+        const progress = (performance.now() - recording.start) / 1000
+        capture.preparedFrames = Math.min(capture.preRollFrames || 0, Math.floor(progress * recording.fps))
+        capture.elapsed = Math.max(0, progress - (capture.preRollFrames || 0) / recording.fps)
         capture.encoded = Math.floor(capture.elapsed * recording.fps)
         if (op === 'stop' || (capture.whole && capture.elapsed >= capture.duration)) {
           capture.path = 'GakuStage/Movies/preview.' + recording.format
@@ -74,7 +88,7 @@ export function createSceneHandlers(ctx: MockHandlerContext): MockHandlerMap {
         }
       }
       capture.busy = capture.owned = !!recording
-      capture.phase = recording ? 'recording' : 'idle'
+      capture.phase = !recording ? 'idle' : (capture.preparedFrames || 0) < (capture.preRollFrames || 0) ? 'preroll' : 'recording'
       return { ...capture }
     },
     'settings.folders': ({ op, path }) => {

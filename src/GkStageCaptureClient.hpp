@@ -45,8 +45,8 @@ namespace GakuMotion::webpanel
 		std::mutex mutex_;
 		uint64_t ticket_{}, nextFrame_{};
 		int previousRender_{-1};
-		bool reserved_{}, whole_{}, photo_{}, clean_{}, offline_{}, playing_{}, stopping_{}, draining_{};
-		Time::time_point lastContact_{};
+		bool reserved_{}, whole_{}, photo_{}, clean_{}, offline_{}, range_{}, playing_{}, stopping_{}, draining_{};
+		Time::time_point lastContact_{}, simulationStart_{};
 		std::string notice_, pendingOptions_, wav_;
 		Info info_{};
 		capture::MixFile mix_;
@@ -99,7 +99,7 @@ namespace GakuMotion::webpanel
 			pendingOptions_.clear();
 			ticket_ = nextFrame_ = 0;
 			previousRender_ = -1;
-			playing_ = whole_ = photo_ = stopping_ = draining_ = offline_ = clean_ = false;
+			playing_ = whole_ = photo_ = stopping_ = draining_ = offline_ = range_ = clean_ = false;
 		}
 
 		CmdResult View(Core& core, const State& state, bool available)
@@ -117,9 +117,14 @@ namespace GakuMotion::webpanel
 				hasAudio = core.player.hasResolvedAudio && !core.player.currentMotionDir.empty();
 			}
 			if (offline_) duration = double(info_.frames) / info_.fps;
-			const double elapsed = offline_ ? double(nextFrame_) / info_.fps : state.elapsed;
+			const bool warming = offline_ && playing_ && nextFrame_ < info_.preRollFrames;
+			const double remaining = offline_ && playing_ && nextFrame_ >= info_.fps && nextFrame_ < info_.TotalFrames()
+				? std::chrono::duration<double>(Time::now() - simulationStart_).count() *
+					double(info_.TotalFrames() - nextFrame_) / nextFrame_ : 0.;
+			const double elapsed = offline_ ?
+				double(nextFrame_ > info_.preRollFrames ? nextFrame_ - info_.preRollFrames : 0) / info_.fps : state.elapsed;
 			const std::string phase = (own && (draining_ || stopping_)) ? "finishing" :
-				pending ? "preparing" : (ticket_ && !own && !state.busy) ? "finishing" :
+				pending ? "preparing" : warming ? "preroll" : (ticket_ && !own && !state.busy) ? "finishing" :
 				state.phase[0] ? state.phase : "idle";
 			const std::string message = pending ? "正在生成离线音轨" :
 				!notice_.empty() && !state.busy ? notice_ : state.message;
@@ -128,6 +133,10 @@ namespace GakuMotion::webpanel
 				",\"whole\":" + JBool(own && whole_) + ",\"phase\":" + JString(phase) +
 				",\"offline\":" + JBool(own && offline_) + ",\"clean\":" + JBool(own && clean_) +
 				",\"canClean\":" + JBool(supported) + ",\"canOffline\":" + JBool(supported) +
+				",\"range\":" + JBool(own && range_) +
+				",\"eta\":" + JNum(remaining) +
+				",\"preRollFrames\":" + std::to_string(info_.preRollFrames) +
+				",\"preparedFrames\":" + std::to_string((std::min)(nextFrame_,info_.preRollFrames)) +
 				",\"hasAudio\":" + JBool(hasAudio) + ",\"message\":" + JString(message) +
 				",\"path\":" + JString(state.path) + ",\"photoPath\":" + JString(state.photoPath) +
 				",\"elapsed\":" + JNum(elapsed) + ",\"duration\":" + JNum(duration) +
@@ -158,7 +167,7 @@ namespace GakuMotion::webpanel
 
 		GakuStatus Start(Core& core, const Service& api, const std::string& options, State& state)
 		{
-			const auto status = api.Command(photo_ ? "photo" : "start", 0, options, state,
+			const auto status = api.Command(photo_ ? "photo" : range_ ? "startRange" : "start", 0, options, state,
 				info_.frames, wav_.empty() ? nullptr : wav_.c_str());
 			if (status == GAKU_OK && state.ticket && state.busy) {
 				ticket_ = state.ticket;
@@ -179,10 +188,17 @@ namespace GakuMotion::webpanel
 			const bool start = op == "start", photo = op == "photo";
 			if (!start && !photo && op != "status" && op != "stop" && op != "openMovie" && op != "openPhoto")
 				return CmdResult::Err("invalid_params", "未知拍摄操作");
-			for (const auto key : {"whole", "clean", "offline", "audio"})
+			for (const auto key : {"whole", "clean", "offline", "audio", "range"})
 				if (const auto* v = params.Find(key); v && !v->IsBool())
 					return CmdResult::Err("invalid_params", "拍摄选项无效");
 			const bool offline = start && params.BoolPath("offline", false);
+			const bool range = params.BoolPath("range", false);
+			const auto *in = params.Find("inPoint"), *out = params.Find("outPoint");
+			const auto* generation = params.Find("generation");
+			if (range ? (!offline || !in || !out || !in->IsNumber() || !out->IsNumber() ||
+				!std::isfinite(in->numberValue) || !std::isfinite(out->numberValue) ||
+				in->numberValue < 0 || out->numberValue <= in->numberValue) : (in || out))
+				return CmdResult::Err("invalid_params", "请设置有效的离线导出入点和出点");
 			const bool whole = start && (offline || params.BoolPath("whole", true));
 			const bool clean = offline || ((start || photo) && params.BoolPath("clean", false));
 			std::string options = photo ? (clean ? R"({"op":"take","save":true,"clean":true})" :
@@ -213,15 +229,32 @@ namespace GakuMotion::webpanel
 			GakuStatus status{};
 			if (start || photo)
 			{
-				if (offline ? !core.ReserveOfflineCapture(fps, info_) : !core.ReserveCapture(whole))
+				if (range) {
+					// An older provider must never interpret a selection as a whole song.
+					State probe{};
+					const auto support = api.Command("rangeSupport", 0, "{}", probe);
+					if (support == GAKU_E_UNAVAILABLE) return CmdResult::Err("busy", "Stage 正在更新画面，请稍后重试");
+					if (support != GAKU_OK) return CmdResult::Err("unavailable", "区间导出需要更新 GakuStage");
+					std::lock_guard scene(core.stateMutex);
+					if (generation && (!generation->IsNumber() || generation->numberValue != double(core.loadedMotionGeneration)))
+						return CmdResult::Err("stale", "当前曲目已变化，请重新确认区间");
+					if (!core.CanStartCapture()) return CmdResult::Err("busy", "请检查角色绑定、场景控制权和播放时钟");
+					if (!core.ReserveOfflineCapture(fps, info_, in->numberValue, out->numberValue))
+						return CmdResult::Err("invalid_params", "区间超出曲目时长或未包含可导出的画面帧");
+				} else if (offline ? !core.ReserveOfflineCapture(fps, info_) : !core.ReserveCapture(whole))
 					return CmdResult::Err("busy", whole ? "请载入动作并确认当前场景和播放时钟可用" : "已有拍摄或录制时钟正在使用");
 				reserved_ = true;
 				photo_ = photo;
 				whole_ = whole;
 				offline_ = offline;
+				range_ = range;
 				clean_ = clean;
 				notice_.clear();
 				try {
+					if (range_) {
+						options.pop_back();
+						options += ",\"preRollFrames\":" + std::to_string(info_.preRollFrames) + "}";
+					}
 					if (offline && params.BoolPath("audio", true)) {
 						if (!info_.hasAudio || !bake_) {
 							Release(core);
@@ -313,7 +346,7 @@ namespace GakuMotion::webpanel
 			uint32_t action = 0;
 			auto status = api.Update(ticket_, playing_, submit ? nextFrame_ : UINT64_MAX, unityFrame, rt, action);
 			if (submit && status == GAKU_OK) {
-				const bool last = nextFrame_ + 1 == info_.frames;
+				const bool last = nextFrame_ + 1 == info_.TotalFrames();
 				if (action != (last ? GAKU_STAGE_CAPTURE_FINISHED : GAKU_STAGE_CAPTURE_ACCEPTED) ||
 					!core.ConfirmOfflineFrame(nextFrame_)) {
 					notice_ = "离线导出帧号不匹配，已停止";
@@ -331,6 +364,7 @@ namespace GakuMotion::webpanel
 					return Stop(core, api);
 				}
 				playing_ = true;
+				simulationStart_ = Time::now();
 				if (!offline_) status = api.Update(ticket_, 1, UINT64_MAX, unityFrame, rt, action);
 			}
 			if (status == GAKU_E_UNAVAILABLE) {

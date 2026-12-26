@@ -8,7 +8,7 @@
 namespace GakuMotion::capture
 {
 	// Reuse the embedded mixer's resampler and DSP. In output seconds the
-	// source position is (t * playbackSpeed - audioOffset) * audioSpeed.
+	// source position is (startSeconds + t * playbackSpeed - audioOffset) * audioSpeed.
 	template<typename Info>
 	std::string Bake(const GakuAudioServiceV1* mixer, const Info& info,
 		const std::string& preset, const std::string& wav)
@@ -16,6 +16,7 @@ namespace GakuMotion::capture
 		if (!mixer || !mixer->renderOfflineWav) return "离线音频服务不可用";
 		const auto rate = info.playbackSpeed * info.audioSpeed;
 		if (!std::isfinite(rate) || rate < .1 || rate > 5 || info.playbackSpeed <= 0 ||
+			!std::isfinite(info.startSeconds) || info.startSeconds < 0 ||
 			!std::isfinite(info.audioOffset) || !std::isfinite(info.volume) || !info.fps ||
 			!info.frames || info.frames > 0x7fffffffULL / 4 / 48000 * info.fps)
 			return "音轨速度或导出时长超出离线音频范围";
@@ -26,7 +27,7 @@ namespace GakuMotion::capture
 		req.outputWavPathUtf8 = wav.c_str();
 		req.effectPresetId = preset.c_str();
 		req.timelineDurationSeconds = static_cast<double>(info.frames) / info.fps;
-		req.trimOffsetSeconds = info.audioOffset / info.playbackSpeed;
+		req.trimOffsetSeconds = (info.audioOffset - info.startSeconds) / info.playbackSpeed;
 		req.audioSpeed = static_cast<float>(info.audioSpeed);
 		req.playbackSpeed = static_cast<float>(info.playbackSpeed);
 		req.volume = static_cast<float>(info.volume);

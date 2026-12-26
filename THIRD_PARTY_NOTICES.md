@@ -101,7 +101,9 @@ include/GakuStageApi.h (AGPL-3.0). No Stage implementation or binary is bundled.
 
 The new MIT contract in `include/GakuStageCapture.h` defines
 `gakustage.capture/v1` and `gakustage.capture/v2` for this client and [54yq/GakuStage](https://github.com/54yq/GakuStage).
-The provider builds on Stage 70741d7 and 9d64b23 (AGPL-3.0-only). We checked
+The provider builds on Stage 70741d7, 9d64b23 and 34e7c62 (AGPL-3.0-only).
+The shared MIT header documents optional v2 commands `rangeSupport` and
+`startRange` for continuous pre-roll without changing the ABI. We checked
 `src/StageMovieSettings.hpp`, `src/StageMovie.hpp`, `src/StageOutputCamera.hpp` and `src/StagePhoto.hpp` for
 parameter and session semantics. Motion implements its own UI and transport
 and discovers the optional provider at runtime via GakuLoader. No Stage

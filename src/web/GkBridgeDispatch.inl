@@ -448,8 +448,16 @@ namespace GakuMotion::webpanel
 				return CmdResult::Err("invalid_params","invalid performance command");
 			if (!p.Polling() || revision != int64_t(p.revision) || p.epoch != core_.sceneActorRegistry.Epoch())
 				return CmdResult::Err("stale","场景或名单已变化");
-			if (!p.pending.empty() && p.Fresh()) return CmdResult::Err("busy","上一条操作尚未完成");
 			const bool effect=action=="effect";
+			// The panel can deliver many pointer moves between Unity ticks. Only
+			// replace an unconsumed absolute value for the exact same control.
+			const bool continuous = action=="lead" || (effect && (key=="share" || key=="axis" ||
+				key=="audioSeek" || key=="weight" || key=="key" || key=="fill" || key=="rim" ||
+				key=="keyX" || key=="keyY" || key=="rimX" || key=="rimY" ||
+				key=="keyColor" || key=="fillColor" || key=="rimColor"));
+			if (p.dispatch || (!p.pending.empty() && p.Fresh() &&
+				(!continuous || action!=p.pending || key!=p.key)))
+				return CmdResult::Err("busy","上一条操作尚未完成");
 			if (effect && (key=="clockTrial" || !core_.ValidEffect(key,value)))
 				return CmdResult::Err("invalid_params","演出设置无效或来源已变化");
 			const bool binding=action=="bind" || action=="detach";

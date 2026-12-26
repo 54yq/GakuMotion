@@ -1,6 +1,7 @@
 import { setCameraControlMode } from '../../cameraMode'
 import { t } from '../../i18n'
 import type { CaptureSettings, ClockSelectionMode, ClockSource } from '../../protocol'
+import { normalizeCaptureSettings, saveCaptureSettings } from '../../captureSettings'
 import { parseTransportFrame, parseTransportTime } from '../../time'
 import type { SliceBundle, StoreContext } from '../context'
 import { normalizeAudioEffectState, normalizeClockState } from '../normalizersCore'
@@ -36,16 +37,8 @@ export function createTransportSlice(ctx: StoreContext): SliceBundle<ReturnType<
       },
 
       patchCaptureSettings: (patch: Partial<CaptureSettings>): void => {
-        const next = { ...ctx.getState().captureSettings, ...patch }
-        if (next.offline) {
-          next.whole = true
-          next.clean = true
-          if (next.fps !== 120) next.fps = 60
-        }
-        if (next.format !== 'mp4' && next.audioCodec === 'alac') {
-          next.audioCodec = 'aac'
-          next.audioKbps = 256
-        }
+        const next = normalizeCaptureSettings({ ...ctx.getState().captureSettings, ...patch })
+        saveCaptureSettings(next)
         ctx.set({ captureSettings: next })
       },
 
@@ -294,6 +287,7 @@ export function createTransportSlice(ctx: StoreContext): SliceBundle<ReturnType<
         try {
           await ctx.client().request('camera.set', { settings: next })
         } catch (error) {
+          if (ctx.getState().cameraExpected !== next) return
           ctx.set({ cameraPending: false, cameraExpected: null, cameraDraft: ctx.getState().cameraLastSnapshot })
           ctx.reportActionError(error)
         }

@@ -124,9 +124,77 @@ describe('CameraPage', () => {
     await user.click(screen.getByRole('button', { name: '保存镜头设置' }))
     expect(spy.mock.calls.some((call) => call[0] === 'camera.save')).toBe(true)
   })
+
+  it('previews both scene bounds during a drag without saving the camera', async () => {
+    const rpc = vi.spyOn(bridge, 'request')
+    render(<CameraPage />)
+    await userEvent.click(screen.getByRole('checkbox', { name: '限制镜头在场景范围内' }))
+    for (const [name, field, expected] of [['最小边界 X', 'boundsMin', -4], ['最大边界 X', 'boundsMax', 6]] as const) {
+      const input = screen.getByRole('textbox', { name })
+      fireEvent.pointerDown(input, { button: 0, clientX: 100 })
+      fireEvent.pointerMove(window, { clientX: 120 })
+      await waitFor(() => expect(bridge.snapshot().camera.settings[field].x).toBe(expected))
+      fireEvent.pointerUp(window)
+    }
+    await waitFor(() => expect(motionStore.getState().cameraPending).toBe(false))
+    expect(rpc.mock.calls.some(([method]) => method === 'camera.save')).toBe(false)
+  })
 })
 
 describe('StagePage', () => {
+  async function openLighting() {
+    await bridge.request('performance.control', { revision: 1, action: 'takeover', key: '', value: 1 })
+    await bridge.request('performance.control', { revision: 1, action: 'effect', key: 'lighting', value: 1 })
+    render(<StagePage />)
+    await userEvent.click(await screen.findByText('光照参数'))
+    return screen.getByRole('textbox', { name: '主光' })
+  }
+
+  it('streams lighting while the pointer is down and delivers the release value across busy samples', async () => {
+    const input = await openLighting()
+    const request = bridge.request.bind(bridge)
+    const old = await request('performance.get', {})
+    let writes = 0
+    let busySample = false
+    const rpc = vi.spyOn(bridge, 'request').mockImplementation(((method, params, options) => {
+      if (method === 'performance.control') writes++
+      if (method === 'performance.get' && writes === 1) {
+        busySample = true
+        return Promise.resolve({ ...old, busy: true })
+      }
+      return request(method, params, options)
+    }) as typeof bridge.request)
+    fireEvent.pointerDown(input, { button: 0, clientX: 100 })
+    fireEvent.pointerMove(window, { clientX: 120 })
+    await waitFor(() => expect(busySample).toBe(true))
+    expect(input).toBeEnabled()
+    expect(input).toHaveValue('0.450')
+    expect((await request('performance.get', {})).effects?.key).toBe(0.45)
+    fireEvent.pointerMove(window, { clientX: 140 })
+    fireEvent.pointerMove(window, { clientX: 160 })
+    fireEvent.pointerUp(window)
+    expect(input).toHaveValue('0.550')
+    await waitFor(async () => expect((await request('performance.get', {})).effects?.key).toBe(0.55))
+    const controls = rpc.mock.calls.filter(([method]) => method === 'performance.control')
+    expect(controls.at(-1)?.[1]).toMatchObject({ action: 'effect', key: 'key', value: 0.55 })
+    expect(controls.length).toBeLessThanOrEqual(3)
+    expect(rpc.mock.calls.some(([method]) => method.endsWith('.save'))).toBe(false)
+  })
+
+  it('drops queued drag values when the scene revision changes', async () => {
+    const input = await openLighting()
+    const next = await bridge.request('performance.get', {})
+    next.revision++
+    next.effects!.key = 3
+    const rpc = vi.spyOn(bridge, 'request').mockResolvedValue(next)
+    fireEvent.pointerDown(input, { button: 0, clientX: 100 })
+    fireEvent.pointerMove(window, { clientX: 120 })
+    fireEvent.pointerMove(window, { clientX: 140 })
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '主光' })).toHaveValue('3.000'))
+    fireEvent.pointerUp(window)
+    expect(rpc.mock.calls.filter(([method]) => method === 'performance.control')).toHaveLength(1)
+  })
+
   it('renders a top-level h1 title without decorative icons on secondary section headers', () => {
     const { container } = render(<StagePage />)
     expect(screen.getByRole('heading', { level: 1, name: '舞台设置' })).toBeInTheDocument()
@@ -306,6 +374,13 @@ describe('SettingsPage', () => {
     expect(requests).toHaveBeenCalledWith('camera.set', {
       settings: expect.objectContaining({ studioFocusMode: 3, studioFocusDistance }),
     })
+    fireEvent.pointerDown(distance, { button: 0, clientX: 100 })
+    fireEvent.pointerMove(window, { clientX: 120 })
+    await waitFor(() => expect(bridge.snapshot().camera.settings.studioFocusDistance).toBe(Math.fround(2.55)))
+    fireEvent.pointerMove(window, { clientX: 100 })
+    fireEvent.pointerUp(window)
+    await waitFor(() => expect(bridge.snapshot().camera.settings.studioFocusDistance).toBe(studioFocusDistance))
+    expect(requests.mock.calls.some(([method]) => method === 'camera.save')).toBe(false)
     await user.click(screen.getByRole('button', { name: '保存镜头设置' }))
     expect(requests).toHaveBeenCalledWith('camera.save')
     expect(await screen.findByText('已保存镜头设置（mock）')).toBeInTheDocument()

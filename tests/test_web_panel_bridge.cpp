@@ -279,7 +279,7 @@ static void TestOfflineCaptureBridge()
 	core.player.SyncClockState(2);
 	static uint64_t ticket{}, accepted{}, length{};
 	static int stops{}, rt{};
-	static bool available = true, audio{};
+	static bool available = true, audio{}, rangeSupported = true;
 	static std::string mix;
 	StageCaptureClient client([](GakuStageCaptureServiceV1&) { return false; },
 		[](GakuStageCaptureServiceV2& api) {
@@ -287,7 +287,19 @@ static void TestOfflineCaptureBridge()
 			api.command = [](const char* action, uint64_t id, const char* options, uint64_t frames,
 				const char* wav, GakuStageCaptureStateV1* state) -> GakuStatus {
 				std::string_view op(action);
-				if (op == "start") {
+				if (op == "rangeSupport") return rangeSupported ? GAKU_OK : GAKU_E_INVALID_ARGUMENT;
+				if (op == "startRange") {
+					const auto args = ParseJson(options);
+					Check(!id && !ticket && args.BoolPath("offline", false) && args.BoolPath("clean", false) &&
+						args.BoolPath("whole", false) && args.IntPath("preRollFrames", -1) == 60 && frames == 120 &&
+						!args.Find("inPoint") && !args.Find("outPoint"), "only selected samples go to the encoder");
+					Check(args.StringPath("rateControl", "")=="vbr" && args.IntPath("bitrateMbps",0)==18 &&
+						args.IntPath("peakMbps",0)==36 && args.IntPath("width",0)==1080 && args.IntPath("height",0)==1920,
+						"forwards VBR and portrait output settings");
+					accepted = 0;
+					length = 60 + frames;
+					id = ticket = 42;
+				} else if (op == "start") {
 					const auto args = ParseJson(options);
 					Check(!id && !ticket && args.BoolPath("offline", false) && args.BoolPath("whole", false) &&
 						args.BoolPath("clean", false), "whole and clean are enforced even for raw RPC");
@@ -361,6 +373,35 @@ static void TestOfflineCaptureBridge()
 	client.Tick(core, 12, texture);
 	client.Tick(core);
 	Check(!core.captureReserved && stops == 2, "photo releases without movie stop");
+	constexpr auto cut = R"({"op":"start","range":true,"offline":true,"inPoint":0.5,"outPoint":1.5,"audio":false,"fps":120,"size":"custom","width":1080,"height":1920,"rateControl":"vbr","bitrateMbps":18,"peakMbps":36})";
+	for (auto invalid : {
+		R"({"op":"start","range":true,"inPoint":0,"outPoint":1})",
+		R"({"op":"start","offline":true,"range":true,"inPoint":1,"outPoint":1})",
+		R"({"op":"start","offline":true,"range":true,"inPoint":0,"outPoint":5})",
+		R"({"op":"start","offline":true,"range":true,"inPoint":0,"outPoint":2,"generation":9854})",
+		R"({"op":"start","offline":true,"inPoint":1,"outPoint":2})"})
+		Check(!f.Ok(f.Req(method,invalid)) && !ticket && !core.captureReserved,"reject bad or stale ranges before reserving");
+	rangeSupported = false;
+	Check(!f.Ok(f.Req(method,cut)) && !ticket && !core.captureReserved,"legacy Stage cannot downgrade a range to a whole take");
+	rangeSupported = true;
+	Check(f.Ok(f.Req(method,cut)) && ticket, "custom offline range accepted");
+	client.Tick(core, 9, texture);
+	for (uint64_t i=0; i<180; ++i) {
+		++core.player.evaluatedFrameSerial;
+		client.Tick(core, i+10, texture);
+		if (i==29 || i==119) {
+			auto status = ParseJson(f.Req(method,R"({"op":"status"})"));
+			const auto& view = *status.Find("result");
+			Check(view.BoolPath("range",false) && view.FloatPath("duration",0)==1 &&
+				view.FloatPath("elapsed",-1)==(i==29 ? 0.f : .5f) &&
+				(i!=29 || view.StringPath("phase","")=="preroll"), "pre-roll excluded from export progress");
+		}
+	}
+	Check(accepted==180 && !core.player.endHeld && core.player.state==PlaybackState::Paused &&
+		std::abs(core.player.preciseTimeSeconds-179./120)<1.e-9,"range ends on last selected sample");
+	ticket=0;
+	client.Tick(core);
+	Check(!core.captureReserved,"range releases after drain");
 	auto temp = std::filesystem::temp_directory_path().u8string();
 	core.configRoot.assign(temp.begin(), temp.end());
 	core.player.currentMotionDir = "synthetic/no-track-files";
@@ -2347,6 +2388,24 @@ static void TestPerformancePanel()
 	};
 	p.live = false;
 	p.writable = true;
+	const auto drag = [&](std::string key, double value) {
+		return f.Req("performance.control", R"({"action":"effect","revision":1,"key":")" + key +
+			R"(","value":)" + std::to_string(value) + "}");
+	};
+	for (const auto key : {"key","fill","rim","weight","keyX","keyY","rimX","rimY","share","axis","keyColor"}) {
+		f.core.effects.lockAxis = false;
+		Check(f.Ok(drag(key,0)) && f.Ok(drag(key,1)) && p.pending=="effect" && p.key==key &&
+			p.value==1 && !p.dispatch, "same drag replaces a pending sample");
+		Check(!f.Ok(drag("fillColor",0)) && !f.Ok(drag(key,20000000)) && p.key==key && p.value==1,
+			"other or invalid writes cannot overwrite the final value");
+		p.dispatch = true;
+		Check(!f.Ok(drag(key,0)) && p.value==1, "dispatched commands cannot be overwritten");
+		f.core.SetPerformanceOption(p.key,p.value);
+		p.dispatch = false;
+		p.pending.clear();
+	}
+	Check(f.core.actorLightingStrengths.key==1 && f.core.actorLightingStyle.weight==1 &&
+		f.core.actorLightingStyle.rimAngle.y==1, "last legal values applied to lighting");
 	f.core.effects.paraffinReady = false;
 	Check(!f.Ok(filter(false)), "unavailable Photography filter fails closed");
 	f.core.effects.paraffinReady = true;

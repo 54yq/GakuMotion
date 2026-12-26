@@ -1,3 +1,4 @@
+import { readCaptureSettings } from '../captureSettings'
 import {
   DEFAULT_AUDIO_EFFECT_STATE,
   DEFAULT_CAMERA_SETTINGS,
@@ -375,10 +376,7 @@ export function initialState(): MotionAppState {
     coverCache: {},
     portraitCache: {},
     page: 'library',
-    captureSettings: {
-      whole: true, offline: true, clean: true, fps: 60, size: 'fit1080', format: 'mp4', encoder: 'auto',
-      audio: true, audioCodec: 'aac', audioKbps: 256,
-    },
+    captureSettings: readCaptureSettings(),
     developerMode: false,
     selectedLibraryKey: null,
     librarySearch: '',

@@ -662,11 +662,16 @@ namespace GakuMotion
 		{
 			std::string audioPath;
 			double duration{}, playbackSpeed{}, audioOffset{}, audioSpeed{}, volume{};
-			uint64_t frames{};
+			// Timeline seconds of the first output sample and the exclusive cut.
+			double startSeconds{}, endSeconds{};
+			uint64_t preRollFrames{}, frames{};
 			uint32_t fps{};
 			bool muted{}, hasAudio{};
+			uint64_t TotalFrames() const { return preRollFrames + frames; }
 		};
 		bool ReserveOfflineCapture(uint32_t fps, OfflineCaptureInfo& out);
+		bool ReserveOfflineCapture(uint32_t fps, OfflineCaptureInfo& out, double startSeconds, double endSeconds);
+		// Absolute sample indices include the warm-up from timeline zero.
 		bool OfflineFrameReady(uint64_t index);
 		bool ConfirmOfflineFrame(uint64_t index);
 		bool StartCapturePlayback();

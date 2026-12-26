@@ -51,6 +51,8 @@ function StudioFocusSettings() {
   const notice = useMotionStore((state) => state.camera.notice)
   const supported = useMotionStore((state) => state.capabilities.includes('camera.set'))
   const canSave = useMotionStore((state) => state.capabilities.includes('camera.save'))
+  // The acknowledgement returns the native float's exact value.
+  const setDistance = (distance: number) => motionStore.patchCameraDraft({ studioFocusDistance: Math.fround(distance) })
 
   const focusOptions = Object.fromEntries(
     STUDIO_FOCUS_MODES.map((_, index) => [String(index), studioFocusModeLabel(lang, index)]),
@@ -90,10 +92,8 @@ function StudioFocusSettings() {
             step={0.05}
             unit="m"
             disabled={!supported}
-            onCommit={(studioFocusDistance) => {
-              // The acknowledgement returns the native float's exact value.
-              motionStore.patchCameraDraft({ studioFocusDistance: Math.fround(studioFocusDistance) })
-            }}
+            onChange={setDistance}
+            onCommit={setDistance}
           />
         </PropertyRow>
       )}

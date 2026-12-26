@@ -31,6 +31,7 @@ static void TestOfflineCapture()
 	Core::OfflineCaptureInfo info;
 	Check(!core.ReserveOfflineCapture(0, info) && !core.captureReserved, "invalid fps never claims the recorder");
 	Check(core.ReserveOfflineCapture(60, info) && info.fps == 60 && info.frames == 66 &&
+		!info.preRollFrames && !info.startSeconds && info.endSeconds == info.duration &&
 		info.audioOffset == .125 && info.audioSpeed == .5 && info.volume == .625 &&
 		info.hasAudio && !info.muted && info.audioPath == player.AudioPath(),
 		"float duration rounds to 66 frames, retaining audio source, offset, rate and volume");
@@ -66,6 +67,60 @@ static void TestOfflineCapture()
 		std::abs(player.currentTime - 1.f / 30) < 1.e-6 && !core.StepFrame(5) &&
 		core.StepFrame(-1) && player.currentTime == 0 && core.StepFrame(-1) && player.currentTime == 0,
 		"single frame navigation pauses and clamps on the clip grid");
+
+	Check(!core.ReserveOfflineCapture(60, info, -.1, .2) &&
+		!core.ReserveOfflineCapture(60, info, .5, .5) &&
+		!core.ReserveOfflineCapture(60, info, .5, .4) &&
+		!core.ReserveOfflineCapture(60, info, 0, 1.2) &&
+		!core.ReserveOfflineCapture(60, info, (std::numeric_limits<double>::quiet_NaN)(), .5) &&
+		!core.ReserveOfflineCapture(60, info, 0, (std::numeric_limits<double>::infinity)()) &&
+		!core.ReserveOfflineCapture(60, info, .001, .002) && !core.captureReserved && !info.frames,
+		"invalid or empty sample ranges never acquire the clock");
+	Check(core.ReserveOfflineCapture(100, info, .07, .08) && info.preRollFrames == 7 &&
+		info.startSeconds == .07 && info.frames == 1 && info.TotalFrames() == 8,
+		"floating-point multiplication cannot skip a decimal grid boundary");
+	core.ReleaseCapture();
+
+	player.SetPlaybackSpeed(1.25f);
+	const int priorSeeks = player.SeekCount();
+	const int priorPlays = plays;
+	Check(core.ReserveOfflineCapture(60, info, .051, .1875) && info.preRollFrames == 3 &&
+		info.frames == 6 && info.TotalFrames() == 9 && info.startSeconds == .0625 &&
+		info.endSeconds == .1875 && info.duration == player.TimelineDuration() &&
+		core.StartCapturePlayback(), "a cut uses the first grid point at or after its in-point and excludes its out-point");
+	bool warm = true;
+	for (uint64_t i = 0; i < info.TotalFrames(); ++i)
+	{
+		player.AdvancePerformance(.5f);
+		warm &= !core.OfflineFrameReady(i) && !core.CaptureShouldStop() &&
+			std::abs(player.preciseTimeSeconds - i * 1.25 / 60) < 1.e-10 &&
+			std::abs(core.EffectiveSimulationDelta(.5f) - (i ? 1.25 / 60 : 0.)) < 1.e-7 &&
+			(i < info.preRollFrames ? player.preciseTimeSeconds < info.startSeconds :
+				player.preciseTimeSeconds >= info.startSeconds && player.preciseTimeSeconds < info.endSeconds);
+		++player.evaluatedFrameSerial;
+		warm &= !core.ConfirmOfflineFrame(i + 1) && core.ConfirmOfflineFrame(i) && !core.ConfirmOfflineFrame(i);
+	}
+	const double lastSample = player.preciseTimeSeconds;
+	Check(warm && core.CaptureShouldStop() && !player.endHeld && player.state == PlaybackState::Paused &&
+		std::abs(lastSample - 8. * 1.25 / 60) < 1.e-10 && player.SeekCount() == priorSeeks + 1 &&
+		plays == priorPlays, "warm-up and cut use one continuous silent simulation with one initial seek");
+	core.ReleaseCapture();
+	player.Resume();
+	Check(player.state == PlaybackState::Playing && player.preciseTimeSeconds == lastSample,
+		"play after a mid-song cut resumes at the accepted sample");
+	player.SetPlaybackSpeed(1.f);
+	Check(core.ReserveOfflineCapture(60, info, 1., player.TimelineDuration()) &&
+		info.preRollFrames == 60 && info.frames == 6 && core.StartCapturePlayback(),
+		"a cut to the end retains the full take's float duration correction");
+	for (uint64_t i = 0; i < info.TotalFrames(); ++i)
+	{
+		++player.evaluatedFrameSerial;
+		Check(core.ConfirmOfflineFrame(i), "accept sample through the song tail");
+	}
+	core.ReleaseCapture();
+	Check(player.endHeld && player.state == PlaybackState::Paused, "a cut through the song tail is complete");
+	player.Resume();
+	Check(player.state == PlaybackState::Playing && player.currentTime == 0, "replay after the song tail starts at zero");
 
 	player.clip.duration_seconds = 225;
 	player.clip.total_frames = 6750;

@@ -9,7 +9,8 @@ import { Slider } from '@/components/ui/slider'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { getMotionBridge } from '../bridge'
 import { t } from '../i18n'
-import type { PerformanceAction, PerformanceState } from '../protocol/rpc'
+import { BridgeError } from '../protocol'
+import type { MotionMethods, PerformanceAction, PerformanceState } from '../protocol/rpc'
 import { motionStore, useMotionLanguage, useMotionStore } from '../store'
 import { DragFloat } from './DragFloat'
 import { PerformanceSettings } from './PerformanceSettings'
@@ -21,6 +22,15 @@ const hint = 'text-xs text-muted-foreground'
 const body = 'space-y-3 px-3.5 py-3'
 
 type Send = (action: PerformanceAction, value?: number, key?: string, motion?: string) => Promise<void>
+type Command = MotionMethods['performance.control']['params']
+const previewEffects = new Set([
+  'key', 'fill', 'rim', 'keyX', 'keyY', 'rimX', 'rimY', 'weight',
+  'keyColor', 'fillColor', 'rimColor', 'share', 'axis', 'audioSeek',
+])
+
+function continuous({ action, key }: Command) {
+  return action === 'lead' || (action === 'effect' && previewEffects.has(key))
+}
 
 export { siblingTrack } from '../trackAssignment'
 
@@ -138,23 +148,24 @@ export function PerformanceControls({ cameraOnly = false, stageOnly = false, tra
   const [error, setError] = React.useState('')
   const [pending, setPending] = React.useState(false)
   const fast = React.useRef(false)
-  const [lead, setLead] = React.useState<number>()
   const sequence = React.useRef(0)
+  const queue = React.useRef<Command[]>([])
   const writing = React.useRef(false)
+  const accept = React.useCallback((next: PerformanceState) => {
+    fast.current = !cameraOnly && next.viewing && !next.paused
+    setState(next)
+  }, [cameraOnly])
   const poll = React.useCallback(async () => {
     const bridge = getMotionBridge()
     if (!bridge || writing.current) return
     const id = ++sequence.current
     try {
       const next = await bridge.request('performance.get', {})
-      if (id === sequence.current) {
-        fast.current = !cameraOnly && next.viewing && !next.paused
-        setState(next)
-      }
+      if (id === sequence.current) accept(next)
     } catch (err) {
       if (id === sequence.current) { setState(undefined); setError(String(err)) }
     }
-  }, [cameraOnly])
+  }, [accept])
   React.useEffect(() => {
     let cancelled = false
     let timer: ReturnType<typeof setTimeout>
@@ -163,24 +174,90 @@ export function PerformanceControls({ cameraOnly = false, stageOnly = false, tra
       if (!cancelled) timer = setTimeout(tick, fast.current ? 80 : 250)
     }
     void tick()
-    return () => { cancelled = true; clearTimeout(timer); sequence.current++ }
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+      sequence.current++
+      queue.current = []
+      writing.current = false
+    }
   }, [poll])
-  React.useEffect(() => { setLead(undefined) }, [state?.revision, state?.active])
   const send = async (action: PerformanceAction, value = 0, key = '', motion = '') => {
     const bridge = getMotionBridge()
-    if (!bridge || !state || writing.current || state.busy) return
+    if (!bridge || !state || state.busy) return
+    const command = { revision: state.revision, action, value, key, motion }
+    const commands = queue.current
+    const last = commands.at(-1)
+    if (continuous(command)) {
+      // Keep the editable value under the pointer while Unity consumes the previous one.
+      if (last?.action === action && last.key === key) {
+        if (last.value === value) return
+        commands.pop()
+      }
+      setState(prev => {
+        if (!prev || prev.revision !== command.revision) return prev
+        if (action === 'lead') return { ...prev, lead: value }
+        if (!prev.effects) return prev
+        return { ...prev, effects: { ...prev.effects, [key === 'audioSeek' ? 'audioTime' : key]: value } }
+      })
+    } else {
+      if (pending || (last && !continuous(last))) return
+      setPending(true)
+    }
+    commands.push(command)
+    if (writing.current) return
     writing.current = true
-    sequence.current++
-    setPending(true)
+    const id = ++sequence.current
     setError('')
     try {
-      await bridge.request('performance.control', { revision: state.revision, action, value, key, motion })
+      // The RPC acknowledges queueing, not application. Only the same continuous
+      // key can replace a busy command. Other writes wait for an idle snapshot.
+      let blockedSince = 0
+      while (commands.length && id === sequence.current) {
+        const current = commands[0]
+        let blocked = false
+        try {
+          await bridge.request('performance.control', current)
+          if (current === commands[0]) commands.shift()
+          blockedSince = 0
+        } catch (err) {
+          if (!(err instanceof BridgeError) || err.code !== 'busy' || !continuous(current)) throw err
+          blockedSince ||= Date.now()
+          if (Date.now() - blockedSince > 1100) throw err
+          blocked = true
+        }
+        if (id !== sequence.current) return
+        const deadline = Date.now() + 1100 // Native commands expire after one second.
+        if (continuous(current)) await new Promise(resolve => setTimeout(resolve, 32))
+        while (id === sequence.current) {
+          const next = await bridge.request('performance.get', {})
+          if (id !== sequence.current) return
+          if (next.revision !== current.revision || next.active !== state.active ||
+              next.writable !== state.writable || next.effects?.armSlot !== state.effects?.armSlot) {
+            commands.length = 0
+            accept(next)
+            return
+          }
+          if (!next.busy || !continuous(current)) {
+            if (!commands.length) accept(next)
+            break
+          }
+          if (Date.now() >= deadline) throw new BridgeError('busy', next.notice || 'Busy')
+          if (!blocked && commands[0]?.action === current.action && commands[0].key === current.key) break
+          await new Promise(resolve => setTimeout(resolve, 32))
+        }
+      }
     } catch (err) {
+      if (id !== sequence.current) return
+      commands.length = 0
       setError(String(err))
-    } finally {
       writing.current = false
-      setPending(false)
-      await poll()
+      void poll()
+    } finally {
+      if (commands === queue.current) {
+        writing.current = false
+        setPending(false)
+      }
     }
   }
   if (!state) return transportOnly ? fallback : error ? <p role="alert" className={hint}>{error}</p> : null
@@ -239,9 +316,9 @@ export function PerformanceControls({ cameraOnly = false, stageOnly = false, tra
               <Label className="flex items-center gap-2"><Checkbox disabled={busy} checked={state.repeat} onCheckedChange={v => void send('repeat', Number(v))} />
                 {t(lang, 'performance.loop')}</Label>
               <Slider aria-label={t(lang, 'performance.loop')} className="w-24" min={0.5} max={3} step={0.1}
-                disabled={busy} value={[lead ?? state.lead]} onValueChange={([v]) => setLead(v)}
-                onValueCommit={([v]) => { setLead(undefined); void send('lead', v) }} />
-              <span className={hint}>{(lead ?? state.lead).toFixed(1)} s</span>
+                key={state.revision} disabled={busy} value={[state.lead]} onValueChange={([v]) => void send('lead', v)}
+                onValueCommit={([v]) => void send('lead', v)} />
+              <span className={hint}>{state.lead.toFixed(1)} s</span>
               <Button variant="outline" size="sm" disabled={busy || !state.paused}
                 onClick={() => void send('clockTrial', Number(!state.effects?.clockTrial))}>
                 {state.effects?.clockTrial ? '■' : '▷'} {lang === 'en' ? 'Actor clock' : lang === 'ja' ? 'クロック試験' : '角色时钟试验'} · 3s

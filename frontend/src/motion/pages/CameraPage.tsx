@@ -181,6 +181,7 @@ export function CameraPage() {
                 step={0.1}
                 decimals={1}
                 disabled={disabled || !draft.enabled}
+                onChange={(boundsMin) => patch({ boundsMin })}
                 onCommit={(boundsMin) => patch({ boundsMin })}
               />
               <Label className="block text-xs text-muted-foreground">{t(lang, 'camera.boundsMax')}</Label>
@@ -192,6 +193,7 @@ export function CameraPage() {
                 step={0.1}
                 decimals={1}
                 disabled={disabled || !draft.enabled}
+                onChange={(boundsMax) => patch({ boundsMax })}
                 onCommit={(boundsMax) => patch({ boundsMax })}
               />
             </div>

@@ -233,6 +233,7 @@ export function createMotionFormationSlice(ctx: StoreContext): SliceBundle<Retur
         void ctx.client()
           .request('camera.set', { settings: next })
           .catch((error) => {
+            if (ctx.getState().cameraExpected !== next) return
             ctx.set({ cameraPending: false, cameraExpected: null, cameraDraft: ctx.getState().cameraLastSnapshot })
             ctx.reportActionError(error)
           })

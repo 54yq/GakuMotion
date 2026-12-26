@@ -172,11 +172,19 @@ namespace GakuMotion
 	inline bool Core::ReserveOfflineCapture(uint32_t fps, OfflineCaptureInfo& out)
 	{
 		std::lock_guard lock(stateMutex);
+		return ReserveOfflineCapture(fps, out, 0., player.TimelineDuration());
+	}
+
+	inline bool Core::ReserveOfflineCapture(uint32_t fps, OfflineCaptureInfo& out, double startSeconds, double endSeconds)
+	{
+		std::lock_guard lock(stateMutex);
 		out = {};
-		if (!fps || fps > 120 || !CanStartCapture() || !CanOpenLoadedAudio()) return false;
+		if (!fps || fps > 120 || !std::isfinite(startSeconds) || !std::isfinite(endSeconds) ||
+			startSeconds < 0 || startSeconds >= endSeconds || !CanStartCapture()) return false;
 		OfflineCaptureInfo info{};
 		info.fps = fps;
 		info.duration = player.TimelineDuration();
+		if (endSeconds > info.duration || !CanOpenLoadedAudio()) return false;
 		info.playbackSpeed = player.playbackSpeedMultiplier;
 		info.audioOffset = player.timing.audio.offsetSeconds;
 		info.audioSpeed = player.timing.audio.speed;
@@ -186,13 +194,24 @@ namespace GakuMotion
 		if (info.hasAudio) info.audioPath = player.AudioPath();
 		if (!ValidPerformanceTiming(player.timing) || !std::isfinite(info.volume) ||
 			!std::isfinite(info.playbackSpeed) || info.playbackSpeed < 0.1 || info.playbackSpeed > 5) return false;
-		// Samples are [0, duration). Do not add a duplicate terminal sample
-		// when a decimal clip duration was rounded up to float in its header.
-		const double count = std::ceil(info.duration * fps / info.playbackSpeed);
-		if (count < 1 || count > (std::numeric_limits<uint32_t>::max)()) return false;
-		info.frames = static_cast<uint64_t>(count);
-		if (info.frames > 1 && static_cast<float>((info.frames - 1) * info.playbackSpeed / fps) >= info.duration)
-			--info.frames;
+		// Cut the same zero-anchored sample grid as a full take. Compare the
+		// candidate in FixedStep's operation order, since e.g. .07 * 100 can
+		// round above an integer and a plain ceil would drop a valid frame.
+		const auto sampleTime = [&](double index) { return index / fps * info.playbackSpeed; };
+		const auto firstAtOrAfter = [&](double time) {
+			const double index = std::floor(time * fps / info.playbackSpeed);
+			return sampleTime(index) < time ? index + 1 : index;
+		};
+		const double first = firstAtOrAfter(startSeconds);
+		double stop = firstAtOrAfter(endSeconds);
+		if (stop > (std::numeric_limits<uint32_t>::max)()) return false;
+		// A float clip header may round up to include a duplicate terminal sample.
+		if (stop > 1 && static_cast<float>(sampleTime(stop - 1)) >= info.duration) --stop;
+		if (first >= stop) return false;
+		info.preRollFrames = static_cast<uint64_t>(first);
+		info.frames = static_cast<uint64_t>(stop - first);
+		info.startSeconds = sampleTime(first);
+		info.endSeconds = endSeconds;
 		std::vector<std::pair<uint64_t, uint64_t>> actors;
 		if (formation.active && !formationTracks.empty())
 			for (const auto& [token, track] : formationTracks)
@@ -209,7 +228,7 @@ namespace GakuMotion
 	{
 		const auto& run = captureRun_;
 		const auto& info = run.offline;
-		return !run.discontinuity && run.frame < info.frames && formation.revision == run.formationRevision &&
+		return !run.discontinuity && run.frame < info.TotalFrames() && formation.revision == run.formationRevision &&
 			player.playbackSpeedMultiplier == info.playbackSpeed && player.TimelineDuration() == info.duration &&
 			player.timing.audio.offsetSeconds == info.audioOffset && player.timing.audio.speed == info.audioSpeed &&
 			player.musicVolume == info.volume && player.muted == info.muted;
@@ -238,11 +257,12 @@ namespace GakuMotion
 		std::lock_guard lock(stateMutex);
 		if (!OfflineFrameReady(index)) return false;
 		auto& run = captureRun_;
-		if (++run.frame == run.offline.frames)
+		if (++run.frame == run.offline.TotalFrames())
 		{
 			EndCapturePlayback();
-			// Keep the accepted sample, which can precede the timeline endpoint.
-			player.endHeld = true;
+			// A cut inside the song is a normal pause on the accepted sample.
+			// Only a take through the end rewinds on the next Play.
+			player.endHeld = run.offline.endSeconds == run.offline.duration;
 			return true;
 		}
 		if (!player.fixedClock_.SetFrameIndex(static_cast<int64_t>(run.frame)))

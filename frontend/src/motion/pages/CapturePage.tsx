@@ -1,10 +1,14 @@
 import * as React from 'react'
 import { RiCameraFill, RiFolderOpenLine, RiRecordCircleFill, RiStopFill, RiVideoFill } from '@remixicon/react'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getMotionBridge } from '../bridge'
+import { captureLabel as label } from '../captureLabels'
+import { captureRequest, encoders, rates as frameRates, settingError, supportsCq } from '../captureSettings'
+import { CaptureRangeEditor, useCaptureRange } from '../components/CaptureRangeEditor'
 import { PropertyRow, PropertySection } from '../components/PropertyGroup'
 import { UnsupportedPanel } from '../components/Unsupported'
 import { t } from '../i18n'
@@ -90,33 +94,72 @@ function Choice({ label, items, value, disabled, onChange }: {
   </div>
 }
 
-const rates = Object.fromEntries([24, 25, 30, 48, 50, 60, 90, 120].map(fps => [fps, fps + ' FPS']))
+const rates = Object.fromEntries(frameRates.map(fps => [fps, fps + ' FPS']))
 const offlineRates = { '60': rates[60], '120': rates[120] }
 const bitrates = Object.fromEntries([128, 192, 256, 320].map(kbps => [kbps, 'AAC · ' + kbps + ' kbps']))
+
+function NumericField({ name, value, change, min, max, disabled, step = 1 }: {
+  name: string; value: number; change: (n: number) => void; min: number; max: number; disabled: boolean; step?: number
+}) {
+  return <label className="min-w-0 space-y-1 text-xs text-muted-foreground">
+    <span>{name}</span>
+    <Input className="text-foreground tabular-nums" type="number" disabled={disabled} min={min} max={max} step={step}
+      value={Number.isFinite(value) ? value : ''} onChange={e => change(e.target.valueAsNumber)} />
+  </label>
+}
 
 function OutputSettings({ disabled, offline }: { disabled: boolean; offline: boolean }) {
   const lang = useMotionLanguage()
   const config = useMotionStore(s => s.captureSettings)
   const patch = motionStore.patchCaptureSettings
   const sizes = { source: t(lang, 'capture.source'), fit1080: t(lang, 'capture.fit'),
-    '720': '720p', '1080': '1080p', '1440': '1440p', '1602': '1602p', '2160': '2160p' }
-  const encoders = {
-    auto: t(lang, 'capture.auto'),
-    h264_nvenc: 'H.264 · NVENC', hevc_nvenc: 'HEVC · NVENC',
-    h264_amf: 'H.264 · AMF', hevc_amf: 'HEVC · AMF',
-    h264_qsv: 'H.264 · QSV', hevc_qsv: 'HEVC · QSV',
-    libx264: 'H.264 · x264', libx265: 'HEVC · x265',
-  }
+    '720': '720p', '1080': '1080p', '1440': '1440p', '1602': '1602p', '2160': '2160p', custom: label(lang, 'custom') }
+  const { rateControl, size, encoder, width, height, fps } = config
+  const vbr = rateControl === 'vbr'
+  const cq = rateControl === 'cq'
+  const modes: Record<string, string> = { quality: label(lang, 'quality'), cbr: label(lang, 'cbr'), vbr: label(lang, 'vbr') }
+  if (supportsCq(encoder)) modes.cq = label(lang, 'cq') + ' · NVENC'
+  const hevc = encoder.startsWith('hevc') || encoder === 'libx265'
+  const pixels = size === 'custom' ? width * height : Math.pow(Number(size) || 1080, 2) * 16 / 9
+  const target = Math.max(2, Math.min(120, Math.round((pixels || 2073600) / 1e6 * (hevc ? 6 : 9) * Math.sqrt(fps / 60))))
   return <PropertySection title={t(lang, 'capture.output')} divided={false}
     bodyClassName="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-3 p-3.5">
     <Choice label={t(lang, 'capture.size')} items={sizes} value={config.size}
       disabled={disabled} onChange={size => patch({ size })} />
     <Choice label={t(lang, 'capture.fps')} items={offline ? offlineRates : rates} value={String(config.fps)}
       disabled={disabled} onChange={value => patch({ fps: Number(value) })} />
+    {size === 'custom' && <div className="col-span-full grid grid-cols-2 gap-3">
+      <NumericField name={label(lang, 'width')} min={64} max={4096} step={2} value={width}
+        disabled={disabled} change={width => patch({ width })} />
+      <NumericField name={label(lang, 'height')} min={64} max={4096} step={2} value={height}
+        disabled={disabled} change={height => patch({ height })} />
+    </div>}
     <Choice label={t(lang, 'capture.format')} items={{ mp4: 'MP4', mkv: 'MKV', mov: 'MOV' }}
       value={config.format} disabled={disabled} onChange={format => patch({ format })} />
-    <Choice label={t(lang, 'capture.encoder')} items={encoders} value={config.encoder}
+    <Choice label={t(lang, 'capture.encoder')} items={{ auto: t(lang, 'capture.auto'), ...encoders }} value={config.encoder}
       disabled={disabled} onChange={encoder => patch({ encoder })} />
+    <Choice label={label(lang, 'control')} items={modes} value={rateControl}
+      disabled={disabled} onChange={mode => patch({ rateControl: mode as typeof rateControl })} />
+    {rateControl !== 'quality' && <>
+      {cq ? <NumericField name="CQ" disabled={disabled} min={1} max={51} value={config.customCq}
+        change={customCq => patch({ customCq })} /> :
+        <NumericField name={label(lang, vbr ? 'average' : 'rate') + ' (Mbps)'} disabled={disabled}
+          min={1} max={vbr ? 199 : 200} value={config.bitrateMbps} change={bitrateMbps => patch({ bitrateMbps })} />}
+      {vbr && <NumericField name={label(lang, 'peak') + ' (Mbps)'} min={1} max={200} value={config.peakMbps}
+        disabled={disabled} change={peakMbps => patch({ peakMbps })} />}
+      <div className="col-span-full flex flex-wrap items-center gap-2">
+        {(['compact', 'balanced', 'detail'] as const).map((name, i) => {
+          const bitrateMbps = Math.round(target * [0.7, 1, 1.35][i])
+          const peakMbps = Math.min(200, Math.ceil(bitrateMbps * 1.6))
+          const customCq = (hevc ? 14 : 18) + [4, 0, -3][i]
+          return <Button variant="outline" size="sm" key={name} disabled={disabled}
+            onClick={() => patch(cq ? { customCq } : { bitrateMbps, peakMbps })}>
+            {label(lang, name)} {cq ? 'CQ ' + customCq : bitrateMbps + (vbr ? ' / ' + peakMbps : '') + ' Mbps'}
+          </Button>
+        })}
+        {cq && <span className="text-xs text-muted-foreground">{label(lang, 'cqHelp')}</span>}
+      </div>
+    </>}
     <Choice label={t(lang, 'capture.sound')}
       items={{ audio: t(lang, offline ? 'capture.trackAudio' : 'capture.mix'), silent: t(lang, 'capture.silent') }}
       value={config.audio ? 'audio' : 'silent'} disabled={disabled} onChange={value => patch({ audio: value === 'audio' })} />
@@ -132,6 +175,7 @@ export function CapturePage() {
   const supported = useMotionStore(s => s.capabilities.includes('capture.session'))
   const config = useMotionStore(s => s.captureSettings)
   const title = useMotionStore(s => s.player.title)
+  const generation = useMotionStore(s => s.loaded.generation)
   const hasTrack = useMotionStore(s => s.player.totalFrames > 0 && s.player.state !== 'stopped')
   const { state, request, pending, stale, error } = useCaptureSession(supported)
   const [tab, setTab] = React.useState('movie')
@@ -143,6 +187,10 @@ export function CapturePage() {
   const whole = active ? state.whole : config.whole
   const offline = active ? state.offline : config.offline
   const clean = active ? state.clean : config.clean
+  const selection = useCaptureRange(!!offline, config.fps)
+  const range = active ? state.range : !!selection.range
+  const invalid = settingError(config)
+  const warming = state?.phase === 'preroll'
   const sources = { clean: t(lang, 'capture.clean'), window: t(lang, 'capture.gameWindow') }
   const unavailable = state && !state.available
   const blocked = state?.busy && !state.owned
@@ -153,6 +201,8 @@ export function CapturePage() {
     clean && !state.canClean ? t(lang, 'capture.noClean') :
     whole && !state.canPlay ? t(lang, hasTrack ? 'capture.playBlocked' : 'capture.needTrack') :
     offline && !state.canOffline ? t(lang, 'capture.noOffline') :
+    invalid ? label(lang, invalid) :
+    range && !selection.frames ? label(lang, 'badRange') :
     offline && config.audio && !state.hasAudio ? t(lang, 'capture.noAudio') : ''
   const heading = t(lang, 'nav.capture')
 
@@ -172,9 +222,11 @@ export function CapturePage() {
       {active && <PropertySection className="mt-3" bodyClassName="space-y-2 p-3.5" divided={false}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
-            <span role="status">{t(lang, offline && state.phase === 'recording' ? 'capture.exporting' : `capture.${state.phase}`)}</span>
+            <span role="status">{state.phase === 'preroll' ? label(lang, 'preroll') :
+              t(lang, offline && state.phase === 'recording' ? 'capture.exporting' : `capture.${state.phase}`)}</span>
             <span className="tabular-nums">
-              {formatMmSs(state.elapsed)}{whole && state.duration > 0 && ' / ' + formatMmSs(state.duration)}
+              {warming ? (state.preparedFrames + ' / ' + state.preRollFrames + ' ' + label(lang, 'frames')) :
+                formatMmSs(state.elapsed) + (whole && state.duration > 0 ? ' / ' + formatMmSs(state.duration) : '')}
             </span>
           </div>
           <Button size="sm" variant="destructive" disabled={pending || state.phase === 'finishing'}
@@ -183,8 +235,12 @@ export function CapturePage() {
           </Button>
         </div>
         {whole && state.duration > 0 && <Progress aria-label={t(lang, 'capture.progress')}
-          value={Math.min(100, state.elapsed / state.duration * 100)} />}
-        <p className="text-xs tabular-nums text-muted-foreground">{t(lang, 'capture.frames', { count: state.encoded, repeats: state.repeats })}</p>
+          value={warming ? (state.preparedFrames || 0) / (state.preRollFrames || 1) * 100 :
+            Math.min(100, state.elapsed / state.duration * 100)} />}
+        <div className="flex flex-wrap justify-between gap-2 text-xs tabular-nums text-muted-foreground">
+          <span>{t(lang, 'capture.frames', { count: state.encoded, repeats: state.repeats })}</span>
+          {!!state.eta && state.phase !== 'finishing' && <span>{label(lang, 'eta')} {formatMmSs(Math.ceil(state.eta))}</span>}
+        </div>
       </PropertySection>}
 
       <TabsContent value="movie" className="space-y-4">
@@ -201,17 +257,19 @@ export function CapturePage() {
               <Choice label={t(lang, 'capture.picture')} disabled={locked || offline} value={clean ? 'clean' : 'window'}
                 items={sources} onChange={value => motionStore.patchCaptureSettings({ clean: value === 'clean' })} />
             </div>
-            {!active && <Button disabled={locked || !!movieWarning} onClick={() => void request({ op: 'start', ...config })}>
+            {!active && <Button disabled={locked || !!movieWarning}
+              onClick={() => void request(captureRequest(config, generation, selection.range))}>
               <RiRecordCircleFill />{t(lang, offline ? 'capture.export' : 'capture.start')}
             </Button>}
           </div>
           <div className="space-y-1 px-3.5 py-2.5 text-xs text-muted-foreground">
             {movieWarning ? <p className="text-warning">{movieWarning}</p> :
               <p>{whole && title && <span className="mr-2 font-medium text-foreground">{title}</span>}
-                {t(lang, offline ? 'capture.offlineHelp' : whole ? 'capture.wholeHelp' : 'capture.manualHelp')}</p>}
+                {range ? label(lang, 'rangeHelp') : t(lang, offline ? 'capture.offlineHelp' : whole ? 'capture.wholeHelp' : 'capture.manualHelp')}</p>}
             <p>{t(lang, clean ? 'capture.cleanHelp' : 'capture.window')}</p>
           </div>
         </PropertySection>
+        {offline && <CaptureRangeEditor selection={selection} disabled={locked} />}
         <OutputSettings disabled={locked} offline={offline} />
       </TabsContent>
       <TabsContent value="photos">

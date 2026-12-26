@@ -47,6 +47,7 @@ export function PerformanceSettings({ stageOnly = false, advanced, state, effect
   const field = (key: keyof PerformanceEffects, label: string, min: number, max: number, step: number) =>
     <DragFloat label={label} ariaLabel={label} value={Number(e[key])} min={min} max={max}
       disabled={locked || (!e.lighting && key !== 'share')} step={step} decimals={step === 1 ? 0 : 3} unit={min === -180 ? '°' : ''}
+      onChange={v => void send(key, v)}
       onCommit={v => void send(key, v)} />
   const lightNames = { key: tr('主光', 'Key', 'キー'), fill: tr('补光', 'Fill', 'フィル', '補光'), rim: tr('轮廓光', 'Rim', 'リム', '輪廓光') }
   const native = e.backend === 2
@@ -81,9 +82,10 @@ export function PerformanceSettings({ stageOnly = false, advanced, state, effect
         {toggle('voice', tr('静音人声', 'Mute vocals', 'ボイス消音', '靜音人聲'))}
         {toggle('se', tr('静音音效', 'Mute SE', '効果音消音', '靜音音效'))}
       </div>
-      {state.live && state.active && (e.sources > 0 ? <DragFloat label="Live" ariaLabel="Live audio" value={e.audioTime} unit="s"
+      {state.live && state.active && (e.sources > 0 ? <DragFloat key={state.revision} label="Live" ariaLabel="Live audio" value={e.audioTime} unit="s"
         min={0} max={Math.max(0, e.audioDuration - 0.001)} step={0.01} decimals={3}
-        disabled={locked || !state.paused} onCommit={v => void send('audioSeek', v)} /> :
+        disabled={locked || !state.paused}
+        onChange={v => void send('audioSeek', v)} onCommit={v => void send('audioSeek', v)} /> :
         <p className={hint}>{tr('未检测到可定位的原生音轨', 'No seekable Live source', '操作できる音源なし', '未偵測到可定位的原生音軌')}</p>)}
     </PropertySection>
     <PropertySection moduleId="lighting" title={tr('人物光照', 'Actor lighting', '人物照明')} divided={false} bodyClassName={body}>
@@ -93,7 +95,7 @@ export function PerformanceSettings({ stageOnly = false, advanced, state, effect
         {action('resetLight', tr('重置参数', 'Reset', 'リセット', '重設參數'), !e.lighting)}
       </div>
       <Section title={tr('光照参数', 'Lighting parameters', '照明パラメーター', '光照參數')} defaultOpen={false}>
-        <fieldset disabled={!e.lighting || locked} className="min-w-0 space-y-3 disabled:pointer-events-none disabled:opacity-40">
+        <fieldset key={state.revision} disabled={!e.lighting || locked} className="min-w-0 space-y-3 disabled:pointer-events-none disabled:opacity-40">
           {field('weight', tr('混合权重', 'Blend', 'ブレンド', '混合權重'), 0, 1, 0.01)}
           {(['key', 'fill', 'rim'] as const).map(k => <div key={k} className={row + ' border-t border-border pt-2'}>
             <input type="color" aria-label={lightNames[k] + ' RGB'} className="size-7 rounded border border-border bg-transparent"
@@ -105,7 +107,7 @@ export function PerformanceSettings({ stageOnly = false, advanced, state, effect
           </div>)}
         </fieldset>
       </Section>
-      {e.lighting && e.lightingNotice && <p className={hint}>{e.lightingNotice}</p>}
+      {e.lightingNotice && <p className={hint}>{e.lightingNotice}</p>}
     </PropertySection>
   </>
   return <>
@@ -124,11 +126,12 @@ export function PerformanceSettings({ stageOnly = false, advanced, state, effect
     </PropertySection>
     {advanced && createPortal(<>
       <div className="order-first"><Section title="手臂校准" summary={slots[e.armSlot] ?? '—'} bodyClassName={body}>
-      <div className={grid}>
+      <div className={grid} key={state.revision + ':' + e.armSlot}>
         {field('share', tr('手腕扭转分配', 'Wrist twist share', '手首のねじり', '手腕扭轉分配'), -1, 1, 0.01)}
         <DragFloat label={tr('前臂轴角', 'Forearm axis', '前腕軸', '前臂軸角')} ariaLabel="Forearm axis"
           value={e.axis} min={-90} max={90} step={0.5} decimals={1} unit="°"
-          disabled={locked || e.lockAxis} onCommit={v => void send('axis', v)} />
+          disabled={locked || e.lockAxis}
+          onChange={v => void send('axis', v)} onCommit={v => void send('axis', v)} />
       </div>
       <div className={row}>
         {toggle('lockAxis', tr('锁定轴角', 'Lock axis', '軸を固定', '鎖定軸角'))}

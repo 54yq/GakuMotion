@@ -89,12 +89,18 @@ export interface CaptureSettings {
   audio: boolean
   audioCodec: string
   audioKbps: number
+  rateControl: 'quality' | 'cbr' | 'vbr' | 'cq'
+  bitrateMbps: number
+  peakMbps: number
+  customCq: number
+  width: number
+  height: number
 }
 
 export type CaptureRequest =
   | { op: 'status' | 'stop' | 'openPhoto' | 'openMovie' }
   | { op: 'photo'; clean: boolean }
-  | ({ op: 'start' } & CaptureSettings)
+  | ({ op: 'start'; range?: boolean; inPoint?: number; outPoint?: number; generation?: number } & Partial<CaptureSettings>)
 
 export interface CaptureState {
   available: boolean
@@ -106,7 +112,11 @@ export interface CaptureState {
   canClean: boolean
   canOffline: boolean
   hasAudio: boolean
-  phase: 'idle' | 'preparing' | 'waiting' | 'starting' | 'recording' | 'paused' | 'finishing' | 'photo' | 'busy'
+  range?: boolean
+  preRollFrames?: number
+  preparedFrames?: number
+  eta?: number
+  phase: 'idle' | 'preparing' | 'preroll' | 'waiting' | 'starting' | 'recording' | 'paused' | 'finishing' | 'photo' | 'busy'
   message: string
   path: string
   photoPath: string
