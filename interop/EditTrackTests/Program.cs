@@ -11,7 +11,7 @@ using GakuMotion.VmdImporter.Native;
 using GakuMotion.VmdImporter.Output;
 using GakuMotion.VmdImporter.Vmd;
 
-internal static unsafe class Program
+internal static unsafe partial class Program
 {
     private static delegate* unmanaged<byte*, byte*, int, int> _run;
     private static delegate* unmanaged<byte*, byte*, int, int> _runCamera;
@@ -35,6 +35,8 @@ internal static unsafe class Program
         _root = Fixtures.NewTempRoot("edit-track");
         try
         {
+            Case("raised elbows retain a continuous hinge, wrist and hand through VMD conversion", RaisedElbows);
+            Case("only brief raised elbow reversals with a stable hand are repaired", ElbowFlips);
             Case("library body rebake preserves assets and continues after an atomic group failure", LibraryRebakePreservesAssets);
             Case("face-only edits retain authored body, embedded camera and updated clip digest", FacialEditKeepsBody);
             Case("adding and removing v5 eyes preserves the v4 authored body", FacialEditChangesEyeLayout);

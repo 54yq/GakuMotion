@@ -11,6 +11,7 @@ using GakuMotion.VmdImporter.Vmd;
 /// </summary>
 internal static class HandContactRetarget
 {
+    internal const float UpperLength = 206.213f, ForeLength = 201.980f; // mm
     internal readonly record struct Tips(Vector3 Index, Vector3 Middle, Vector3 Ring, Vector3 Little);
 
     internal readonly record struct Hand(Vector3 Wrist, Vector3 Thumb, Vector3 Index,
@@ -87,9 +88,9 @@ internal static class HandContactRetarget
             Quaternion parent = q[f, dst[0]];
             p += Vector3.Transform(Vector3.UnitX * (sign * 94.477f), parent);
             parent *= q[f, dst[1]];
-            p += Vector3.Transform(Vector3.UnitX * (sign * 206.213f), parent);
+            p += Vector3.Transform(Vector3.UnitX * (sign * UpperLength), parent);
             forearm = parent * q[f, dst[2]];
-            p += Vector3.Transform(Vector3.UnitX * (sign * 201.980f), forearm);
+            p += Vector3.Transform(Vector3.UnitX * (sign * ForeLength), forearm);
             Quaternion palm = forearm * q[f, Wrist];
             Span<Vector3> digits = stackalloc Vector3[15];
             Span<Vector3> ends = stackalloc Vector3[5];
