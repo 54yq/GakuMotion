@@ -209,6 +209,9 @@ internal static partial class ImportPipeline
 
         GkClipData clip = GkClipEncoder.FromEvaluationResult(result, profile, evaluator.Rig, version);
         DisabledLegIkFk.Apply(effective, result, evaluator.Rig, clip);
+        int contactFrames = HandContactRetarget.Apply(effective, result, clip);
+        if (contactFrames > 0)
+            log.Line($"已按原动作的双手接触关系调整手腕旋转，共 {contactFrames} 帧。");
         if (restoreOfficialRoot)
         {
             OfficialBoomRoot.Apply(clip, motion.BoneKeyframes[evaluator.Rig.Center.Name]);

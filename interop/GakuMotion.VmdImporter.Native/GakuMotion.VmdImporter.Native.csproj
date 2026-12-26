@@ -32,6 +32,7 @@
     <InternalsVisibleTo Include="GakuMotion.EditTrackTests" />
     <InternalsVisibleTo Include="GakuMotion.MikuRawSourceTests" />
     <InternalsVisibleTo Include="GakuMotion.DeformLegTests" />
+    <InternalsVisibleTo Include="GakuMotion.HandContactTests" />
   </ItemGroup>
 
   <ItemGroup>
