@@ -1999,6 +1999,23 @@ static void TestPerformancePanel()
 		return f.Req("performance.control", std::string(R"({"action":"effect","key":"paraffin","revision":1,"value":)") +
 			(enabled ? "1}" : "0}"));
 	};
+	p.live = false;
+	p.writable = true;
+	f.core.effects.paraffinReady = false;
+	Check(!f.Ok(filter(false)), "unavailable Photography filter fails closed");
+	f.core.effects.paraffinReady = true;
+	for (const bool enabled : {false, true}) {
+		Check(f.Ok(filter(enabled)) && p.pending == "effect" && p.key == "paraffin" &&
+			!p.active && !p.sessionEnabled, "Photography filter does not take over Live");
+		f.core.SetPerformanceOption(p.key, p.value);
+		p.pending.clear();
+		Check(f.core.effects.paraffin == enabled && !f.core.effects.photoDof &&
+			!f.core.ValidEffect("autoProps", 1), "Photography filter leaves depth of field and Live props independent");
+	}
+	GakuMotion::VisualHandoff::Request(1);
+	Check(!f.Ok(filter(false)), "handoff blocks Photography filter");
+	GakuMotion::VisualHandoff::Request(0);
+	p.live = true;
 	Check(!f.Ok(filter(false)), "Live filter requires active takeover");
 	p.active=p.writable=true;
 	f.core.effects.paraffinReady = true;

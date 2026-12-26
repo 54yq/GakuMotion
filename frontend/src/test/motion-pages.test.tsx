@@ -32,28 +32,41 @@ afterEach(() => {
 })
 
 describe('CameraPage', () => {
-  it('keeps the Live filter visible beside depth of field in Photography', async () => {
+  it('keeps an unavailable filter disabled without asking for Live takeover in Photography', async () => {
     const state = await bridge.request('performance.get', {})
     vi.spyOn(bridge, 'request').mockResolvedValue({
       ...state, live: false, active: false, writable: true,
       effects: { ...state.effects!, paraffinReady: false, paraffin: false },
     })
     render(<CameraPage />)
-    const filter = await screen.findByRole('checkbox', { name: '屏蔽 Live 滤镜' })
+    const filter = await screen.findByRole('checkbox', { name: '屏蔽滤镜' })
     expect(filter).toBeVisible()
     expect(filter).toBeDisabled()
     expect(filter).not.toBeChecked()
-    expect(filter).toHaveAccessibleDescription('接管 Live 后可用')
+    expect(filter).toHaveAccessibleDescription('当前场景的滤镜接口不可用')
     expect(filter.closest('section')).toBe(screen.getByRole('checkbox', { name: '取消景深' }).closest('section'))
+  })
+
+  it('uses only the filter API in Photography without requesting Live or camera ownership', async () => {
+    const state = await bridge.request('performance.get', {})
+    const photo = { ...state, live: false, active: false, writable: true, viewing: false }
+    const spy = vi.spyOn(bridge, 'request').mockResolvedValue(photo)
+    render(<CameraPage />)
+    const toggle = await screen.findByRole('checkbox', { name: '屏蔽滤镜' })
+    expect(toggle).toBeEnabled()
+    await userEvent.click(toggle)
+    expect(spy.mock.calls.filter(([method]) => method !== 'performance.get')).toEqual([
+      ['performance.control', expect.objectContaining({ action: 'effect', key: 'paraffin', value: 0 })],
+    ])
   })
 
   it('gates Live filter suppression on takeover and keeps depth of field independent', async () => {
     const { unmount } = render(<CameraPage />)
-    expect(await screen.findByRole('checkbox', { name: '屏蔽 Live 滤镜' })).toBeDisabled()
+    expect(await screen.findByRole('checkbox', { name: '屏蔽滤镜' })).toBeDisabled()
     unmount()
     await bridge.request('performance.control', { action: 'takeover', value: 1, key: '', revision: 1, motion: '' })
     render(<CameraPage />)
-    const filter = await screen.findByRole('checkbox', { name: '屏蔽 Live 滤镜' })
+    const filter = await screen.findByRole('checkbox', { name: '屏蔽滤镜' })
     expect(filter).not.toBeChecked()
     for (const suppressed of [true, false]) {
       await userEvent.click(filter)

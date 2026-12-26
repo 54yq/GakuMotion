@@ -59,14 +59,20 @@ namespace PerformanceEffects {
 		return dofRenderInstalled;
     }
 
-    inline bool InstallParaffin() {
+    // Probe once. Never acquire a lease on panel open or fall back to a private hook.
+    inline bool ParaffinAvailable(bool requestSuppression) {
+        if (!host::active || !host::hooks.acquire) return false;
         if (triedParaffin) return originalParaffin != nullptr;
+        static auto target = []() -> void* {
+            auto cls=FindClass("Unity.RenderPipelines.Universal.Runtime.dll","VL.Rendering","VLParaffin");
+            auto method=cls ? StageLoader::metadata.Find(cls,"IsValidAspect",false,{0x02},{{0x0c}}) : nullptr;
+            return method ? GroundShadowProbeBootstrap::MethodPointer(method) : nullptr;
+        }();
+        if (!target) return false;
+        if (!requestSuppression) return true;
         triedParaffin=true;
-        auto cls=FindClass("Unity.RenderPipelines.Universal.Runtime.dll","VL.Rendering","VLParaffin");
-        auto method=cls ? StageLoader::metadata.Find(cls,"IsValidAspect",false,{0x02},{{0x0c}}) : nullptr;
-        return method && CameraBridge::InstallHook("VLParaffin.IsValidAspect",
-            GroundShadowProbeBootstrap::MethodPointer(method),reinterpret_cast<void*>(&ParaffinDetour),
-            reinterpret_cast<void**>(&originalParaffin));
+        return CameraBridge::InstallHook("VLParaffin.IsValidAspect",target,
+            reinterpret_cast<void*>(&ParaffinDetour),reinterpret_cast<void**>(&originalParaffin)) && originalParaffin;
     }
     // A short, opt-in trial on one freshly observed Live actor, never a roster takeover.
     inline ActorGraphRuntime::NativeActorGraph trial;

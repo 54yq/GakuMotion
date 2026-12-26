@@ -69,7 +69,9 @@ namespace PerformanceEffects {
     inline void Tick(Core& c) {
         auto& p=c.performancePanel;
         auto& e=c.effects;
+        e.paraffinReady=false;
         if (e.clockTrial && p.live && !p.active && p.paused && p.viewing) {
+            skipParaffin.store(false);
             double seconds{};
             if (trial.RootTime(seconds)) p.notice="Graph "+std::to_string(seconds)+" s · Live "+std::to_string(p.time)+" s";
             return;
@@ -102,6 +104,10 @@ namespace PerformanceEffects {
             pending = {};
             Align(c, token);
         }
+        // Stage can own an additive env_3d_ background while Photography remains
+        // the verified scene owner. No camera, timeline or background handoff.
+        const bool filterContext=live || (!p.live && StudioRuntime::Current().allowed);
+        e.paraffinReady=filterContext && ParaffinAvailable(false);
         const bool command=p.Is("effect") && c.ValidEffect(p.key,p.value);
         if (command) {
             if (p.key=="history") e.history=History(c);
@@ -114,7 +120,10 @@ namespace PerformanceEffects {
         const bool allowDof=live ? e.liveDof : e.photoDof;
         void* main=e.dofReady && !allowDof && CameraBridge::getMain ? CameraBridge::getMain(nullptr) : nullptr;
         dofCamera.store(main && CameraBridge::IsAlive(main) ? main : nullptr);
-        e.paraffinReady=live && InstallParaffin();
+        if (e.paraffinReady && !e.paraffin && !ParaffinAvailable(true)) {
+            e.paraffinReady=false;
+            e.paraffin=true;
+        }
         skipParaffin.store(e.paraffinReady && !e.paraffin);
         const bool fallbackWind=live && e.suppressWind && c.config.secondaryPhysicsBackend!=2 &&
             p.paused && capture::LiveAutoPhotoIdle();

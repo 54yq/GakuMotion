@@ -15,7 +15,9 @@
 			if (k=="keyColor" || k=="fillColor" || k=="rimColor")
 				return v>=0 && v<=16777215 && std::floor(v)==v;
 			if (v!=0 && v!=1) return false;
-			if (k=="paraffin" || k=="autoProps") return performancePanel.active;
+			if (k=="paraffin") return performancePanel.writable && effects.paraffinReady &&
+				(!performancePanel.live || performancePanel.active);
+			if (k=="autoProps") return performancePanel.active;
 			if (k=="clockTrial") return false;
             return k=="initialize" || k=="resetSkin" || k=="lockAxis" || k=="wrist" || k=="history" ||
                 k=="autoDof" || k=="armReset" || k=="dof" || k=="wind" || k=="graph" || k=="alignment" || k=="bgm" ||

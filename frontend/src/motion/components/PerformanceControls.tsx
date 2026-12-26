@@ -202,13 +202,13 @@ export function PerformanceControls({ cameraOnly = false, stageOnly = false, tra
           {t(lang, 'camera.disableParaffin')}
         </Label>
         <p id="camera-paraffin-hint" className={hint}>
-          {t(lang, !state.live || !state.active ? 'camera.paraffinTakeover' : !state.effects.paraffinReady
+          {t(lang, state.live && !state.active ? 'camera.paraffinTakeover' : !state.effects.paraffinReady
             ? 'camera.paraffinUnavailable' : 'camera.paraffinHint')}
         </p>
       </div>
       <Checkbox id="camera-disable-paraffin" aria-describedby="camera-paraffin-hint"
-        checked={state.live && state.active && state.effects.paraffinReady && !state.effects.paraffin}
-        disabled={locked || !state.live || !state.active || !state.effects.paraffinReady}
+        checked={(!state.live || state.active) && state.effects.paraffinReady && !state.effects.paraffin}
+        disabled={locked || (state.live && !state.active) || !state.effects.paraffinReady}
         onCheckedChange={v => void send('effect', Number(v !== true), 'paraffin')} />
     </div>}
   </>
