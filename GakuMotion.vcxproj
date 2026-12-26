@@ -171,6 +171,11 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release' Or '$(Configuration)'=='Release ImGui'">
+    <Link>
+      <AdditionalOptions>/PDBALTPATH:$(TargetName).pdb %(AdditionalOptions)</AdditionalOptions>
+    </Link>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(GkWristMeshDiagnostic)'=='true'">
     <ClCompile>
       <PreprocessorDefinitions>GKMOTION_ENABLE_WRIST_MESH_PROBE;%(PreprocessorDefinitions)</PreprocessorDefinitions>

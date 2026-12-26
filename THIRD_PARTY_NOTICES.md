@@ -65,8 +65,7 @@ JavaScript UI dependencies locked in `frontend/package-lock.json`:
 
 - `react` (`^19.3.1`, MIT) and `react-dom` (`^19.3.1`, MIT)
 - `@base-ui/react` (`^1.9.0`, MIT)
-- `@remixicon/react` (`^4.9.0`, Remix Icon License 1.0)
-- `lucide-react` (`^1.73.0`, ISC)
+- `@remixicon/react` (`4.9.0`, Remix Icon License 1.0)
 - `clsx` (`^2.1.1`, MIT) and `tailwind-merge` (`^3.7.0`, MIT)
 - `class-variance-authority` (`^0.7.1`, Apache-2.0)
 
@@ -76,6 +75,24 @@ Build-time CSS/tooling and test dependencies (`tailwindcss`, `tailwindcss-animat
 `@testing-library/jest-dom`, `@testing-library/user-event`, `@types/*`) are
 listed in `frontend/package.json` / `frontend/package-lock.json`; `node_modules`
 and source maps are excluded from `GakuMotion.UI` and release packages.
+
+`tools/release-licenses.mjs` includes the full license texts of the locked
+production dependencies under `licenses/ui/` in the ZIP. Package records in
+`frontend/package-lock.json` identify the version, source URL and integrity of
+each dependency. Icons by Remix Design, [Remix Icon 4.9.0](https://github.com/Remix-Design/RemixIcon/tree/v4.9.0),
+are used as UI controls. Their [License](https://github.com/Remix-Design/RemixIcon/blob/v4.9.0/License)
+is reproduced in `frontend/licenses/RemixIcon.txt` because the npm package
+omits the original file.
+
+## NativeAOT runtime
+
+The Windows x64 importer includes runtime code from Microsoft and the
+[.NET runtime contributors](https://github.com/dotnet/runtime) under the MIT
+license. The package includes LICENSE.TXT and THIRD-PARTY-NOTICES.TXT from
+the resolved `runtime.win-x64.Microsoft.DotNet.ILCompiler` NuGet package under
+`licenses/runtime.win-x64.microsoft.dotnet.ilcompiler/<version>/`.
+See the [runtime source](https://github.com/dotnet/runtime/tree/v8.0.33)
+for the .NET 8.0.33 components used with the pinned SDK.
 
 ## Photography renderer visibility
 
@@ -101,7 +118,9 @@ include/GakuStageApi.h (AGPL-3.0). No Stage implementation or binary is bundled.
 
 The new MIT contract in `include/GakuStageCapture.h` defines
 `gakustage.capture/v1` and `gakustage.capture/v2` for this client and [54yq/GakuStage](https://github.com/54yq/GakuStage).
-The provider builds on Stage 70741d7, 9d64b23 and 34e7c62 (AGPL-3.0-only).
+The provider is part of GakuStage 2.2.0 (AGPL-3.0-only). The shared
+header was developed with the Stage contributors for window capture,
+clean output, and range export. See [GakuStage sources](https://github.com/54yq/GakuStage/tree/2.0).
 The shared MIT header documents optional v2 commands `rangeSupport` and
 `startRange` for continuous pre-roll without changing the ABI. We checked
 `src/StageMovieSettings.hpp`, `src/StageMovie.hpp`, `src/StageOutputCamera.hpp` and `src/StagePhoto.hpp` for

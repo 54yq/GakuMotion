@@ -256,9 +256,7 @@ foreach ($relative in $legalPayload.Keys) {
 }
 
 if ($BuildNative) {
-    $nativeArgs = @('-Target', 'Runtime')
-    if ($LegacyImGui) { $nativeArgs += '-LegacyImGui' }
-    & $buildScript @nativeArgs
+    & $buildScript -Target Runtime -LegacyImGui:$LegacyImGui
     if ($LASTEXITCODE -ne 0) {
         throw "Native build failed with exit code $LASTEXITCODE"
     }
@@ -281,6 +279,16 @@ Assert-RequiredFile -Path $nativeAotDll -Label 'build/nativeaot/GakuMotion.VmdIm
 Assert-X64Dll -Path $nativeDll
 Assert-X64Dll -Path $nativeAotDll
 Assert-FrontendAssets -Directory $frontendDist
+
+$noticeList = & node (Join-Path $PSScriptRoot 'release-licenses.mjs')
+if ($LASTEXITCODE -ne 0 -or -not $noticeList) {
+    throw 'Failed to resolve frontend or NativeAOT licenses.'
+}
+foreach ($notice in ($noticeList | ConvertFrom-Json)) {
+    Assert-RequiredFile -Path $notice.source -Label $notice.target
+    $null = Assert-PathUnder -Path (Join-Path $outputPath $notice.target) -Root $outputPath -Label 'license'
+    $legalPayload.Add($notice.target, $notice.source)
+}
 
 $dumpbin = Resolve-Dumpbin
 $global:LASTEXITCODE = 0

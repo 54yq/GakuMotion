@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
-    <Version>0.2.0-beta.1</Version>
+    <Version>0.3.0-beta.1</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -21,6 +21,10 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <UseSystemResourceKeys>false</UseSystemResourceKeys>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(Configuration)'=='Release' and '$(RuntimeIdentifier)'=='win-x64'">
+    <LinkerArg Include="/PDBALTPATH:$(AssemblyName).pdb" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- The parity harness runs the same product wiring in-process so the
