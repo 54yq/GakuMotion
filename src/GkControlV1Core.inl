@@ -46,6 +46,7 @@
 			case K::FormationResetSlotOffset:
 			case K::FormationSaveSlotOffset:
 			case K::FormationSetSlotSource:
+			case K::FormationAssignTrack:
 			case K::SetFacialWeights:
 			case K::ResetFacialWeights:
 				return true;
@@ -68,6 +69,7 @@
 			case K::FormationResetSlotOffset:
 			case K::FormationSaveSlotOffset:
 			case K::FormationSetSlotSource:
+			case K::FormationAssignTrack:
 				return true;
 			default:
 				return false;
@@ -642,6 +644,13 @@
 			case CommandKind::RefreshLibrary:
 				if (libraryScan.valid() || importBusy || cameraImportBusy) return Error::Busy;
 				break;
+			case CommandKind::FormationAssignTrack:
+				if (command.libraryRevision != libraryRevision) return Error::StaleMotion;
+				if (!formation.active || player.state == PlaybackState::Stopped) return Error::NotReady;
+				if (command.formation.slotIndex <= 0 || !HasSlot(command.formation.slotIndex) ||
+					!formation.slots[command.formation.slotIndex].occupied ||
+					FindPlaylistIndex(motions, command.load.motionKey) < 0) return Error::NotFound;
+				break;
 			case CommandKind::FormationSelectSlot:
 			case CommandKind::FormationResetSlotOffset:
 			case CommandKind::FormationSaveSlotOffset:
@@ -865,6 +874,19 @@
 					if (!SaveInitialPosition()) return Error::Failed;
 					if (!formation.slots.empty()) formation.slots[0].placementDirty = false;
 				}
+				break;
+			}
+			case CommandKind::FormationAssignTrack:
+			{
+				// An explicit assignment never repositions or replaces an existing binding.
+				const int index = command.formation.slotIndex;
+				const auto token = formation.slots[index].actorToken;
+				if (!HasMotionBinding(token) && !ApplySecondaryTrack(index, command.load.motionKey, false, false))
+					return Error::Failed;
+				const auto it = trackChoices.find(token);
+				if (it == trackChoices.end() || it->second.detached ||
+					it->second.motion != command.load.motionKey || !HasMotionBinding(token))
+					return Error::Busy;
 				break;
 			}
 			case CommandKind::FormationSelectSlot:
