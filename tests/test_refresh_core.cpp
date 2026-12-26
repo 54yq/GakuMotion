@@ -3701,6 +3701,11 @@ int main(int argc, char** argv)
     Check(!StopBeforeDestroy([&]{return state;},[]{return false;},[&]{return destroyed=true;}) && !destroyed,"never destroy a running graph");
     Check(StopBeforeDestroy([&]{return state;},[&]{state=0;return true;},[&]{return destroyed=true;}),"stop then destroy");
     int mode=3; unsigned char running=0;
+    Check(AcceptSourceClock(1,0,true) && !AcceptSourceClock(1,0,false),"stopped GameTime accepts published actors only");
+    Check(AcceptSourceClock(1,1,false) && AcceptSourceClock(3,0,false),"existing playing and manual graphs");
+    Check(!AcceptSourceClock(2,0,true) && !AcceptSourceClock(3,1,true) && !AcceptSourceClock(1,-1,true),"reject unknown state");
+    Check(StillPaused(1,0,true) && !StillPaused(1,1,true) && !StillPaused(3,0,true),"yield to original graph resume or mode change");
+    Check(StillPaused(3,0,false) && !StillPaused(1,0,false),"suspended original must be manual");
     Check(RestoreRunningGraph([&](int& m,unsigned char& p){m=mode;p=running;return true;},[&]{mode=1;return true;},[&]{running=1;return true;}),"restore borrowed clock");
  }
  TestBurstBridgeMultiClient();
