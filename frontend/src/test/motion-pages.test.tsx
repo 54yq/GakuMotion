@@ -281,8 +281,7 @@ describe('SettingsPage', () => {
     const user = userEvent.setup()
     const { rerender } = render(<><SettingsPage /><ImportProgressModal /></>)
 
-    await user.click(screen.getByRole('button', { name: '一键重烘焙' }))
-    await user.click(screen.getByRole('button', { name: '开始重烘焙' }))
+    await act(async () => { await motionStore.rebakeLibrary() })
     rerender(<><CameraPage /><ImportProgressModal /></>)
 
     const dialog = await screen.findByRole('dialog', { name: '批量重烘焙结果' })
@@ -302,28 +301,21 @@ describe('SettingsPage', () => {
   })
 
 
-  it('starts one batch rebake only after explicit confirmation', async () => {
-    const user = userEvent.setup()
+  it('shows existing batch results without offering or automatically starting another rebake', async () => {
     const requests = vi.spyOn(bridge, 'request')
     const selected = motionStore.getState().selectedLibraryKey
     render(<SettingsPage />)
 
-    const rebake = screen.getByRole('button', { name: '一键重烘焙' })
-    await user.click(rebake)
-    expect(screen.getByRole('alertdialog', { name: '批量替换身体动作缓存？' })).toBeInTheDocument()
-    expect(screen.getByText('该操作不可逆')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: '取消' }))
-    expect(requests).not.toHaveBeenCalledWith('library.rebakeAll', {})
+    expect(screen.queryByText('身体动作缓存')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '一键重烘焙' })).not.toBeInTheDocument()
+    expect(requests.mock.calls.some(([method]) => method === 'library.rebakeAll')).toBe(false)
 
-    await user.click(rebake)
-    await user.click(screen.getByRole('button', { name: '开始重烘焙' }))
-    expect(requests.mock.calls.filter(([method]) => method === 'library.rebakeAll')).toEqual([
-      ['library.rebakeAll', {}],
-    ])
-    expect(motionStore.getState().importUi.visible).toBe(true)
-    expect(motionStore.getState().selectedLibraryKey).toBe(selected)
-    expect(rebake).toBeDisabled()
+    // An existing batch can still publish progress and results through the bridge.
+    await act(async () => { await motionStore.rebakeLibrary() })
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('批量重烘焙完成（模拟）'))
+    expect(screen.getByRole('button', { name: '查看上次结果' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: '一键重烘焙' })).not.toBeInTheDocument()
+    expect(requests.mock.calls.filter(([method]) => method === 'library.rebakeAll')).toHaveLength(1)
     expect(motionStore.getState().selectedLibraryKey).toBe(selected)
   })
 
