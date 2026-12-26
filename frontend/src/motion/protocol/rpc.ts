@@ -78,7 +78,39 @@ export type PerformanceState = Record<'live' | 'viewing' | 'active' | 'paused' |
 export type PerformanceAction = 'clockTrial' | 'effect' | 'step' | 'bind' | 'detach' | 'takeover' | 'pause' | 'seek' | 'wide' | 'repeat' | 'lead' |
   'actor' | 'attached' | 'restoreActors' | 'scan' | 'prop' | 'group' | 'allProps'
 
+export interface CaptureSettings {
+  whole: boolean
+  fps: number
+  size: string
+  format: string
+  encoder: string
+  audio: boolean
+  audioCodec: string
+  audioKbps: number
+}
+
+export type CaptureRequest =
+  | { op: 'status' | 'photo' | 'stop' | 'openPhoto' | 'openMovie' }
+  | ({ op: 'start' } & CaptureSettings)
+
+export interface CaptureState {
+  available: boolean
+  busy: boolean
+  owned: boolean
+  whole: boolean
+  phase: 'idle' | 'preparing' | 'starting' | 'recording' | 'finishing' | 'photo' | 'busy'
+  message: string
+  path: string
+  photoPath: string
+  elapsed: number
+  duration: number
+  canPlay: boolean
+  encoded: number
+  repeats: number
+}
+
 export interface MotionMethods {
+  'capture.session': { params: CaptureRequest; result: CaptureState }
   'performance.get': { params: Record<string, never>; result: PerformanceState }
   'performance.control': {
     params: { revision: number; action: PerformanceAction; key: string; value: number; motion?: string }

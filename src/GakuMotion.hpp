@@ -464,6 +464,9 @@ namespace GakuMotion
 		performance::ClockConfiguration savedClockBeforeLease{};
 		bool savedLoopBeforeLease{true};
 		bool hasSavedLeaseState{false};
+		// Realtime Stage capture keeps the normal audio/engine clock running.
+		// The reservation outlives playback until the encoder has drained.
+		bool captureReserved{false};
 
 		// ---- 路径 ----
 		std::string localRoot;
@@ -653,6 +656,12 @@ namespace GakuMotion
 		GakuStatus SetClockAutoMode(bool autoMode);
 		GakuStatus SetClockRunMode(uint32_t rawMode);
 		GakuStatus ConfigureClock(uint32_t clockSource, uint32_t fpsNumerator, uint32_t fpsDenominator);
+		bool CanStartCapture();
+		bool ReserveCapture(bool whole);
+		bool StartCapturePlayback();
+		bool CaptureShouldStop();
+		void EndCapturePlayback();
+		void ReleaseCapture();
 		GakuStatus AcquireRecordingLease(const char* ownerName, uint32_t fpsNumerator, uint32_t fpsDenominator, uint64_t* outLeaseId);
 		GakuStatus ReleaseRecordingLease(uint64_t leaseId);
 		GakuStatus RecordingBegin(uint64_t leaseId, double startSeconds);
@@ -760,6 +769,19 @@ namespace GakuMotion
 
 		GuiContext BuildGuiContext();
 	private:
+		struct CaptureRun
+		{
+			bool whole{}, started{}, ended{};
+			uint64_t owner{}, session{}, generation{}, actorEpoch{};
+			int scene{}, seeks{};
+			std::string song;
+			PlaybackState initialState{};
+			double lastTime{};
+			std::chrono::steady_clock::time_point lastProgress{};
+		} captureRun_;
+		bool CaptureClockReadyLocked() const;
+		bool CaptureTrackReadyLocked();
+		bool SameCaptureTrackLocked() const;
 		void NotifyMotionPlaying(bool playing) const;
 		void LogInfo(const std::string& message) const;
 		void LogWarn(const std::string& message) const;

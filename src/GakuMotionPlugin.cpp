@@ -16,6 +16,7 @@
 #include "GkEmbeddedAudio.hpp"
 #include "GkWicCover.hpp"
 #include "GkWebPanelBridge.hpp"
+#include "GkStageCaptureClient.hpp"
 #include "GakuMotionActorRelease.h"
 #include "GakuMotionControl.h"
 #include "GakuMotionControlV1.h"
@@ -85,6 +86,10 @@
 namespace
 {
 #include "plugin/GkPluginContextAndPhysics.inl"
+	GakuMotion::webpanel::StageCaptureClient g_stageCapture([](GakuStageCaptureServiceV1& api) {
+		return GakuMotion::host::active && GakuMotion::host::api.queryService &&
+			GakuMotion::host::Query(GAKU_STAGE_CAPTURE_SERVICE, api) == GAKU_OK;
+	});
 #include "plugin/GkPluginIl2CppDecls.inl"
 #include "plugin/GkPluginTransformHelpers.inl"
 #include "plugin/GkPluginDialogsAndImport.inl"
@@ -297,6 +302,7 @@ void MotionShutdown(void*)
 	GakuMotion::host::UnregisterHotkey(kReloadOverridesActionId);
 	GakuMotion::host::UnregisterHotkey(kToggleOverridesActionId);
 	auto& core = GakuMotion::Core::Instance();
+	g_stageCapture.Shutdown(core);
 	std::lock_guard<std::recursive_mutex> stateLock(core.stateMutex);
 	core.WaitForLibraryRefresh();
 	core.SetControlActive(false);

@@ -1,6 +1,6 @@
 import { setCameraControlMode } from '../../cameraMode'
 import { t } from '../../i18n'
-import type { ClockSelectionMode, ClockSource } from '../../protocol'
+import type { CaptureSettings, ClockSelectionMode, ClockSource } from '../../protocol'
 import { parseTransportFrame, parseTransportTime } from '../../time'
 import type { SliceBundle, StoreContext } from '../context'
 import { normalizeAudioEffectState, normalizeClockState } from '../normalizersCore'
@@ -33,6 +33,15 @@ export function createTransportSlice(ctx: StoreContext): SliceBundle<ReturnType<
       setPage: (page: MotionPage): void => {
         if (page === 'developer' && !ctx.getState().developerMode) return
         ctx.set({ page })
+      },
+
+      patchCaptureSettings: (patch: Partial<CaptureSettings>): void => {
+        const next = { ...ctx.getState().captureSettings, ...patch }
+        if (next.format !== 'mp4' && next.audioCodec === 'alac') {
+          next.audioCodec = 'aac'
+          next.audioKbps = 256
+        }
+        ctx.set({ captureSettings: next })
       },
 
       setDeveloperMode: (enabled: boolean): void => {

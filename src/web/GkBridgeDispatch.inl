@@ -13,7 +13,7 @@ namespace GakuMotion::webpanel
 			method == "library.openFolder" || method == "library.probeFiles" ||
 			method == "library.startEdit" || method == "library.probeAudio" ||
 			method == "library.getCover" || method == "library.readImagePreview" ||
-			method == "screenshot.capabilities" || method == "screenshot.capture" ||
+			method == "screenshot.capabilities" || method == "screenshot.capture" || method == "capture.session" ||
 			method == "actors.getPortrait" ||
 			method == "bone.tree" || method == "bone.get" ||
 			method == "gaze.get" ||
@@ -223,6 +223,9 @@ namespace GakuMotion::webpanel
 		if (method == "library.readImagePreview") return LibraryReadImagePreview(params);
 		if (method == "screenshot.capabilities") return ScreenshotCapabilitiesMethod();
 		if (method == "screenshot.capture") return ScreenshotCaptureMethod();
+		if (method == "capture.session")
+			return hooks_.captureSession ? hooks_.captureSession(params)
+				: CmdResult::Err("not_implemented", "当前版本没有拍摄接口");
 
 		// Clock & Audio Effects ---------------------------------------------
 		if (method == "clock.setRunMode") return ClockSetRunMode(params);

@@ -191,7 +191,9 @@
        ====================================================================== -->
   <ItemGroup>
     <!-- Primary translation unit (single .cpp, all headers included from it) -->
-    <ClCompile Include="src\GakuMotionPlugin.cpp" />
+    <ClCompile Include="src\GakuMotionPlugin.cpp">
+      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="src\GkEmbeddedAudio.cpp" />
     <ClCompile Include="deps\GakuAudio\src\MiniaudioImpl.cpp" />
     <ClCompile Include="deps\GakuAudio\deps\miniaudio\stb_vorbis.c" />

@@ -357,6 +357,7 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
 |---|---|---|
 | `screenshot.capabilities` | `{}` | `{ available, runtimeReady, cameraAvailable, windowWidth, windowHeight, notice }` |
 | `screenshot.capture` | `{}` | `{ dataUri, width, height }` |
+| `capture.session` | `{ op, whole?, fps?, size?, format?, encoder?, audio?, audioCodec?, audioKbps? }` | `{ available, busy, owned, whole, phase, message, path, photoPath, elapsed, duration, canPlay, encoded, repeats }` |
 | `clock.setRunMode` | `{ runMode }` | `ClockState`（`'auto' | 'realtime' | 'recording'` 或 `0 | 1`） |
 | `clock.configure` | `{ auto?, source?, fpsNumerator?, fpsDenominator? }` | `ClockState`（`source`: `'audio' | 'engine_delta' | 'fixed_step' | 'external'`） |
 | `audioEffect.set` | `{ presetId }` | `AudioEffectState` |
@@ -446,6 +447,12 @@ result（完整形状见 protocol.ts `MotionStateSnapshot`）：
 
 **新增事件**：`library.coverReady`、`formation.changed`、`bone.changed`、`gaze.changed`、`stage.nodesChanged`、
 `experiments.changed`、`sole.changed`、`solePitch.changed`、`studio.changed`、`clock.changed`、`audioEffect.changed`。
+
+### 拍摄会话
+
+`capture.session` 的 `op` 可选 `status`、`start`、`stop`、`photo`、`openMovie`、`openPhoto`。整曲使用 `start` 和 `whole: true`，手动使用 `whole: false`。照片直接写入 PNG。仅原生端持有票据，界面轮询只读状态，不负责心跳和停止计时。服务缺失时 `available=false`，其他任务占用时 `busy=true` 且 `owned=false`。时间单位为秒。
+
+原生接口见 `include/GakuStageCapture.h`。Motion 逐次查询 `gakustage.capture/v1`，用 `command` 预约，游戏线程通过 `update` 确认起播。只有当前任务的票据能够停止录制。收到停止命令后，在文件写完并归还资源前保持忙碌。该接口只处理实时游戏窗口，不申请 Motion 的外部锁步时钟。
 
 以上方法与事件已在 `src/web/GkBridgeTypes.hpp` 与 `src/web/GkBridgeDispatch.inl` 实现并纳入 `motion.hello.supportedMethods` / `supportedEvents`，前端据此自动启用对应控件。
 

@@ -78,6 +78,8 @@ namespace GakuMotion
 		int64_t navigationFrame{-1};
 		float navigationFrameTime{0.0f};
 		bool loop{true};
+		// Temporary realtime capture policy. Never persist this as a play mode.
+		bool capturePlayOnce{false};
 		bool finished{false}; // Consumed by Core for automatic playlist advancement.
 		bool muted{false};
 		float musicVolume{1.0f};
@@ -429,6 +431,7 @@ namespace GakuMotion
 			clip = std::move(nextClip);
             initializationPending=true;
 			loadedMotionFile = motionFile;
+			capturePlayOnce = false;
 			// Reload even when absent/invalid: another song's trim must not leak.
 			controller.LoadRootHeightCalibration(resolvedSlotDir + "/root_height_calibration.json", clip);
 			audioStarted = false;
@@ -483,6 +486,7 @@ namespace GakuMotion
 		void Play()
 		{
 			if (clip.total_frames == 0 || (fnCanPlay && !fnCanPlay())) return;
+			capturePlayOnce = false;
 			finished = false;
 			scrubbing = false;
 			waitingForRenderComplete = false;
@@ -497,6 +501,7 @@ namespace GakuMotion
 		{
 			if (state == PlaybackState::Playing)
 			{
+				capturePlayOnce = false;
 				state = PlaybackState::Paused;
 				waitingForRenderComplete = false;
 				lastStepDeltaSeconds = 0.0;
@@ -515,6 +520,7 @@ namespace GakuMotion
 				return;
 			}
 			if (state != PlaybackState::Paused || (fnCanPlay && !fnCanPlay())) return;
+			capturePlayOnce = false;
 			state = PlaybackState::Playing;
 			engineClock_.Resume();
 			fixedClock_.Resume();
@@ -548,6 +554,7 @@ namespace GakuMotion
 
 		void Stop()
 		{
+			capturePlayOnce = false;
 			audioWaitingForTiming = false;
 			navigationFrame = -1;
 			scrubbing = false;
@@ -575,6 +582,7 @@ namespace GakuMotion
 
 		void AbandonScene()
 		{
+			capturePlayOnce = false;
 			audioWaitingForTiming = false;
 			navigationFrame = -1;
 			state = PlaybackState::Stopped;
@@ -899,8 +907,18 @@ namespace GakuMotion
 				AdvanceClock(deltaTime);
 
 				// Loop handling
-				if (currentTime >= TimelineDuration())
+				const float duration = TimelineDuration();
+				if (currentTime >= duration)
 				{
+					// Both solo and ensemble clocks pass here. Hold the final pose
+					// even when a long frame crosses the end before the recorder
+					// polls again. Never signal playlist advancement for this run.
+					if (capturePlayOnce)
+					{
+						SyncClockState(duration);
+						Pause();
+						return;
+					}
 					if (loop)
 					{
 						SyncClockState(0.0);

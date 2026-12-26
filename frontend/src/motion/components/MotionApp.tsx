@@ -35,6 +35,7 @@ import { LibraryPage } from '../pages/LibraryPage'
 import { MotionPage, pendingMotionPanel } from '../pages/MotionPage'
 import { CameraPage } from '../pages/CameraPage'
 import { StagePage } from '../pages/StagePage'
+import { CapturePage } from '../pages/CapturePage'
 import { SettingsPage } from '../pages/SettingsPage'
 import { DeveloperPage } from '../pages/DeveloperPage'
 
@@ -148,6 +149,8 @@ function ActivePage() {
       return <CameraPage />
     case 'stage':
       return <StagePage />
+    case 'capture':
+      return <CapturePage />
     case 'live':
       return <PerformanceControls transportOnly />
     case 'settings':
@@ -500,7 +503,7 @@ export default function MotionApp() {
       const last = sessionStorage.getItem('gakumotion.reload.page')
       sessionStorage.removeItem('gakumotion.reload.page')
       if (last === 'library' || last === 'motion' || last === 'camera' ||
-          last === 'stage' || last === 'settings' || last === 'developer') motionStore.setPage(last)
+          last === 'stage' || last === 'capture' || last === 'settings' || last === 'developer') motionStore.setPage(last)
       else if (pendingMotionPanel()) motionStore.setPage('motion')
     } catch { /* Storage may be unavailable in WebView. */ }
     void motionStore.start()

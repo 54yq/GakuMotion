@@ -1035,14 +1035,18 @@ void MotionTick(void*, float)
 			phase = "reject-obsolete";
 			core.RejectObsoleteControlCommands();
 		}
+		phase = "stage-capture";
+		g_stageCapture.Tick(GakuMotion::Core::Instance());
 	}
 	catch (const std::exception& e)
 	{
 		MotionLogError("[GakuMotion][ABI] MotionTick exception at phase=%s: %s", phase, e.what());
+		g_stageCapture.Shutdown(GakuMotion::Core::Instance());
 	}
 	catch (...)
 	{
 		MotionLogError("[GakuMotion][ABI] MotionTick unknown exception at phase=%s", phase);
+		g_stageCapture.Shutdown(GakuMotion::Core::Instance());
 	}
 }
 

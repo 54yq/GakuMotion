@@ -113,7 +113,7 @@ if ($Target -eq 'Runtime' -or $Target -eq 'All') {
             $imguiArgs += @('/DGKMOTION_ENABLE_IMGUI', "/I$(Join-Path $repo 'deps/imgui')")
         }
         $sources = $sources | ForEach-Object { Join-Path $repo $_ }
-        $args = @('/nologo', '/LD', '/std:c++20', '/utf-8', '/O2', '/EHsc', '/MT', '/W3',
+        $args = @('/nologo', '/LD', '/bigobj', '/std:c++20', '/utf-8', '/O2', '/EHsc', '/MT', '/W3',
             '/DWIN32', '/DNDEBUG', '/D_WINDOWS', '/D_USRDLL',
             "/I$(Join-Path $repo 'include')", "/I$(Join-Path $repo 'src')",
             "/I$(Join-Path $repo 'deps/KineTexture/src')") + $imguiArgs + $soleIkArgs + @(

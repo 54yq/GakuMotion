@@ -61,6 +61,7 @@ namespace GakuMotion
 	inline GakuStatus Core::SetClockAutoMode(bool autoMode)
 	{
 		std::lock_guard<std::recursive_mutex> lock(stateMutex);
+		if (captureReserved || player.recordingLeaseId) return GAKU_E_CONFLICT;
 		auto next = player.clockConfig;
 		next.autoMode = autoMode;
 		if (autoMode)
@@ -78,6 +79,7 @@ namespace GakuMotion
 		if (rawMode != GAKUMOTION_RUN_REALTIME && rawMode != GAKUMOTION_RUN_RECORDING)
 			return GAKU_E_INVALID_ARGUMENT;
 		std::lock_guard<std::recursive_mutex> lock(stateMutex);
+		if (captureReserved || player.recordingLeaseId) return GAKU_E_CONFLICT;
 		auto next = player.clockConfig;
 		next.autoMode = false;
 		next.runMode = (rawMode == GAKUMOTION_RUN_RECORDING)
@@ -93,6 +95,7 @@ namespace GakuMotion
 		if (clockSource > GAKUMOTION_CLOCK_EXTERNAL)
 			return GAKU_E_INVALID_ARGUMENT;
 		std::lock_guard<std::recursive_mutex> lock(stateMutex);
+		if (captureReserved || player.recordingLeaseId) return GAKU_E_CONFLICT;
 		auto next = player.clockConfig;
 		next.autoMode = false;
 		next.source = static_cast<performance::ClockSource>(clockSource);
@@ -103,12 +106,137 @@ namespace GakuMotion
 		return GAKU_OK;
 	}
 
+	inline bool Core::CaptureClockReadyLocked() const
+	{
+		const auto& clock = player.clockConfig;
+		return !player.recordingLeaseId && clock.runMode == performance::PlaybackRunMode::Realtime &&
+			(clock.source == performance::ClockSource::Audio || clock.source == performance::ClockSource::EngineDelta) &&
+			!captureSuspended && !injectionPolicy.Read().captureDepth;
+	}
+
+	inline bool Core::CaptureTrackReadyLocked()
+	{
+		if (!controlActive || !initialized || !currentActor || !performancePanel.writable ||
+			!InjectionAllowed() || VisualHandoff::Requested() || ensembleRestoreUnconfirmed ||
+			libraryRebakeActive || player.scrubbing || player.state == PlaybackState::Stopped ||
+			!player.clip.total_frames || player.loadedMotionFile.empty() || loadedMotionKey.empty())
+			return false;
+		const float duration = player.TimelineDuration();
+		if (!std::isfinite(duration) || duration <= 0) return false;
+		const auto& actors = sceneActorRegistry.Entries();
+		return std::any_of(actors.begin(), actors.end(), [this](const auto& actor) {
+			return HasMotionBinding(actor.token);
+		});
+	}
+
+	inline bool Core::SameCaptureTrackLocked() const
+	{
+		return captureRun_.session == injectionSession && captureRun_.generation == loadedMotionGeneration &&
+			captureRun_.song == loadedMotionKey && captureRun_.owner == performancePanel.owner &&
+			captureRun_.scene == performancePanel.scene;
+	}
+
+	inline bool Core::CanStartCapture()
+	{
+		std::lock_guard lock(stateMutex);
+		return !captureReserved && !IsInOffscreenCapture() && CaptureClockReadyLocked() && CaptureTrackReadyLocked();
+	}
+
+	inline bool Core::ReserveCapture(bool whole)
+	{
+		std::lock_guard lock(stateMutex);
+		if (captureReserved || IsInOffscreenCapture() || !CaptureClockReadyLocked() ||
+			(whole && !CaptureTrackReadyLocked())) return false;
+		auto& run = captureRun_;
+		run = {};
+		run.whole = whole;
+		run.owner = performancePanel.owner;
+		run.scene = performancePanel.scene;
+		if (whole)
+		{
+			run.session = injectionSession;
+			run.generation = loadedMotionGeneration;
+			run.actorEpoch = sceneActorRegistry.Epoch();
+			run.song = loadedMotionKey;
+			run.initialState = player.state;
+			run.seeks = player.SeekCount();
+		}
+		captureReserved = true;
+		return true;
+	}
+
+	// Unity thread, after the recorder has armed its video and audio inputs.
+	inline bool Core::StartCapturePlayback()
+	{
+		std::lock_guard lock(stateMutex);
+		auto& run = captureRun_;
+		if (!run.whole || run.started || CaptureShouldStop() || !PrepareInjection() ||
+			!CanOpenLoadedAudio()) return false;
+		player.Pause();
+		player.Seek(0);
+		player.Play();
+		run.started = player.state == PlaybackState::Playing;
+		player.capturePlayOnce = run.started;
+		run.seeks = player.SeekCount();
+		run.lastProgress = std::chrono::steady_clock::now();
+		SyncFormationTracksToPlayer(true);
+		NotifyMotionPlaying(run.started);
+		return run.started;
+	}
+
+	inline bool Core::CaptureShouldStop()
+	{
+		std::lock_guard lock(stateMutex);
+		auto& run = captureRun_;
+		if (!captureReserved || run.ended || !CaptureClockReadyLocked() ||
+			run.owner != performancePanel.owner || run.scene != performancePanel.scene) return true;
+		if (!run.whole) return false;
+		if (!SameCaptureTrackLocked() || run.actorEpoch != sceneActorRegistry.Epoch() ||
+			run.seeks != player.SeekCount() || !CaptureTrackReadyLocked()) return true;
+		if (!run.started) return player.state != run.initialState;
+		if (!player.capturePlayOnce || player.state != PlaybackState::Playing ||
+			player.currentTime >= player.TimelineDuration()) return true;
+		// A lost actor callback must not leave a static movie recording forever.
+		const auto now = std::chrono::steady_clock::now();
+		if (player.preciseTimeSeconds > run.lastTime)
+		{
+			run.lastTime = player.preciseTimeSeconds;
+			run.lastProgress = now;
+		}
+		return now - run.lastProgress >= std::chrono::seconds(10);
+	}
+
+	inline void Core::EndCapturePlayback()
+	{
+		std::lock_guard lock(stateMutex);
+		if (!captureReserved || captureRun_.ended) return;
+		captureRun_.ended = true;
+		if (!captureRun_.started) return;
+		const bool owned = player.capturePlayOnce;
+		player.capturePlayOnce = false;
+		if (!SameCaptureTrackLocked()) return;
+		if (owned && player.state == PlaybackState::Playing) player.Pause();
+		if (player.state == PlaybackState::Paused)
+		{
+			SyncFormationTracksToPlayer();
+			NotifyMotionPlaying(false);
+		}
+	}
+
+	inline void Core::ReleaseCapture()
+	{
+		std::lock_guard lock(stateMutex);
+		EndCapturePlayback();
+		captureRun_ = {};
+		captureReserved = false;
+	}
+
 	inline GakuStatus Core::AcquireRecordingLease(const char* ownerName, uint32_t fpsNumerator, uint32_t fpsDenominator, uint64_t* outLeaseId)
 	{
 		if (!outLeaseId || fpsNumerator == 0 || fpsDenominator == 0)
 			return GAKU_E_INVALID_ARGUMENT;
 		std::lock_guard<std::recursive_mutex> lock(stateMutex);
-		if (player.recordingLeaseId != 0)
+		if (captureReserved || player.recordingLeaseId != 0)
 			return GAKU_E_CONFLICT;
 		const uint64_t lease = nextRecordingLeaseId++;
 		if (nextRecordingLeaseId == 0) nextRecordingLeaseId = 1;
@@ -193,6 +321,7 @@ namespace GakuMotion
 	inline GakuStatus Core::NotifyFrameRendered(uint64_t leaseId, uint64_t evaluatedFrameSerial, uint32_t advanceFrames)
 	{
 		std::lock_guard<std::recursive_mutex> lock(stateMutex);
+		if (captureReserved || (!leaseId && player.recordingLeaseId)) return GAKU_E_CONFLICT;
 		if (leaseId != 0)
 		{
 			if (player.recordingLeaseId != leaseId) return GAKU_E_CONFLICT;

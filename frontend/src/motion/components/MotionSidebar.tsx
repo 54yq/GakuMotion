@@ -7,6 +7,7 @@ import {
   RiPlayList2Fill,
   RiSettings3Fill,
   RiSparkling2Fill,
+  RiVideoFill,
   type RemixiconComponentType,
 } from '@remixicon/react'
 import wordmarkDark from '../../assets/gakumotion-wordmark-dark.svg'
@@ -21,6 +22,7 @@ const PRIMARY_NAV: Array<{ page: MotionPage; labelKey: I18nKey; icon: RemixiconC
   { page: 'motion', labelKey: 'nav.motion', icon: RiMusic2Fill },
   { page: 'camera', labelKey: 'nav.camera', icon: RiCameraFill },
   { page: 'stage', labelKey: 'nav.stage', icon: RiSparkling2Fill },
+  { page: 'capture', labelKey: 'nav.capture', icon: RiVideoFill },
 ]
 
 export function MotionSidebar() {

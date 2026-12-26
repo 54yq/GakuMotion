@@ -2,6 +2,7 @@ import {
   BridgeError,
   type ActorPortraitResult,
   type CameraSettings,
+  type CaptureState,
   type MotionStateSnapshot,
 } from '../../protocol'
 import { ACTOR_OFFSET_LIMIT_METERS, clamp } from '../../utils'
@@ -13,6 +14,11 @@ export function createSceneHandlers(ctx: MockHandlerContext): MockHandlerMap {
   const folders = new Set<string>()
   const arms = new Map<number, { share: number; axis: number }>()
   let clockEnd = 0
+  const capture: CaptureState = {
+    available: true, busy: false, owned: false, whole: false, phase: 'idle', message: '',
+    path: '', photoPath: '', elapsed: 0, duration: 0, canPlay: false, encoded: 0, repeats: 0,
+  }
+  let recording: { start: number; fps: number; format: string } | undefined
   const preview = import.meta.env.MODE === 'preview'
   let saved: { time: number; paused: boolean } | undefined
   state.permission.liveTakeover = preview
@@ -36,6 +42,33 @@ export function createSceneHandlers(ctx: MockHandlerContext): MockHandlerMap {
     },
   }
   return {
+    'capture.session': ({ op, whole, fps, format }) => {
+      ctx.requireCapability('capture.session')
+      capture.canPlay = state.player.duration > 0
+      if (!recording) capture.duration = state.player.duration
+      if (op === 'start' || op === 'photo') {
+        ctx.requireAllowed()
+        if (recording) throw new BridgeError('not_ready', '拍摄任务尚未结束。')
+        if (op === 'photo') capture.photoPath = 'GakuStage/Photos/preview.png'
+        else {
+          if (whole) ctx.requireClip()
+          recording = { start: performance.now(), fps: Number(fps), format: String(format) }
+          capture.whole = Boolean(whole)
+          capture.path = ''
+        }
+      }
+      if (recording) {
+        capture.elapsed = (performance.now() - recording.start) / 1000
+        capture.encoded = Math.floor(capture.elapsed * recording.fps)
+        if (op === 'stop' || (capture.whole && capture.elapsed >= capture.duration)) {
+          capture.path = 'GakuStage/Movies/preview.' + recording.format
+          recording = undefined
+        }
+      }
+      capture.busy = capture.owned = !!recording
+      capture.phase = recording ? 'recording' : 'idle'
+      return { ...capture }
+    },
     'settings.folders': ({ op, path }) => {
       if (typeof path === 'string' && op === 'add') folders.add(path)
       if (typeof path === 'string' && op === 'remove') folders.delete(path)

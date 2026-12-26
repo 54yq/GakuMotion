@@ -52,6 +52,7 @@ export const PHASE2_METHODS: MotionMethodName[] = [
   'library.readImagePreview',
   'screenshot.capabilities',
   'screenshot.capture',
+  'capture.session',
   'clock.setRunMode',
   'clock.configure',
   'audioEffect.set',
