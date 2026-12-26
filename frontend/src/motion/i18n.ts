@@ -417,6 +417,7 @@ const ZH_CN = {
   // Slot placeholder display labels
   'slotPlaceholder.empty': '（留空）',
   'slotPlaceholder.clear': '（留空 / 清除）',
+  'slotPlaceholder.keepEmpty': '[保持原样（无轨道）]',
   'slotPlaceholder.keepTrack': '[保持当前已导入轨道]',
   'slotPlaceholder.keepMotion': '[保持当前动作]',
   'slotPlaceholder.autoFacial': '（自动：沿用动作 VMD 内表情）',
@@ -1299,6 +1300,7 @@ const ZH_TW: Record<I18nKey, string> = {
 
   'slotPlaceholder.empty': '（留空）',
   'slotPlaceholder.clear': '（留空 / 清除）',
+  'slotPlaceholder.keepEmpty': '[保持原樣（無軌道）]',
   'slotPlaceholder.keepTrack': '[維持目前匯入軌道]',
   'slotPlaceholder.keepMotion': '[維持目前動作]',
   'slotPlaceholder.autoFacial': '（自動：沿用動作 VMD 內表情）',
@@ -2169,6 +2171,7 @@ const EN: Record<I18nKey, string> = {
 
   'slotPlaceholder.empty': '(Empty)',
   'slotPlaceholder.clear': '(Empty / Clear)',
+  'slotPlaceholder.keepEmpty': '[Keep empty]',
   'slotPlaceholder.keepTrack': '[Keep current track]',
   'slotPlaceholder.keepMotion': '[Keep current motion]',
   'slotPlaceholder.autoFacial': '(Auto: from motion VMD)',
@@ -3039,6 +3042,7 @@ const JA: Record<I18nKey, string> = {
 
   'slotPlaceholder.empty': '（空）',
   'slotPlaceholder.clear': '（空 / クリア）',
+  'slotPlaceholder.keepEmpty': '[空のまま維持]',
   'slotPlaceholder.keepTrack': '[現在のトラックを維持]',
   'slotPlaceholder.keepMotion': '[現在のモーションを維持]',
   'slotPlaceholder.autoFacial': '（自動：モーションVMD内の表情）',
@@ -3608,6 +3612,7 @@ export function slotPlaceholderLabel(lang: UiLanguage, value: string): string {
   switch (value) {
     case '（留空）': return t(lang, 'slotPlaceholder.empty')
     case '（留空 / 清除）': return t(lang, 'slotPlaceholder.clear')
+    case '[保持原样（无轨道）]': return t(lang, 'slotPlaceholder.keepEmpty')
     case '[保持当前已导入轨道]': return t(lang, 'slotPlaceholder.keepTrack')
     case '[保持当前动作]': return t(lang, 'slotPlaceholder.keepMotion')
     case '（自动：沿用动作 VMD 内表情）': return t(lang, 'slotPlaceholder.autoFacial')

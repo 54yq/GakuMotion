@@ -126,9 +126,9 @@ internal static class HandContactRetarget
     // Work in units of the wrist-to-index chain length. Opposed fingertips
     // can overlap at their ends in the source. A crossed palm, splayed fingers
     // or a deliberate opening are not evidence of lost contact.
-    private static float Contact(Hand l, Hand r, out float sourceOpening)
+    private static float Contact(Hand l, Hand r, out float sourceOpening, out float separation)
     {
-        sourceOpening = 0;
+        sourceOpening = separation = 0;
         float reach = .5f * (l.Reach + r.Reach);
         Vector3 across = r.Wrist - l.Wrist;
         float width = across.Length();
@@ -137,9 +137,10 @@ internal static class HandContactRetarget
         Vector3 thumb = (r.Thumb - l.Thumb) / reach;
         Vector3 index = (r.Index - l.Index) / reach;
         sourceOpening = Vector3.Dot(index, across);
+        separation = index.Length();
         return Ramp(.85f, 1.06f, width / reach) *
             Ramp(-.26f, -.17f, sourceOpening) * Ramp(0, .06f, Vector3.Dot(thumb, across)) *
-            Ramp(.36f, .24f, index.Length()) * Ramp(.34f, .23f, thumb.Length()) *
+            Ramp(.36f, .24f, separation) * Ramp(.34f, .23f, thumb.Length()) *
             Facing(l, across) * Facing(r, -across);
     }
 
@@ -166,7 +167,7 @@ internal static class HandContactRetarget
 
     internal static (Vector3 Left, Vector3 Right) Solve(Hand sourceLeft, Hand sourceRight, Hand left, Hand right)
     {
-        float weight = Contact(sourceLeft, sourceRight, out float opening);
+        float weight = Contact(sourceLeft, sourceRight, out float opening, out float separation);
         if (!(weight > 0)) return default;
         float reach = .5f * (left.Reach + right.Reach);
         var axis = right.Wrist - left.Wrist;
@@ -178,7 +179,12 @@ internal static class HandContactRetarget
         // fitted or interleaved pair apart, or close more than the lost span.
         float goal = MathF.Max(.09f, opening);
         float loss = Vector3.Dot(gap, axis) - goal;
-        if (!(loss > 1e-5f && length < .48f)) return default;
+        // A narrow projection can just be a depth offset. For non-crossed
+        // fingers, never close past the source's normalized 3D separation.
+        // Once tips overlap, a longer segment can mean MORE contact. Blend
+        // smoothly back to the pad clearance across that signed interval.
+        float minimum = MathF.Max(goal, separation * Ramp(-.09f, 0, opening));
+        if (!(loss > 1e-5f && length > minimum + 1e-5f && length < .48f)) return default;
         weight *= Facing(left, axis) * Facing(right, -axis) * Ramp(.80f, .94f, Vector3.Dot(gap/length,axis)) *
             Ramp(.48f, .34f, length) * Ramp(.33f, .23f, Vector3.Distance(left.Thumb,right.Thumb)/reach);
         if (!(weight > 0)) return default;
@@ -193,7 +199,7 @@ internal static class HandContactRetarget
         var wr = gr + Vector3.Cross(tr,x);
         float gain = Vector3.Dot(wl,gl) + Vector3.Dot(wr,gr);
         if (!(gain > 1e-5f)) return default;
-        float scale = weight * MathF.Min(MathF.Min(length - goal, 1.15f * loss) / (gain + .016f),
+        float scale = weight * MathF.Min(MathF.Min(length - minimum, 1.15f * loss) / (gain + .016f),
             (MathF.PI / 20) / MathF.Max(wl.Length(),wr.Length()));
 
         // Back off when another fingertip would be crowded. The check may
@@ -217,7 +223,8 @@ internal static class HandContactRetarget
                 (right.Wrist + Vector3.Transform(b-right.Wrist,qr) -
                 (left.Wrist + Vector3.Transform(a-left.Wrist,ql))) / reach;
             var newGap = After(left.Index,right.Index);
-            if (!(newGap.Length() < length && Vector3.Dot(newGap,axis) >= .065f)) return false;
+            float distance = newGap.Length();
+            if (!(distance < length && distance >= minimum && Vector3.Dot(newGap,axis) >= .065f)) return false;
             var dt = After(left.Thumb,right.Thumb) - (right.Thumb-left.Thumb)/reach;
             if (!(dt.Length() <= .023f)) return false;
             bool Clear(Vector3 a, Vector3 b) =>
@@ -251,7 +258,7 @@ internal static class HandContactRetarget
         {
             var a = left.Source(source.DensePositions, f);
             var b = right.Source(source.DensePositions, f);
-            if (!(Contact(a,b,out _) > 0)) continue;
+            if (!(Contact(a,b,out _,out _) > 0)) continue;
             var l = left.Target(q, f, out var lf);
             var r = right.Target(q, f, out var rf);
             var (u,v) = Solve(a,b,l,r);
@@ -268,11 +275,15 @@ internal static class HandContactRetarget
             var (u,v) = turns[f];
             float size = u.LengthSquared() + v.LengthSquared();
             if (!(size > 1e-12f)) continue;
+            // At an endpoint only one neighbour exists. Require a second
+            // real supporting frame there too, without fading a sustained hold.
+            float Agreement(int i) => Vector3.Dot(turns[i].Left,u) + Vector3.Dot(turns[i].Right,v);
+            if ((f == 0 && !(Agreement(2) > 0)) ||
+                (f == count - 1 && !(Agreement(count - 3) > 0))) continue;
             float fade = 1;
             for (int j = 1; j <= radius; j++)
             {
-                float Coherent(int i) => i < 0 || i >= count ? 1 : Math.Clamp(
-                    (Vector3.Dot(turns[i].Left,u) + Vector3.Dot(turns[i].Right,v)) / size, 0, 1);
+                float Coherent(int i) => i < 0 || i >= count ? 1 : Math.Clamp(Agreement(i) / size, 0, 1);
                 float support = MathF.Min(Coherent(f-j), Coherent(f+j));
                 fade = MathF.Min(fade, support + (1-support)*Ramp(0,radius,j-1));
                 if (fade <= 0) break;

@@ -180,6 +180,12 @@ namespace GakuMotion
 			(boneOverrides != nullptr) && boneOverrides->enabled && !boneOverrides->Empty();
 		int appliedOverrides = 0;
 		std::array<float, 2> wristPitch{};
+		const auto readWorldRotation = [this](void* transform)
+		{
+			float q[4]{0, 0, 0, 1};
+			if (transform) fnGetWorldRotation(transform, q);
+			return Quaternion(q[0], q[1], q[2], q[3]).Normalized();
+		};
 
 		// 缓存本帧已写入骨骼的世界旋转，供下游子关节与半角支撑骨实时引用
 		std::array<Quaternion, 64> writtenWorldRots;
@@ -203,8 +209,9 @@ namespace GakuMotion
 			Quaternion rTarget = Quaternion::Identity();
 			Quaternion gkLocalOut = Quaternion::Identity();
 			bool isGkClip = false;
+			const auto* edit = overridesActive ? boneOverrides->Find(hid, clip.bones[i].name) : nullptr;
 			if (!ComputeMainBoneTarget(b, clip, i, hid, trans, rVmd, rRestRel, curActorRot,
-			                           overridesActive, hasDynamicArm, qArmLeft, qArmRight,
+			                           edit, hasDynamicArm, qArmLeft, qArmRight,
 			                           writtenWorldRots, writtenWorldRotValid,
 			                           rTarget, gkLocalOut, isGkClip, appliedOverrides))
 			{
@@ -233,11 +240,39 @@ namespace GakuMotion
 
 			// A local X edit can itself cross the seam on a paused frame.
 			// Keep its authored sign even when the engine returns -q.
-			if (overridesActive && (hid == 17 || hid == 18))
+			if (edit && (hid == 17 || hid == 18) && !edit->spaceWorld && !edit->useQuaternion)
+				wristPitch[hid - 17] = edit->eulerDeg.x;
+
+			if (isGkClip && edit && edit->spaceWorld)
 			{
-				const auto* edit = boneOverrides->Find(hid, clip.bones[i].name);
-				if (edit && !edit->spaceWorld && !edit->useQuaternion)
-					wristPitch[hid - 17] = edit->eulerDeg.x;
+				// A World edit left-multiplies the final scene rotation. The
+				// placement pass will still rotate the entire subtree afterwards.
+				auto delta = edit->Resolve();
+				if (CanApplyPlacementYaw(*this, b, clipWritesRoot))
+				{
+					const auto yaw = Quaternion::FromEulerDegreesXYZ(0, placementYawDegrees, 0);
+					delta = yaw.Inverse() * delta * yaw;
+				}
+				const bool anchorRoot = referenceAnchorActive && trans == b.rootTransform;
+				if (fnSetLocalRotation)
+				{
+					// Keep the FK cache in clip coordinates. Unity's actual parent
+					// can include unkeyed nodes, or a rotated actor/formation root.
+					const auto clipParent = (rTarget * gkLocalOut.Inverse()).Normalized();
+					const auto parent = anchorRoot ? curActorRot :
+						(fnGetTransformParent && fnGetWorldRotation
+							? readWorldRotation(fnGetTransformParent(trans))
+							: curActorRot * clipParent);
+					gkLocalOut = parent.Inverse() * delta * parent * gkLocalOut;
+					rTarget = clipParent * gkLocalOut;
+				}
+				else
+				{
+					// The world-only fallback below prepends just the root anchor.
+					if (anchorRoot) delta = curActorRot.Inverse() * delta * curActorRot;
+					rTarget = delta * rTarget;
+				}
+				++appliedOverrides;
 			}
 
 			// 写入主骨骼旋转
@@ -334,12 +369,25 @@ namespace GakuMotion
 			                        probeA3Pending, overridesActive, hasDynamicArm);
 #endif
 
-			// 51 骨骼动作缺失 UpperChest 保护：自动同步 Chest (hid=8) 旋转，彻底根治肩膀-胸腔接缝破坑
+			// A missing UpperChest must follow the actual Chest in the scene.
+			// For gkclip, rTarget is still in the actor-relative FK cache.
 			if (hid == 8 && !b.upperChestInClip && b.upperChestTransform)
 			{
-				if (fnSetWorldRotation)
+				if (isGkClip && fnSetLocalRotation)
 				{
-					fnSetWorldRotation(b.upperChestTransform, rTarget.x, rTarget.y, rTarget.z, rTarget.w);
+					auto local = Quaternion::Identity();
+					if (fnGetTransformParent && fnGetWorldRotation)
+					{
+						void* parent = fnGetTransformParent(b.upperChestTransform);
+						if (parent != trans)
+							local = readWorldRotation(parent).Inverse() * readWorldRotation(trans);
+					}
+					fnSetLocalRotation(b.upperChestTransform, local.x, local.y, local.z, local.w);
+				}
+				else if (fnSetWorldRotation)
+				{
+					const auto q = isGkClip && fnGetWorldRotation ? readWorldRotation(trans) : rTarget;
+					fnSetWorldRotation(b.upperChestTransform, q.x, q.y, q.z, q.w);
 				}
 				else if (fnSetLocalRotation)
 				{

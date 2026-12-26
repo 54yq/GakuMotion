@@ -203,7 +203,7 @@ namespace GakuMotion
 		void BindArmAuxiliaryChains(void* actor, IdolBoneBinding& b, const MotionClip& clip) const;
 		bool ComputeMainBoneTarget(IdolBoneBinding& b, const MotionClip& clip, size_t i, int hid, void* trans,
 		                           const Quaternion& rVmd, const Quaternion& rRestRel, const Quaternion& curActorRot,
-		                           bool overridesActive, bool hasDynamicArm,
+		                           const BoneRotationOffset* edit, bool hasDynamicArm,
 		                           const Quaternion& qArmLeft, const Quaternion& qArmRight,
 		                           const std::array<Quaternion, 64>& writtenWorldRots,
 		                           const std::array<bool, 64>& writtenWorldRotValid,

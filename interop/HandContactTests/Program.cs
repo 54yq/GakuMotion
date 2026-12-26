@@ -104,6 +104,27 @@ var far = InDepth(sourceRight, 0.07f);
 Check(Unchanged(HandContactRetarget.Solve(near, far,
     Map(near, p => p * 0.125f + translation), Map(far, p => p * 0.125f + translation))),
     "an oblique matched contact stays unchanged after rescaling and translation");
+static Hand RollSource(Hand h, float degrees)
+{
+    Vector3 axis = Vector3.Normalize(h.Thumb - h.Wrist);
+    return RotateAtWrist(h, axis * (degrees * MathF.PI / 180));
+}
+static float Separation(Hand a, Hand b) => 2 * Vector3.Distance(a.Index,b.Index) / (a.Reach+b.Reach);
+var rolledLeft = RollSource(sourceLeft, 12);
+var rolledRight = RollSource(sourceRight, 12);
+Check(Separation(rolledLeft, rolledRight) > Separation(left, right) &&
+      Unchanged(HandContactRetarget.Solve(rolledLeft, rolledRight, left, right)),
+    "a smaller wrist-axis projection alone cannot tighten a closer target");
+var tiltLeft = RollSource(sourceLeft, 10);
+var tiltRight = RollSource(sourceRight, 10);
+var tiltTurn = HandContactRetarget.Solve(tiltLeft, tiltRight, left, right);
+float tiltGap = Separation(RotateAtWrist(left, tiltTurn.Left), RotateAtWrist(right, tiltTurn.Right));
+Check(tiltGap >= Separation(tiltLeft, tiltRight) - 1e-6f && tiltGap < Separation(left, right),
+    "when an oblique contact does need correction its normalized 3D span is a lower bound");
+var overlapLeft = InDepth(Pose(-1, -.14f), -.07f);
+var overlapRight = InDepth(Pose(1, -.14f), .07f);
+Check(!Unchanged(HandContactRetarget.Solve(overlapLeft, overlapRight, left, right)),
+    "a shallow intentional fingertip overlap still restores lost contact");
 Check(Unchanged(HandContactRetarget.Solve(Map(sourceLeft, p => p - Vector3.UnitX),
     Map(sourceRight, p => p + Vector3.UnitX), left, right)), "separated source hands do not attract");
 Check(Unchanged(HandContactRetarget.Solve(Pose(-1, -0.10f, -0.08f), Pose(1, -0.10f, -0.08f), left, right)),
@@ -212,6 +233,9 @@ static int ApplyGesture(int count, int start, int end, bool missingTrack = false
 Check(ApplyGesture(12, 2, 9) > 0, "sustained contact edits only wrist rotations inside the contact window");
 Check(ApplyGesture(12, 2, 9, straightTips: true) == 0, "opposed extended tips already occupy the gap");
 Check(ApplyGesture(12, 5, 5) == 0, "an isolated contact frame leaves all tracks unchanged");
+Check(ApplyGesture(12, 0, 1) == 0 && ApplyGesture(12, 5, 6) == 0 && ApplyGesture(12, 10, 11) == 0,
+    "two contact frames never trigger a one-frame snap at either clip boundary");
+Check(ApplyGesture(12, 0, 11) == 12, "sustained contact remains stable at both clip boundaries");
 Check(ApplyGesture(2, 0, 1) == 0, "a two-frame clip stays unchanged");
 Check(ApplyGesture(12, 2, 9, missingTrack: true) == 0,
     "a missing authored finger track is not inferred from the evaluator's dense rest pose");
