@@ -32,6 +32,21 @@ afterEach(() => {
 })
 
 describe('CameraPage', () => {
+  it('keeps the Live filter visible beside depth of field in Photography', async () => {
+    const state = await bridge.request('performance.get', {})
+    vi.spyOn(bridge, 'request').mockResolvedValue({
+      ...state, live: false, active: false, writable: true,
+      effects: { ...state.effects!, paraffinReady: false, paraffin: false },
+    })
+    render(<CameraPage />)
+    const filter = await screen.findByRole('checkbox', { name: '屏蔽 Live 滤镜' })
+    expect(filter).toBeVisible()
+    expect(filter).toBeDisabled()
+    expect(filter).not.toBeChecked()
+    expect(filter).toHaveAccessibleDescription('接管 Live 后可用')
+    expect(filter.closest('section')).toBe(screen.getByRole('checkbox', { name: '取消景深' }).closest('section'))
+  })
+
   it('gates Live filter suppression on takeover and keeps depth of field independent', async () => {
     const { unmount } = render(<CameraPage />)
     expect(await screen.findByRole('checkbox', { name: '屏蔽 Live 滤镜' })).toBeDisabled()
