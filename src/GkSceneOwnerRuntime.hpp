@@ -3,6 +3,7 @@
 // Included in the plugin's private namespace after the existing Unity bridges.
 // Bounded Developer Preview checks: exact observed Active Scene plus the
 // exact Photography presenter or current OutGame Costume TopScreen.
+namespace StageInterop { bool OwnsPhotographyBackground(); }
 namespace SceneOwnerRuntime
 {
 	struct Observation
@@ -10,6 +11,7 @@ namespace SceneOwnerRuntime
 		GakuMotion::injection::OwnerSnapshot owner;
 		GakuMotion::injection::Context context{GakuMotion::injection::Context::Unknown};
 		std::string sceneName, rootClassName;
+		void* livePresenter{}; // Fresh observation only, never cached.
 		const char* reason{"owner-unavailable"};
 	};
 	inline void *baseClass = nullptr, *photoClass = nullptr, *outGameClass = nullptr, *sceneClass = nullptr;
@@ -24,6 +26,7 @@ namespace SceneOwnerRuntime
 	inline bool cachedPageStable = false;
 	inline std::string cachedActiveScene;
 	inline Observation cached;
+	inline std::chrono::steady_clock::time_point lastPhotoLoadedCheckTime{};
 
 	inline bool Resolve()
 	{
@@ -50,6 +53,48 @@ namespace SceneOwnerRuntime
 		return ready;
 	}
 
+	// Keep a GC handle only for the current photography presenter. Its nested
+	// costume panel can open without a scene or TopScreen transition.
+	inline StageLoader::Handle photoRoot{};
+	inline void ReleasePhotoRoot()
+	{
+		if (photoRoot && StageLoader::freeHandle) StageLoader::freeHandle(photoRoot);
+		photoRoot = {};
+	}
+	inline bool PhotoPanelClear()
+	{
+		void* object = photoRoot && handleTarget ? handleTarget(photoRoot) : nullptr;
+		if (!object || reinterpret_cast<uintptr_t>(object) != cached.owner.presenterIdentity ||
+			!g_faceRuntime.readField) return false;
+		for (const char* name : {"_settingContent", "_costumeSettingPresenter", "_view"})
+		{
+			void* field = g_faceRuntime.InstanceField(object, name, 0x12);
+			if (!field) return false;
+			void* child{};
+			g_faceRuntime.readField(object, field, &child);
+			if (!child) return true;
+			object = child;
+		}
+		if (!StageLoader::assignable(StageLoader::componentClass, g_faceRuntime.objectClass(object))) return false;
+		// The view can remain instantiated while its root CanvasGroup is hidden.
+		void* groupField = g_faceRuntime.InstanceField(object, "_rootCanvasGroup", 0x12);
+		void* group{};
+		if (groupField) g_faceRuntime.readField(object, groupField, &group);
+		if (group) object = group;
+		void* go = StageLoader::Invoke(StageLoader::componentGo, object);
+		if (!go) return false;
+		static const auto active = StageLoader::metadata.Find(g_faceRuntime.objectClass(go),
+			"get_activeInHierarchy", false, {0x02}, {});
+		void* boxed = active ? StageLoader::Invoke(active, go) : nullptr;
+		auto value = boxed ? static_cast<bool*>(g_safeBones.unbox(boxed)) : nullptr;
+		if (!value || !*value || !group) return value && !*value;
+		static const auto alpha = StageLoader::metadata.Find(g_faceRuntime.objectClass(group),
+			"get_alpha", false, {0x0c}, {});
+		void* opacity = alpha ? StageLoader::Invoke(alpha, group) : nullptr;
+		auto visible = opacity ? static_cast<float*>(g_safeBones.unbox(opacity)) : nullptr;
+		return visible && *visible == 0.f;
+	}
+
 	inline Observation ReadCandidate(void* root)
 	{
 		Observation result;
@@ -64,9 +109,10 @@ namespace SceneOwnerRuntime
 		result.rootClassName = std::string(ns ? ns : "") + "." + (name ? name : "");
 		auto& owner = result.owner;
 		owner.presenterIdentity = reinterpret_cast<uintptr_t>(root);
+		if (klass == g_liveApi.sceneClass) result.livePresenter = root;
 		owner.role = klass == photoClass ? GakuMotion::injection::OwnerRole::Photography :
-			klass == outGameClass ? GakuMotion::injection::OwnerRole::OutGame :
-			klass == g_liveApi.sceneClass ? GakuMotion::injection::OwnerRole::Live : GakuMotion::injection::OwnerRole::Other;
+			klass == g_liveApi.sceneClass ? GakuMotion::injection::OwnerRole::Live :
+			klass == outGameClass ? GakuMotion::injection::OwnerRole::OutGame : GakuMotion::injection::OwnerRole::Other;
 		exception = nullptr;
 		void* go = g_faceRuntime.invoke(StageLoader::componentGo, root, nullptr, &exception);
 		if (!go || exception) { result.reason = "presenter-gameobject-unconfirmed"; return result; }
@@ -96,25 +142,16 @@ namespace SceneOwnerRuntime
 			if (exception) { result.reason = "current-top-screen-unconfirmed"; return result; }
 			owner.costumePage = GakuMotion::capture::IsCurrentCostumePage(top ? g_faceRuntime.objectClass(top) : nullptr);
 		}
+		if (klass == photoClass && (!photoRoot || handleTarget(photoRoot) != root))
+		{
+			ReleasePhotoRoot();
+			photoRoot = StageLoader::newHandle(root, false);
+		}
 		owner.confirmed = true;
 		result.reason = owner.AllowedContext() != GakuMotion::injection::Context::Unknown
 			? "current-presenter-owner-confirmed" : "current-presenter-not-allowed";
 		return result;
 	}
-
-    inline void* ActivePresenters(void* type, void*& exception)
-    {
-        if (StageLoader::findAllUnsorted) {
-            int excludeInactive = 0, noSort = 0;
-            void* args[]{type,&excludeInactive,&noSort};
-            void* result = g_faceRuntime.invoke(StageLoader::findAllUnsorted,nullptr,args,&exception);
-            if (result && !exception) return result;
-            exception = nullptr;
-        }
-        bool includeInactive = false;
-        void* args[]{type,&includeInactive};
-        return g_faceRuntime.invoke(StageLoader::findAll,nullptr,args,&exception);
-    }
 
 	inline Observation Scan(const std::string& activeScene)
 	{
@@ -145,8 +182,10 @@ namespace SceneOwnerRuntime
 		}
 		void* type = typeHandle ? handleTarget(typeHandle) : nullptr;
 		if (!type) { result.reason = "presenter-type-unconfirmed"; return result; }
+		bool includeInactive = false;
+		void* args[]{type, &includeInactive};
 		void* exception = nullptr;
-        void* array = ActivePresenters(type,exception);
+		void* array = g_faceRuntime.invoke(StageLoader::findAll, nullptr, args, &exception);
 		if (!array || exception) { result.reason = "active-presenter-query-unconfirmed"; return result; }
 		struct ArrayRoot
 		{
@@ -155,9 +194,7 @@ namespace SceneOwnerRuntime
 		} rooted{StageLoader::newHandle(array, false)};
 		if (!rooted.handle) { result.reason = "active-presenter-array-unrooted"; return result; }
 		const uintptr_t count = StageLoader::arrayLength(array);
-		if (count != 1)
-		{
-			// Live does not populate CampusScenePresenterBase.Instance in the
+		// Live does not populate CampusScenePresenterBase.Instance in the
 			// observed viewing scene. Search only if there are no active Photography
 			// owners and the active scene explicitly identifies a Live scene.
 			// The result is evidence only: PreviewContext still denies injection.
@@ -171,7 +208,8 @@ namespace SceneOwnerRuntime
 				void* liveType = liveTypeHandle ? handleTarget(liveTypeHandle) : nullptr;
 				if (!liveType) { result.reason = "live-presenter-type-unconfirmed"; return result; }
 				exception = nullptr;
-                void* liveArray = ActivePresenters(liveType,exception);
+                void* liveArgs[]{liveType,&includeInactive};
+				void* liveArray = g_faceRuntime.invoke(StageLoader::findAll,nullptr,liveArgs,&exception);
 				if (!liveArray || exception) { result.reason = "live-presenter-query-unconfirmed"; return result; }
 				ArrayRoot liveRoot{StageLoader::newHandle(liveArray, false)};
 				if (!liveRoot.handle) { result.reason = "live-presenter-array-unrooted"; return result; }
@@ -185,9 +223,7 @@ namespace SceneOwnerRuntime
 				if (result.owner.Valid()) result.reason = "live-presenter-observed-read-only";
 				return result;
 			}
-			result.reason = "exact-photography-presenter-not-unique";
-			return result;
-		}
+		if (count != 1) { result.reason = "exact-photography-presenter-not-unique"; return result; }
 		// Same validated x64 Object[] layout as the existing rooted Stage bridge.
 		void** items = reinterpret_cast<void**>(static_cast<char*>(array) + 32);
 		if (!items[0] || g_faceRuntime.objectClass(items[0]) != photoClass)
@@ -199,32 +235,6 @@ namespace SceneOwnerRuntime
 		return result;
 	}
 
-	inline Observation Read(const std::string& activeScene, bool force = false)
-	{
-		if (!ProtectionOnUnityThread()) return {};
-		const int frame = g_faceUnityFrame ? g_faceUnityFrame() : -1;
-		const bool stable = GakuMotion::capture::IsPageStable();
-		if (!force && frame >= 0 && frame == cachedFrame && stable == cachedPageStable &&
-			activeScene == cachedActiveScene) return cached;
-		const LivePhaseTimer timer{g_livePerf.presenterScan};
-		cached = Scan(activeScene); // Values only: no managed root or array survives the call.
-		GakuMotion::stage_load::receipt.Observe(cached.owner);
-		cached.context = GakuMotion::stage_load::receipt.Context(activeScene, cached.sceneName, cached.owner);
-		cachedFrame = frame;
-		cachedPageStable = stable;
-		cachedActiveScene = activeScene;
-		return cached;
-	}
-
-	inline void Shutdown()
-	{
-		if (typeHandle && StageLoader::freeHandle) StageLoader::freeHandle(typeHandle);
-		if (liveTypeHandle && StageLoader::freeHandle) StageLoader::freeHandle(liveTypeHandle);
-		typeHandle = nullptr;
-		liveTypeHandle = nullptr;
-		cached = {}; cachedFrame = INT_MIN; ready = false;
-	}
-
 	inline bool ConfirmedUnloaded(int handle)
 	{
 		if (!handle || !ProtectionOnUnityThread() || !StageLoader::sceneLoaded) return false;
@@ -233,5 +243,98 @@ namespace SceneOwnerRuntime
 		void* boxed = g_faceRuntime.invoke(StageLoader::sceneLoaded, nullptr, args, &exception);
 		void* value = boxed && !exception ? g_safeBones.unbox(boxed) : nullptr;
 		return value && !*static_cast<bool*>(value);
+	}
+
+	inline bool ReuseConfirmedPhotographyCache(const std::string& activeScene, bool stable)
+	{
+		if (!ready || !cached.owner.confirmed ||
+			cached.owner.role != GakuMotion::injection::OwnerRole::Photography ||
+			!cached.owner.sceneHandle ||
+			stable != cachedPageStable ||
+			activeScene != cachedActiveScene)
+		{
+			return false;
+		}
+		// Zero-allocation check: leaving Photography for OutGame/Produce populates
+		// CampusScenePresenterBase.get_Instance(), which must invalidate immediately.
+		void* currentException = nullptr;
+		void* current = g_faceRuntime.invoke(currentPresenter, nullptr, nullptr, &currentException);
+		if (currentException || current) return false;
+
+		// Avoid 60 Hz UnityEngine.Object.FindObjectsOfType scans and managed array/struct
+		// allocations during steady Photography playback; periodically verify scene load state.
+		const auto now = std::chrono::steady_clock::now();
+		if (lastPhotoLoadedCheckTime == std::chrono::steady_clock::time_point{} ||
+			now - lastPhotoLoadedCheckTime >= std::chrono::milliseconds(100))
+		{
+			lastPhotoLoadedCheckTime = now;
+			if (ConfirmedUnloaded(cached.owner.sceneHandle)) return false;
+		}
+		return true;
+	}
+
+	inline bool ReadOwnedVenue(GakuStageStatusSnapshot& status)
+	{
+		const auto& host = GakuMotion::host::api;
+		if (!host.queryService || !StageInterop::OwnsPhotographyBackground()) return false;
+		GakuStageServiceV1 stage{};
+		return host.queryService(host.hostContext, "gakustage.service/v1", kGakuStageApiVersion,
+			sizeof(stage), &stage) == GAKU_OK && stage.apiVersion == kGakuStageApiVersion &&
+			stage.structSize >= sizeof(stage) && stage.GetStatus && stage.GetStatus(&status);
+	}
+
+	inline Observation ResolveObservation(const std::string& activeScene)
+	{
+		using namespace GakuMotion::stage_load;
+		receipt.Observe(cached.owner);
+		if (cached.owner.role == GakuMotion::injection::OwnerRole::Photography && !PhotoPanelClear())
+		{
+			cached.context = GakuMotion::injection::Context::Unknown;
+			cached.reason = "photography-costume-active-or-unconfirmed";
+			return cached;
+		}
+		cached.context = ResolvePreview(receipt, cached.owner, cached.sceneName, activeScene, ReadOwnedVenue);
+		if (cached.owner.role == GakuMotion::injection::OwnerRole::Photography)
+			cached.reason = cached.context == GakuMotion::injection::Context::Photography
+				? "preview-scene-and-presenter-confirmed" : "preview-scene-or-presenter-not-allowed";
+		return cached;
+	}
+
+	inline Observation Read(const std::string& activeScene, bool force = false)
+	{
+		if (!ProtectionOnUnityThread()) return {};
+		const int frame = g_faceUnityFrame ? g_faceUnityFrame() : -1;
+		const bool stable = GakuMotion::capture::IsPageStable();
+		if (!force && frame >= 0 && stable == cachedPageStable && activeScene == cachedActiveScene)
+		{
+			if (frame == cachedFrame) return ResolveObservation(activeScene);
+			if (ReuseConfirmedPhotographyCache(activeScene, stable))
+			{
+				cachedFrame = frame;
+				return ResolveObservation(activeScene);
+			}
+		}
+		auto fresh = Scan(activeScene);
+		if (fresh.owner.role != GakuMotion::injection::OwnerRole::Photography) ReleasePhotoRoot();
+		if (fresh.livePresenter) { cached = {}; cachedFrame = INT_MIN; return fresh; }
+		cached = fresh; // Values only: no managed root or array survives the call.
+		cachedFrame = frame;
+		cachedPageStable = stable;
+		cachedActiveScene = activeScene;
+		lastPhotoLoadedCheckTime = std::chrono::steady_clock::now();
+		return ResolveObservation(activeScene);
+	}
+
+	inline void Shutdown()
+	{
+		ReleasePhotoRoot();
+		if (liveTypeHandle && StageLoader::freeHandle) StageLoader::freeHandle(liveTypeHandle);
+		liveTypeHandle = nullptr;
+		if (typeHandle && StageLoader::freeHandle) StageLoader::freeHandle(typeHandle);
+		typeHandle = nullptr;
+		cached = {}; cachedFrame = INT_MIN; cachedPageStable = false;
+		cachedActiveScene.clear();
+		lastPhotoLoadedCheckTime = {};
+		ready = false;
 	}
 }

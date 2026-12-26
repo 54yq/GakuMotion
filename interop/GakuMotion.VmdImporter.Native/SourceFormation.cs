@@ -1,5 +1,6 @@
 namespace GakuMotion.VmdImporter.Native;
 
+using System.Linq;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -15,8 +16,20 @@ internal static class SourceFormation
         string info = Path.Combine(directory, "info.json");
         var size = new FileInfo(source).Length;
         if (size <= 0 || size > 256L * 1024 * 1024) throw new InvalidDataException("invalid VMD size");
+        var slot = new DirectoryInfo(directory);
+        int position = 1;
+        if (slot.Parent?.Name == "positions" && slot.Name.StartsWith("slot_", StringComparison.Ordinal) &&
+            int.TryParse(slot.Name.AsSpan(5), out int id) && id > 1 && slot.Parent.Parent != null)
+        {
+            position = id;
+            info = Path.Combine(slot.Parent.Parent.FullName, "info.json");
+        }
         using var document = JsonDocument.Parse(File.ReadAllBytes(info));
-        if (!document.RootElement.TryGetProperty("source_vmd_sha256", out var hashNode) ||
+        JsonElement metadata = document.RootElement;
+        if (position > 1)
+            metadata = metadata.GetProperty("positions").EnumerateArray()
+                .Single(item => item.GetProperty("slot").GetInt32() == position);
+        if (!metadata.TryGetProperty("source_vmd_sha256", out var hashNode) ||
             hashNode.ValueKind != JsonValueKind.String) throw new InvalidDataException("source hash missing");
         string expected = hashNode.GetString() ?? "";
         byte[] bytes = File.ReadAllBytes(source);

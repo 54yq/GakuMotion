@@ -1,7 +1,9 @@
 #pragma once
-#include <functional>
+
 // Renderer-only mask: no GameObject activation, transform, Animator or Light writes.
 namespace ModelRendererMask {
+    using TargetFn = void*(*)(StageLoader::Handle);
+    inline TargetFn Target() { return reinterpret_cast<TargetFn>(GetProcAddress(g_gameAssembly,"il2cpp_gchandle_get_target")); }
     struct Entry { StageLoader::Handle handle{}; int id{}; bool forceOff{}, enabled{}; };
     inline const char* lastFailure="not_started";
     inline void Release(std::vector<Entry>& entries) { for(auto& e:entries) if(e.handle && StageLoader::freeHandle) StageLoader::freeHandle(e.handle); entries.clear(); }
@@ -34,7 +36,7 @@ namespace ModelRendererMask {
         if (!m.children) { lastFailure="GetComponentsInChildren"; return false; }
         if (!m.rendererClass) { lastFailure="Renderer_class"; return false; }
         if (!m.getEnabled || !m.setEnabled) { lastFailure="Renderer_enabled_methods"; return false; }
-        if (!StageLoader::arrayLength || !StageLoader::newHandle || !StageLoader::freeHandle || !StageLoader::instanceId || !LiveActorProps::Target()) {
+        if (!StageLoader::arrayLength || !StageLoader::newHandle || !StageLoader::freeHandle || !StageLoader::instanceId || !Target()) {
             lastFailure="handles_or_array_api"; return false;
         }
         // forceRenderingOff is optional: older game builds use Renderer.enabled.
@@ -50,7 +52,7 @@ namespace ModelRendererMask {
         void* rendererType=classType(m.rendererClass); if(!rendererType){lastFailure="renderer_type";return false;}
         void* type=typeObject(rendererType);if(!type){lastFailure="type_object";return false;}
         StageLoader::Handle typeHandle=StageLoader::newHandle(type,false);if(!typeHandle){lastFailure="type_handle";return false;}
-        auto target=LiveActorProps::Target(); type=target(typeHandle);
+        auto target=Target(); type=target(typeHandle);
         bool inactive=true;void* args[]{type,&inactive};void* ex=nullptr;
         void* array=type?g_faceRuntime.invoke(m.children,actor,args,&ex):nullptr;
         StageLoader::Handle arrayHandle=array&&!ex?StageLoader::newHandle(array,false):nullptr;
@@ -82,28 +84,9 @@ namespace ModelRendererMask {
         }
         StageLoader::freeHandle(arrayHandle);if(!ok)Release(entries);else lastFailure="none";return ok && !entries.empty();
     }
-    inline bool ApplyMeshMask(const std::vector<Entry>& entries, bool hide) {
-        Methods m{};
-        const auto target = LiveActorProps::Target();
-        if (!target || !Resolve(m)) return false;
-        const auto* get = m.getForce ? m.getForce : m.getEnabled;
-        const auto* set = m.getForce ? m.setForce : m.setEnabled;
-        bool ok = true, found = false;
-        for (const auto& entry : entries) {
-            void* renderer = target(entry.handle);
-            if (!CameraBridge::IsAlive(renderer)) continue;
-            found = true;
-            bool current{};
-            const bool wanted = m.getForce ? (hide || entry.forceOff) : (!hide && entry.enabled);
-            if (StageLoader::ReadInt(StageLoader::instanceId, renderer) != entry.id ||
-                !ReadBool(get, renderer, current) ||
-                (current != wanted && !WriteBool(set, get, renderer, wanted))) ok = false;
-        }
-        return ok && (!hide || found);
-    }
     inline bool Apply(std::vector<Entry>& entries,bool hide) {
         Methods m{};if(!Resolve(m))return false;
-        const auto target=LiveActorProps::Target();bool ok=true;size_t valid=0;
+        const auto target=Target();bool ok=true;size_t valid=0;
         for(auto& e:entries) {
             void* renderer=target(e.handle);
             if(!renderer||!CameraBridge::IsAlive(renderer))continue;

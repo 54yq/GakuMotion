@@ -186,10 +186,6 @@ static void TestActorlessLibraryCommands(const std::string& repoRoot)
             !core.importProgress.succeeded &&
             core.importProgress.errorDetail.find("当前曲目正在播放") != std::string::npos,
             "Core::StartImport refuses editing an actively playing track before launching importer");
-        core.player.state = GakuMotion::PlaybackState::Paused;
-        core.loadedMotionKey.clear();
-        core.StartImport(editReq);
-        Check(starts == 0 && !core.importBusy, "paused source is protected by path even without a key");
         core.player.state = GakuMotion::PlaybackState::Stopped;
         core.StartImport(editReq);
         Check(starts == 1 && core.importBusy,

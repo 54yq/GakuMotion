@@ -43,8 +43,7 @@ namespace LiveWindOverride
             return false;
         };
         if (!lease.active) { Release(); return true; }
-        const auto& core=GakuMotion::Core::Instance();
-        if (core.liveOwnerToken != lease.owner || core.liveOwnerScene != lease.scene)
+        if (owner != lease.owner || scene != lease.scene)
             return fail("owner_or_scene_mismatch");
         if (!handle || !targetFn) return fail("manager_handle_unavailable");
         void* object = targetFn(handle);
@@ -65,7 +64,7 @@ namespace LiveWindOverride
     inline bool Initialize(uintptr_t owner, int scene) {
         if (!g_gameAssembly || !owner || !scene || !g_faceRuntime.findField || !g_faceRuntime.fieldType ||
             !g_faceRuntime.fieldFlags || !g_faceRuntime.typeCode || !g_faceRuntime.readField || !g_faceRuntime.writeField ||
-            !g_faceRuntime.parentClass || !g_componentKlass ||
+            !g_faceRuntime.parentClass || !StageLoader::componentClass ||
             !StageLoader::instanceId || !StageLoader::findAll || !StageLoader::arrayLength || !StageLoader::newHandle ||
             !StageLoader::freeHandle || !il2cpp_class_get_type || !il2cpp_type_get_object) return false;
         auto api=GroundShadowProbeBootstrap::Resolve(g_gameAssembly);
@@ -75,7 +74,7 @@ namespace LiveWindOverride
         if (!cls || !dataClass || !size || !api.fieldOffset || !api.method.classFromType) return false;
         bool component=false;
         for (void* current=cls; current; current=g_faceRuntime.parentClass(current))
-            if (current==g_componentKlass) { component=true; break; }
+            if (current==StageLoader::componentClass) { component=true; break; }
         if (!component) return false;
         property=g_faceRuntime.findField(cls,"propertyData");
         void* type=property ? g_faceRuntime.fieldType(property) : nullptr;
@@ -108,20 +107,16 @@ namespace LiveWindOverride
         if (g_hostContext.logInfo) g_hostContext.logInfo("[GakuMotion][LiveWind] acquired=1 original_power=%.4f original_fluctuation=%.4f",current.power,current.fluctuation);
         return true;
     }
-    inline void Tick(GakuMotion::Core& core) {
-        // Native takeover filters in the matched Swing job, leaving the shared manager for other actors.
-        const bool wanted=core.config.secondaryPhysicsBackend!=2 &&
-            core.liveTakeoverActive && !core.liveTakeoverFault && core.liveViewingConfirmed &&
-            core.liveObservation.confirmed && core.liveObservation.paused && core.liveOwnerToken && core.liveOwnerScene &&
-            core.injectionPolicy.Read().captureDepth==0 && GakuMotion::capture::LiveAutoPhotoIdle();
-        if (!wanted) { if (lease.active) Restore(core.liveOwnerToken,core.liveOwnerScene); return; }
-        if (lease.active && !lease.Matches(core.liveOwnerToken,core.liveOwnerScene,lease.instance)) {
-            if (!Restore(core.liveOwnerToken,core.liveOwnerScene)) return;
+    inline void Tick(uintptr_t owner, int scene, bool wanted) {
+        RetireIfOwnerLost(owner,scene,false);
+        if (!wanted) { if (lease.active) Restore(owner,scene); return; }
+        if (lease.active && !lease.Matches(owner,scene,lease.instance)) {
+            if (!Restore(owner,scene)) return;
         }
         if (!lease.active) {
             const auto now=std::chrono::steady_clock::now(); if (now<nextFind) return;
             nextFind=now+std::chrono::seconds(2);
-            if (!Initialize(core.liveOwnerToken,core.liveOwnerScene)) return;
+            if (!Initialize(owner,scene)) return;
         }
         void* object=targetFn(handle);
         if (!object || !CameraBridge::IsAlive(object) || StageLoader::ReadInt(StageLoader::instanceId,object)!=lease.instance) { Release(); return; }

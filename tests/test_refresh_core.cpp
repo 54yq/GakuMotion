@@ -18,39 +18,55 @@
 
 #define GKMOTION_CAPTURE_DIAGNOSTICS 1
 #define GKMOTION_SCRUB_TRACE 1
+#include "GkInjectionPolicy.hpp"
 #include "GkMotionData.hpp"
-#include "GkDofRenderGate.hpp"
 #include "GkJsonLite.hpp"
 #include "GkBoneOverride.hpp"
+#include "GkActorGraphPolicy.hpp"
 #include "GkRuntimeConfig.hpp"
+#include "GkLiveActorPropPolicy.hpp"
 #include "GkIdolController.hpp"
+#include "GkLivePreEndLoop.hpp"
 #include "GkMotionPlayer.hpp"
+#include "GkPhotographyEnsembleProbe.hpp"
 #include "GkHotkey.hpp"
 #include "GkFaceRuntime.hpp"
 #include "GakuMotion.hpp"
-#include "GkLiveActorPropPolicy.hpp"
-#include "GkLiveAspectProjection.hpp"
-#include "GkRenderEvents.hpp"
-#include "GakuMotionActorRelease.h"
 #ifdef _WIN32
+#include "GkCsharpImport.hpp"
 #endif
 
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
+#include <atomic>
 #include <fstream>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 #include <filesystem>
 #include <unordered_map>
-#include <limits>
 
 using namespace GakuMotion;
 
-// Offline tests have no host logger; preserve debug builds without linking the
-// live game plugin or silently changing the release compilation flags.
-namespace GakuMotion::Log { void Write(Level, const char*, ...) {} }
+// The offline binary links this translation unit alone, so the log sink that
+// normally lives in GakuMotionPlugin.cpp has no home here. Before v0.1.1 the
+// facade was header-inline; now every GM_LOG_* site in an inlined controller
+// path (test_playback_timing.hpp drives ApplyMotionToBinding) needs this symbol
+// or the whole suite stops linking. Keep it a silent sink: the tests assert on
+// behaviour, not on diagnostics text.
+namespace GakuMotion::Log
+{
+    unsigned g_testSinkCalls = 0;
+
+    void Write(Level level, const char* format, ...)
+    {
+        (void)level;
+        (void)format;
+        ++g_testSinkCalls;
+    }
+}
 
 // -----------------------------------------------------------------------------
 // 极简测试框架
@@ -94,6 +110,43 @@ static void WriteTextFile(const std::filesystem::path& path, const std::string& 
 // =============================================================================
 // 1. JSON 解析器
 // =============================================================================
+#include "GkDofRenderGate.hpp"
+#include "GkLiveWindLeasePolicy.hpp"
+static void TestEffects()
+{
+    BeginTest("performance_settings");
+    auto c = std::make_unique<GakuMotion::Core>();
+    Check(c->ValidEffect("aux",4) && !c->ValidEffect("aux",5) && !c->ValidEffect("aux",0.5),"aux modes");
+    Check(!c->ValidEffect("axis",91) && !c->ValidEffect("share",1.01),"bounded arm controls");
+    c->SetPerformanceOption("lockAxis",1);
+    Check(!c->ValidEffect("axis",15),"axis lock");
+    c->SetPerformanceOption("lockAxis",0);
+    c->SetPerformanceOption("initialize",1);
+    Check(c->effects.initialize && c->ValidEffect("axis",-90),"rebind and unlock");
+    Check(!c->ValidEffect("keyColor",-1) && !c->ValidEffect("keyColor",1.2), "invalid colors");
+    Check(!c->ValidEffect("weight",1.01) && !c->ValidEffect("rimX",181), "bounded light");
+    Check(!c->ValidEffect("unknown",1) && !c->ValidEffect("audioSeek",0), "invalid commands");
+    Check(!c->effects.photoDof && !c->effects.liveDof, "disable depth of field by default in both scenes");
+    c->SetPerformanceOption("dof",1);
+    Check(c->effects.photoDof && !c->effects.liveDof, "restore photo depth of field independently");
+    c->SetPerformanceOption("dof",0);
+    c->performancePanel.live=true;
+    c->SetPerformanceOption("dof",1);
+    Check(!c->effects.photoDof && c->effects.liveDof, "restore live depth of field independently");
+    c->SetPerformanceOption("dof",0);
+    Check(!c->effects.photoDof && !c->effects.liveDof, "disable live depth of field again");
+    c->effects.sources=1; c->effects.audioDuration=3;
+    Check(c->ValidEffect("audioSeek",2) && !c->ValidEffect("audioSeek",3), "seek duration");
+    GakuMotion::live_wind::Lease w;
+    Check(w.Begin(1,2,3,{4,5}) && w.OwnerLost(2,2,false), "wind owner");
+    w.Observe({6,0});
+    auto v=w.RestoreValues({0,7});
+    Check(v.power==6 && v.fluctuation==7, "preserve native wind writes");
+    int calls=0;
+    auto draw=[&](){ ++calls; return true; };
+    Check(!GakuMotion::InvokeDofRender(true,draw) && GakuMotion::InvokeDofRender(false,draw) && calls==1,"render gate");
+}
+
 static void TestJsonLite()
 {
 	BeginTest("jsonlite");
@@ -154,7 +207,9 @@ static void TestConfigTemplate()
 	Check(cfg.EnsureFileExists(), "首次运行生成控制文件模板");
 	cfg.Poll(0.0f, true);
 	Check(cfg.fileFound && cfg.lastError.empty(), "模板文件可被解析（含 // 注释）: " + cfg.lastError);
-	Check(cfg.selectedMotion.empty(), "模板默认 selected_motion 为空");
+	// The shipped template leaves the track empty on purpose ("留空 = 启动时不选曲",
+	// GkRuntimeConfig.hpp); the assertion still expected the older hard-coded name.
+	Check(cfg.selectedMotion.empty(), "模板默认 selected_motion 为空（启动时不选曲）");
 	Check(std::fabs(cfg.playbackSpeedMultiplier - 1.0f) < 1e-4f, "模板默认 playback_speed_multiplier = 1.0");
 	Check(std::fabs(cfg.eyeWeight - 0.7f) < 1e-4f, "模板默认 eye_weight = 0.7");
 	Check(cfg.gazeMode == 0, "模板默认 gaze.mode = 0 (Auto)");
@@ -359,8 +414,6 @@ namespace fake
 	std::unordered_map<void*, Quaternion> worldRot;
 	std::unordered_map<void*, Vector3> worldPos;
 	std::vector<std::pair<void*, Quaternion>> rotationCalls;
-	int wristDiagnosticLines = 0;
-	void WristDiagnosticLog(const char*, ...) { ++wristDiagnosticLines; }
 
 	void SetWorldRot(void* t, float x, float y, float z, float w)
 	{
@@ -493,7 +546,7 @@ static void TestOverrideInjection()
 
 static void TestGkClipWristOverrideSpaces()
 {
-	BeginTest("gkclip_wrist_override_spaces");
+	BeginTest("gkclip wrist override spaces");
 	MotionClip clip = MakeSmallClip();
 	clip.format = MotionClip::Format::kGkClip;
 	clip.version = 5;
@@ -502,6 +555,7 @@ static void TestGkClipWristOverrideSpaces()
 	const Quaternion parent = Quaternion::FromEulerDegreesXYZ(0, 55, 25);
 	const Quaternion hand = Quaternion::FromEulerDegreesXYZ(15, 5, -20);
 	clip.bone_rotations = {parent, hand, parent, hand};
+
 	IdolController controller;
 	WireControllerCallbacks(controller);
 	controller.fnSetLocalRotation = fake::SetWorldRot;
@@ -510,105 +564,27 @@ static void TestGkClipWristOverrideSpaces()
 	binding.bindPoseCaptured = true;
 	binding.boneTransforms = {reinterpret_cast<void*>(0x915), reinterpret_cast<void*>(0x917)};
 	binding.restRotations.resize(2);
+
 	BoneOverrideSet overrides;
 	BoneRotationOffset offset;
 	offset.humanoidId = 17;
 	offset.eulerDeg = {30, 0, 0};
 	overrides.SetDynamic({offset});
 	controller.SetBoneOverrides(&overrides);
-	const Quaternion q = offset.Resolve();
+	const Quaternion rotation = offset.Resolve();
+
 	fake::rotationCalls.clear();
 	controller.ApplyMotionToBinding(binding, clip, 0);
-	Check(fake::rotationCalls.size() == 2 && QuatNear(fake::rotationCalls[1].second, hand * q),
-	      "gkclip wrist local override remains in the hand's local frame under a rotated parent");
+	Check(fake::rotationCalls.size() == 2 && QuatNear(fake::rotationCalls[1].second, hand * rotation),
+	      "gkclip local override stays in the hand frame under a rotated parent");
+
 	offset.spaceWorld = true;
 	overrides.SetDynamic({offset});
 	fake::rotationCalls.clear();
 	controller.ApplyMotionToBinding(binding, clip, 0);
-	Check(fake::rotationCalls.size() == 2 && QuatNear(parent * fake::rotationCalls[1].second, q * parent * hand),
-	      "gkclip wrist world override rotates the final world orientation");
-}
-
-static void TestWristDiagnosticIsOneShot()
-{
-	BeginTest("wrist_diagnostic_is_one_shot");
-	IdolController controller;
-	controller.fnLogInfo = fake::WristDiagnosticLog;
-	controller.fnGetLocalRotation = fake::GetWorldRot;
-	controller.fnGetWorldRotation = fake::GetWorldRot;
-	controller.fnGetLocalPosition = fake::GetWorldPos;
-	controller.fnGetWorldPosition = fake::GetWorldPos;
-	controller.fnSetLocalRotation = fake::SetWorldRot;
-	IdolBoneBinding binding;
-	binding.actor = reinterpret_cast<void*>(0x901);
-	binding.leftArmAux.hand = reinterpret_cast<void*>(0x917);
-	fake::rotationCalls.clear(); fake::wristDiagnosticLines = 0;
-	controller.CaptureWristDiagnostic(binding, 20.23f, 0);
-	Check(fake::wristDiagnosticLines == 0, "wrist diagnostics are silent until requested");
-	controller.wristDiagnosticPending = true;
-	controller.CaptureWristDiagnostic(binding, 20.23f, 0);
-	Check(!controller.wristDiagnosticPending && controller.wristDiagnosticStatus == 2 && controller.wristDiagnosticCount == 1 &&
-	      std::fabs(controller.wristDiagnosticTime - 20.23f) < 0.001f &&
-	      fake::wristDiagnosticLines == 13 && fake::rotationCalls.empty(),
-	      "wrist diagnostics capture a bounded read-only snapshot including missing bones");
-	controller.CaptureWristDiagnostic(binding, 20.23f, 0);
-	Check(fake::wristDiagnosticLines == 13, "wrist diagnostics do not repeat without another request");
-	controller.wristDiagnosticPending = true;
-	controller.CaptureWristDiagnostic(binding, 20.23f, 0);
-	Check(controller.wristDiagnosticCount == 2 && fake::wristDiagnosticLines == 26,
-	      "repeated capture at the same time increments the visible completion count");
-	controller.fnLogInfo = nullptr; controller.wristDiagnosticPending = true; controller.wristDiagnosticStatus = 1;
-	controller.CaptureWristDiagnostic(binding, 20.23f, 0);
-	Check(!controller.wristDiagnosticPending && controller.wristDiagnosticStatus == 3,
-	      "missing logger reports failure instead of a false completion");
-}
-
-static void TestWristTwistRedistribution()
-{
-	BeginTest("wrist_twist_redistribution");
-	MotionClip clip = MakeSmallClip();
-	clip.format = MotionClip::Format::kGkClip;
-	clip.version = 5;
-	clip.bones = {{15, "LeftLowerArm", true}, {17, "LeftHand", true}};
-	clip.bone_parent_hids = {-1, 15};
-	const Quaternion forearm = Quaternion::FromEulerDegreesXYZ(10, 50, 25);
-	const Quaternion hand = Quaternion::FromEulerDegreesXYZ(-60, 20, 10);
-	clip.bone_rotations = {forearm, hand, forearm, hand};
-	IdolController controller;
-	WireControllerCallbacks(controller);
-	controller.fnSetLocalRotation = fake::SetWorldRot;
-	IdolBoneBinding binding;
-	binding.actor = reinterpret_cast<void*>(0x901);
-	binding.bindPoseCaptured = true;
-	binding.boneTransforms = {reinterpret_cast<void*>(0x915), reinterpret_cast<void*>(0x917)};
-	binding.restRotations.resize(2);
-	fake::rotationCalls.clear(); controller.ApplyMotionToBinding(binding, clip, 0);
-	Check(fake::rotationCalls.size() == 2 && QuatNear(fake::rotationCalls[0].second, forearm) &&
-	      QuatNear(fake::rotationCalls[1].second, hand), "zero share leaves the authored pose unchanged");
-	controller.wristTwistShare = 0.5f;
-	fake::rotationCalls.clear(); controller.ApplyMotionToBinding(binding, clip, 0);
-	Check(fake::rotationCalls.size() == 2 && !QuatNear(fake::rotationCalls[0].second, forearm) &&
-	      QuatNear(fake::rotationCalls[0].second * fake::rotationCalls[1].second, forearm * hand),
-	      "twist share rotates the forearm while preserving the hand world orientation");
-	controller.wristTwistShare = -0.5f;
-	fake::rotationCalls.clear(); controller.ApplyMotionToBinding(binding, clip, 0);
-	Check(fake::rotationCalls.size() == 2 && !QuatNear(fake::rotationCalls[0].second, forearm) &&
-	      QuatNear(fake::rotationCalls[0].second * fake::rotationCalls[1].second, forearm * hand),
-	      "negative twist share also preserves hand orientation");
-	controller.wristTwistShare = 0.0f;
-	controller.forearmAxisAdjustmentDeg = 30.0f;
-	fake::rotationCalls.clear(); controller.ApplyMotionToBinding(binding, clip, 0);
-	const auto axisCorrection = Quaternion::FromEulerDegreesXYZ(30, 0, 0);
-	Check(fake::rotationCalls.size() == 2 && QuatNear(fake::rotationCalls[0].second, forearm * axisCorrection) &&
-	      QuatNear(fake::rotationCalls[0].second * fake::rotationCalls[1].second, forearm * hand),
-	      "fixed forearm axis adjustment preserves the hand world orientation");
-	const Quaternion share = IdolController::WristTwistShareRotation(hand, 0.5f);
-	const Quaternion neg(-hand.x, -hand.y, -hand.z, -hand.w);
-	Check(QuatNear(share, IdolController::WristTwistShareRotation(neg, 0.5f)), "twist share is quaternion-sign invariant");
-	clip.bone_parent_hids[1] = -1;
-	fake::rotationCalls.clear(); controller.ApplyMotionToBinding(binding, clip, 0);
-	Check(fake::rotationCalls.size() == 2 && QuatNear(fake::rotationCalls[0].second, forearm) &&
-	      QuatNear(fake::rotationCalls[1].second, hand), "missing forearm parent disables twist sharing");
+	Check(fake::rotationCalls.size() == 2 &&
+	      QuatNear(parent * fake::rotationCalls[1].second, rotation * parent * hand),
+	      "gkclip world override rotates the final world orientation");
 }
 
 static void TestAuxQuaternionSignInvariance()
@@ -661,6 +637,8 @@ static void TestAuxQuaternionSignInvariance()
 	ctrl.ApplyAuxModelToBinding(binding);
 	Check(QuatNear(halfTurn, rotations[14]), "exact half turns are also invariant to quaternion sign");
 }
+
+#include "test_forearm_aux_getcha.hpp"
 
 static void TestQuartzAuxiliaryBones()
 {
@@ -792,35 +770,6 @@ static void TestNativeTalkOwnership()
 	Check(!enabled[2],"scene abandonment discards talk snapshots without touching stale actors");
 }
 
-static void TestSceneBgmOnPlaybackStart()
-{
-	BeginTest("scene_bgm_on_playback_start");
-	Core core;
-	auto& player = core.player;
-	auto& muteBgm = core.stageManager.settings.muteNativeBgm;
-
-	player.Play();
-	Check(!muteBgm, "An empty clip does not enable scene BGM muting");
-	player.clip = MakeSmallClip();
-	player.state = PlaybackState::Preview;
-	player.Play();
-	Check(player.state == PlaybackState::Playing && muteBgm, "Starting playback enables scene BGM muting");
-
-	muteBgm = false;
-	player.Play();
-	Check(!muteBgm, "A repeated play command respects manual unmute");
-	player.Pause();
-	player.Resume();
-	Check(player.state == PlaybackState::Playing && !muteBgm, "Resuming respects manual unmute");
-
-	player.Stop();
-	player.Play();
-	Check(muteBgm, "Starting a new playback enables scene BGM muting again");
-	player.Stop();
-	player.Play();
-	Check(muteBgm, "Starting with scene BGM already muted leaves the switch on");
-}
-
 static void TestPlayerSeekSync()
 {
 	BeginTest("player_seek_sync");
@@ -844,21 +793,6 @@ static void TestPlayerSeekSync()
 	player.fnResumeAudio = FakeResumeAudio;
 
 	auto actor = reinterpret_cast<void*>(0x1);
-
-	player.state = PlaybackState::Preview;
-	player.BeginScrub(6.5f);
-	player.EndScrub(6.5f);
-	g_playCalls = g_seekCalls = 0;
-	player.fnCanPlay = [] { return false; };
-	player.Resume();
-	Check(player.IsPreviewing() && !g_playCalls, "preview resume respects the playback gate");
-	player.fnCanPlay = nullptr;
-	player.Resume();
-	player.Resume();
-	Check(player.state == PlaybackState::Playing && std::fabs(player.currentTime - 6.5f) < 1e-4f &&
-	      g_playCalls == 1 && g_seekCalls == 1 && std::fabs(g_lastSeekArg - 6.5f) < 1e-4f,
-	      "resuming a preview plays once at the requested time");
-	player.Stop();
 
 	// A. 正常播放 1 秒
 	g_playCalls = 0;
@@ -893,14 +827,33 @@ static void TestPlayerSeekSync()
 	Check(std::fabs(g_lastResumeArg - tPaused) < 1e-3f, "续播位置等于暂停时刻");
 	Check(g_playCalls == 1, "Resume 未重新触发「从头播放」");
 
-	// D. 非循环播到末尾后自动停止
+	// D. 自然结束保留末帧，重播起点与手动定位相互独立。
 	player.loop = false;
 	player.Seek(19.95f);
 	for (int i = 0; i < 20 && player.state == PlaybackState::Playing; ++i)
 	{
 		player.Tick(1.0f / 30.0f, actor, nullptr, nullptr);
 	}
-	Check(player.state == PlaybackState::Stopped, "非循环模式播放到结尾后自动停止");
+	Check(player.state == PlaybackState::Paused && player.currentTime == 20.f && player.endHeld && player.finished &&
+		!player.audioStarted && g_audioPos < 0, "非循环播完关闭音频，保留末帧和待处理的播放列表通知");
+	const auto serial = player.evaluatedFrameSerial;
+	player.Tick(1.f, actor, nullptr, nullptr);
+	Check(player.currentTime == 20.f && player.evaluatedFrameSerial > serial, "暂停保持期间继续写末帧");
+	player.fnCanOpenAudio = [](void*) { return false; };
+	player.Resume();
+	Check(player.currentTime == 20.f && player.endHeld && player.state == PlaybackState::Paused && g_playCalls == 1,
+		"音频文件变化导致重播被拒时保留末帧");
+	player.fnCanOpenAudio = nullptr;
+	player.Resume();
+	Check(player.state == PlaybackState::Playing && player.currentTime == 0.f && !player.endHeld &&
+		!player.finished && g_playCalls == 2 && g_resumeCalls == 1, "自然结束后重播从零打开音频");
+	player.Seek(20.f);
+	player.AdvancePerformance(.5f);
+	player.Seek(7.f);
+	player.Resume();
+	Check(player.currentTime == 7.f && !player.endHeld && !player.finished && g_lastSeekArg == 7.f,
+		"末帧手动定位后从选定时间继续");
+	player.Stop();
 	Check(player.clip.total_frames == 600, "Stop 后保留已载入的 clip 数据（不被抹零）");
 
 	// E. 活跃 Actor 实例变更生命周期安全保护
@@ -962,63 +915,6 @@ static void SetupLongClipPlayer(MotionPlayer& player)
 	player.clip.root_positions.assign(600, Vector3(0, 0, 0));
 	player.clip.bone_rotations.assign(600, Quaternion::Identity());
 	WireControllerCallbacks(player.controller);
-}
-
-static void TestNativeSwingHeadSampling()
-{
-    using namespace GakuMotion;
-    MotionClip clip;
-    clip.format=MotionClip::Format::kGkClip;
-    clip.fps=30.f;
-    clip.total_frames=7;
-    clip.bone_count=3;
-    clip.bones={{9,"Neck"},{10,"Head"},{0,"Hips"}};
-    clip.root_positions.resize(clip.total_frames);
-    for (unsigned i=0;i<clip.total_frames;++i) {
-        clip.bone_rotations.push_back(Quaternion::FromEulerDegreesXYZ(0.f,i<3 ? 0.f : 50.f,0.f));
-        clip.bone_rotations.push_back(Quaternion::FromEulerDegreesXYZ(0.f,5.f*i,0.f));
-        clip.bone_rotations.push_back(Quaternion::FromEulerDegreesXYZ(0.f,i<3 ? 0.f : 50.f,0.f));
-    }
-    const auto angle=[](const Quaternion& a,const Quaternion& b) {
-        const float dot=std::clamp(std::abs(Quaternion::Dot(a.Normalized(),b.Normalized())),0.f,1.f);
-        return std::acos(dot)*114.59156f;
-    };
-    Vector3 root;
-    std::vector<Quaternion> raw,smooth;
-    clip.Sample(3.f/clip.fps,root,raw);
-    clip.Sample(3.f/clip.fps,root,smooth,true);
-    Check(angle(raw[0],smooth[0])>3.9f && angle(raw[0],smooth[0])<4.1f,"neck smoothing is bounded");
-    Check(angle(raw[1],smooth[1])<.1f,"head smoothing preserves constant angular speed");
-    Check(angle(raw[2],smooth[2])<.1f,"head support sampling leaves hips untouched");
-    clip.Sample(0.f,root,raw);
-    clip.Sample(0.f,root,smooth,true);
-    Check(angle(raw[0],smooth[0])<.1f,"head smoothing holds the first pose");
-}
-
-static void TestLivePoseClock()
-{
-    using GakuMotion::live_physics_clock::PoseClock;
-    PoseClock clock;
-    int target{}, replacement{};
-    const auto near = [](float a,float b) { return std::abs(a-b)<.00002f; };
-    Check(near(clock.Sample(26.456f,&target,0,true),26.456f), "live pose first sample");
-    const auto longFrame = clock.Sample(26.571f,&target,0,true);
-    Check(near(longFrame,26.571f-PoseClock::MaxLag) && near(clock.transport,26.571f),
-        "live pose limits the logged long frame while keeping the audio clock");
-    Check(near(clock.Sample(26.571f,&target,0,true),longFrame), "same time cannot consume a second catch-up step");
-    const auto recovery = clock.Sample(26.588f,&target,0,true);
-    Check(recovery>longFrame && recovery<26.588f && recovery-longFrame<.055f, "live pose recovers gradually");
-    Check(near(clock.Sample(26.585f,&target,0,true),recovery), "audio quantization holds the pose");
-    for (int i=0;i<100;++i) {
-        const float time=27.f+i*.05f;
-        const float pose=clock.Sample(time,&target,0,true);
-        Check(pose<=time && time-pose<=PoseClock::MaxLag+.00002f, "sustained low FPS has bounded pose lag");
-    }
-    Check(near(clock.Sample(40.f,&target,1,true),40.f), "seek resets the pose cursor");
-    Check(near(clock.Sample(0.f,&target,1,true),0.f), "loop resets the pose cursor");
-    Check(near(clock.Sample(1.f,&replacement,1,true),1.f), "actor change resets the pose cursor");
-    Check(near(clock.Sample(2.f,&replacement,1,false),2.f), "paused pose remains at the requested time");
-    Check(near(clock.Sample(2.1f,&replacement,1,true),2.1f), "resume starts at the actual time");
 }
 
 static void TestPlaybackSpeedAndClock()
@@ -1582,6 +1478,19 @@ static void TestScrubCommandPipeline(const std::string& repoRoot)
 	}
 
 	core.player.Stop();
+
+	// Preview 状态下拖动并调用 Resume（兼容旧版前端/外部调用）应直接从当前预览位置开始播放
+	core.player.state = PlaybackState::Preview;
+	core.player.BeginScrub(6.5f);
+	core.player.EndScrub(6.5f);
+	g_playCalls = 0;
+	g_seekCalls = 0;
+	core.QueueResume();
+	core.ProcessPendingGuiCommands();
+	Check(core.player.state == PlaybackState::Playing && std::fabs(core.player.currentTime - 6.5f) < 1e-3f &&
+	      g_playCalls == 1, "Preview 状态下 Resume 转调 Play 并保持当前预览进度播放");
+
+	core.player.Stop();
 	fs::remove_all(root);
 }
 
@@ -1616,6 +1525,17 @@ static void TestClipGroundAnchor()
 	Check(std::fabs(lift - 1.2f) < 1e-5f, "lowest toe over whole clip defines floor, not first frame");
 	Check(std::fabs((lift + clip.root_positions[1].y - 1.0f) - 0.7f) < 1e-5f,
 	      "constant correction preserves jump height");
+	float soleLift = 0;
+	Check(ComputeClipGroundLift(clip, offsets, present, soleLift,
+	                            kDefaultFootSoleClearanceM, kDefaultToeSoleClearanceM) &&
+	      std::fabs(soleLift - (1.2f + kDefaultToeSoleClearanceM)) < 1e-5f,
+	      "default sole clearance lifts lowest toe above ground by 3 cm");
+	offsets[19] = offsets[20] = {0, 0.02f, 0.2f}; // raised toes -> ankle governs heel clearance
+	Check(ComputeClipGroundLift(clip, offsets, present, soleLift,
+	                            kDefaultFootSoleClearanceM, kDefaultToeSoleClearanceM) &&
+	      std::fabs(soleLift - (1.1f + kDefaultFootSoleClearanceM)) < 1e-5f,
+	      "foot sole clearance prevents ankle/heel sinking when toes lift above ankle");
+	offsets[19] = offsets[20] = {0, -0.1f, 0.2f};
 	offsets[0] = {10, 1.6548f, -5};
 	float rebound = 0;
 	Check(ComputeClipGroundLift(clip, offsets, present, rebound) && std::fabs(rebound - lift) < 1e-5f,
@@ -1625,6 +1545,170 @@ static void TestClipGroundAnchor()
 	present[20] = true;
 	clip.version = 1;
 	Check(!ComputeClipGroundLift(clip, offsets, present, rebound), "old clip grounding remains compatible");
+}
+
+static void TestSourceMatchedRootY()
+{
+	g_current = "source matched root y";
+	MotionClip clip;
+	clip.format = MotionClip::Format::kGkClip;
+	clip.version = 5;
+	clip.fps = 30.0f;
+	clip.root_scale = 0.080f;
+	for (int hid : {0, 1, 2, 3, 4, 5, 6, 19, 20})
+	{
+		BoneMeta bone{};
+		bone.humanoid_id = hid;
+		clip.bones.push_back(bone);
+	}
+	clip.bone_count = static_cast<uint32_t>(clip.bones.size());
+	clip.total_frames = 3;
+	clip.bone_rotations.assign(clip.bone_count * 3, Quaternion::Identity());
+
+	std::array<Vector3, 21> offsets{};
+	std::array<bool, 21> present{};
+	for (const auto& bone : clip.bones) present[bone.humanoid_id] = true;
+	offsets[1] = {-0.08f, -0.04f, 0.0f};
+	offsets[2] = {+0.08f, -0.04f, 0.0f};
+	offsets[3] = {-0.3489f, 0.0f, 0.0f};
+	offsets[4] = {+0.3489f, 0.0f, 0.0f};
+	offsets[5] = {-0.3981f, 0.0f, 0.0f};
+	offsets[6] = {+0.3981f, 0.0f, 0.0f};
+	offsets[19] = {-0.085f, -0.05f, 0.0f};
+	offsets[20] = {+0.085f, +0.05f, 0.0f};
+
+	// Frame 0: standing straight; Frame 1: deep squat (70 deg forward hip flexion, 140 deg knee bend);
+	// Frame 2: standing straight + 0.30 m source jump.
+	const Quaternion qStandL = Quaternion::FromEulerDegreesXYZ(0, 0, 90);
+	const Quaternion qStandR = Quaternion::FromEulerDegreesXYZ(0, 0, -90);
+	const Quaternion qCrouchThighL = Quaternion::FromEulerDegreesXYZ(0, 70, 0);
+	const Quaternion qCrouchKneeL = Quaternion::FromEulerDegreesXYZ(0, -140, 0);
+	const Quaternion qCrouchThighR = Quaternion::FromEulerDegreesXYZ(0, -70, 0);
+	const Quaternion qCrouchKneeR = Quaternion::FromEulerDegreesXYZ(0, 140, 0);
+	for (size_t f = 0; f < 3; ++f)
+	{
+		clip.bone_rotations[f * clip.bone_count + 1] = (f == 1) ? (qStandL * qCrouchThighL) : qStandL;
+		clip.bone_rotations[f * clip.bone_count + 3] = (f == 1) ? qCrouchKneeL : Quaternion::Identity();
+		clip.bone_rotations[f * clip.bone_count + 2] = (f == 1) ? (qStandR * qCrouchThighR) : qStandR;
+		clip.bone_rotations[f * clip.bone_count + 4] = (f == 1) ? qCrouchKneeR : Quaternion::Identity();
+	}
+
+	const float rs = clip.root_scale;
+	const Vector3 srcHipToL{-1.1601006f * rs, -1.2341871f * rs, -0.43321398f * rs};
+	const Vector3 srcHipToR{+1.1601006f * rs, -1.2341871f * rs, -0.43321398f * rs};
+	const Vector3 srcThighL{-5.467764f * rs, -0.18090807f * rs, +0.47388095f * rs};
+	const Vector3 srcThighR{+5.467764f * rs, +0.18090692f * rs, -0.47388098f * rs};
+	const Vector3 srcShinL{-5.073365f * rs, -0.42782426f * rs, +0.08642784f * rs};
+	const Vector3 srcShinR{+5.0733647f * rs, +0.42782518f * rs, -0.08642757f * rs};
+	const float srcLegLen =
+		std::sqrt(srcThighL.x * srcThighL.x + srcThighL.y * srcThighL.y + srcThighL.z * srcThighL.z) +
+		std::sqrt(srcShinL.x * srcShinL.x + srcShinL.y * srcShinL.y + srcShinL.z * srcShinL.z);
+	const float tgtLegLen = 0.3489f + 0.3981f;
+	const float expectedScale = tgtLegLen / srcLegLen;
+
+	clip.root_positions.resize(3);
+	for (size_t f = 0; f < 3; ++f)
+	{
+		const Quaternion qLT = clip.bone_rotations[f * clip.bone_count + 1];
+		const Quaternion qLK = qLT * clip.bone_rotations[f * clip.bone_count + 3];
+		const Quaternion qRT = clip.bone_rotations[f * clip.bone_count + 2];
+		const Quaternion qRK = qRT * clip.bone_rotations[f * clip.bone_count + 4];
+		const float dSrcAnkL = srcHipToL.y + qLT.Rotate(srcThighL).y + qLK.Rotate(srcShinL).y;
+		const float dSrcAnkR = srcHipToR.y + qRT.Rotate(srcThighR).y + qRK.Rotate(srcShinR).y;
+		const float srcLowOffsetY = (std::min)(dSrcAnkL, dSrcAnkR);
+		// Plant lowest source ankle at Y = 0.0 on frames 0..1, and jump +0.30 m on frame 2.
+		clip.root_positions[f] = {0.0f, -srcLowOffsetY + (f == 2 ? 0.30f : 0.0f), 0.0f};
+	}
+
+	std::vector<float> matchedRootY;
+	float matchedLift = 0.0f;
+	Check(ComputeSourceMatchedRootY(clip, offsets, present, matchedRootY, matchedLift,
+	                                kDefaultFootSoleClearanceM, kDefaultToeSoleClearanceM),
+	      "source matched root y activates on Gakumas 0.080 gkclip");
+	Check(matchedRootY.size() == 3, "compensated root Y covers every frame");
+
+	auto tgtLowAnkY = [&](size_t f)
+	{
+		const Quaternion qLT = clip.bone_rotations[f * clip.bone_count + 1];
+		const Quaternion qLK = qLT * clip.bone_rotations[f * clip.bone_count + 3];
+		const Quaternion qRT = clip.bone_rotations[f * clip.bone_count + 2];
+		const Quaternion qRK = qRT * clip.bone_rotations[f * clip.bone_count + 4];
+		const float dL = offsets[1].y + qLT.Rotate(offsets[3]).y + qLK.Rotate(offsets[5]).y;
+		const float dR = offsets[2].y + qRT.Rotate(offsets[4]).y + qRK.Rotate(offsets[6]).y;
+		return (std::min)(dL, dR);
+	};
+	const float rawAnkStand = clip.root_positions[0].y + tgtLowAnkY(0);
+	const float rawAnkCrouch = clip.root_positions[1].y + tgtLowAnkY(1);
+	Check(std::fabs(rawAnkCrouch - rawAnkStand) > 0.025f,
+	      "uncompensated crouch causes >2.5 cm ankle height drift on shorter target legs");
+
+	const float compAnkStand = matchedRootY[0] + matchedLift + tgtLowAnkY(0);
+	const float compAnkCrouch = matchedRootY[1] + matchedLift + tgtLowAnkY(1);
+	const float compAnkJump = matchedRootY[2] + matchedLift + tgtLowAnkY(2);
+	Check(std::fabs(compAnkCrouch - compAnkStand) < 1e-5f,
+	      "source-matched root Y keeps planted ankle flat across stand and crouch");
+	Check(std::fabs((compAnkJump - compAnkStand) - expectedScale * 0.30f) < 1e-5f,
+	      "source-matched root Y scales aerial jump height proportionally");
+
+	// Guards: non-0.080 root_scale (GVHMR=1.0, custom profile=0.07184), non-gkclip, non-Gakumas leg axis.
+	std::vector<float> guardRootY;
+	float guardLift = 0.0f;
+	MotionClip gvhmr = clip;
+	gvhmr.root_scale = 1.0f;
+	Check(!ComputeSourceMatchedRootY(gvhmr, offsets, present, guardRootY, guardLift) && guardRootY.empty(),
+	      "GVHMR 1.0 root_scale skips MMD compensation");
+	MotionClip customScale = clip;
+	customScale.root_scale = 0.07184f;
+	Check(!ComputeSourceMatchedRootY(customScale, offsets, present, guardRootY, guardLift) && guardRootY.empty(),
+	      "custom pre-fitted 0.07184 root_scale skips MMD compensation");
+	MotionClip legacyClip = clip;
+	legacyClip.format = MotionClip::Format::kLegacyGkmo;
+	Check(!ComputeSourceMatchedRootY(legacyClip, offsets, present, guardRootY, guardLift) && guardRootY.empty(),
+	      "legacy gkmo skips MMD compensation");
+	auto nonGakumasOffsets = offsets;
+	nonGakumasOffsets[3] = {0.0f, -0.35f, 0.0f};
+	Check(!ComputeSourceMatchedRootY(clip, nonGakumasOffsets, present, guardRootY, guardLift) && guardRootY.empty(),
+	      "non-Gakumas vertical-Y leg rig skips MMD compensation");
+
+	// Runtime IdolController integration: UpdateClipGroundAnchor stores compensatedRootY and
+	// ApplyMotionToBinding linearly interpolates it between frames.
+	IdolController ctrl;
+	std::array<void*, 21> fakeBones{};
+	for (int hid : {0, 1, 2, 3, 4, 5, 6, 19, 20})
+		fakeBones[hid] = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1000 + hid));
+	static std::array<Vector3, 21> s_offsets;
+	s_offsets = offsets;
+	static Vector3 s_writtenRootPos{};
+	ctrl.fnGetLocalPosition = [](void* t, float* out)
+	{
+		const auto hid = static_cast<int>(reinterpret_cast<uintptr_t>(t) - 0x1000);
+		out[0] = s_offsets[hid].x;
+		out[1] = s_offsets[hid].y;
+		out[2] = s_offsets[hid].z;
+	};
+	ctrl.fnSetWorldPosition = [](void* t, float x, float y, float z)
+	{
+		if (t == reinterpret_cast<void*>(0x1000)) s_writtenRootPos = {x, y, z};
+	};
+	IdolBoneBinding binding;
+	binding.actor = reinterpret_cast<void*>(0xA001);
+	binding.actorTransform = reinterpret_cast<void*>(0xA002);
+	binding.rootTransform = fakeBones[0];
+	binding.bindPoseCaptured = true;
+	binding.boneHids.assign({0, 1, 2, 3, 4, 5, 6, 19, 20});
+	binding.boneTransforms.assign(9, nullptr);
+	for (size_t i = 0; i < binding.boneHids.size(); ++i)
+		binding.boneTransforms[i] = fakeBones[binding.boneHids[i]];
+	binding.restRotations.assign(9, Quaternion::Identity());
+	binding.restLocals.assign(9, Quaternion::Identity());
+	binding.boundBoneCount = 9;
+	ctrl.UpdateClipGroundAnchor(binding, clip);
+	Check(binding.clipGroundAnchored && binding.compensatedRootY.size() == 3,
+	      "IdolController::UpdateClipGroundAnchor populates compensatedRootY");
+	ctrl.ApplyMotionToBinding(binding, clip, 0.5f / clip.fps, -1.0f);
+	const float expectedMidRootY = 0.5f * (matchedRootY[0] + matchedRootY[1]) + matchedLift;
+	Check(std::fabs(s_writtenRootPos.y - expectedMidRootY) < 1e-4f,
+	      "ApplyMotionToBinding interpolates compensatedRootY + groundLift smoothly");
 }
 
 static void TestClipSwitchKeepsActorRest()
@@ -2408,15 +2492,44 @@ static void TestSecondaryPhysicsConfig()
 	core.config.Reload();
 	Check(core.config.preserveAnimatorForSecondaryPhysics == 0, "generated template keeps experiment off");
 	Check(core.config.secondaryPhysicsBackend == 2, "native is the default backend");
-    Check(!core.config.nativeRenderSmoothing, "native bones pass through by default");
-    WriteTextFile(file, R"({"secondary_physics":{"native_render_smoothing":true}})");
-    core.config.Reload();
-    Check(core.config.nativeRenderSmoothing, "explicit render smoothing opt-in");
-    WriteTextFile(file, R"({"secondary_physics":{"backend":"native"}})");
-    core.config.Reload();
-    Check(!core.config.nativeRenderSmoothing, "clearing opt-in restores native output");
+	Check(core.config.beforeQuartzExperiment && core.config.independentActorGraph && !core.config.sleeveMuscleDiagnostics,
+	      "generated template internalizes BeforeQuartz and enables independentActorGraph on native while keeping reader diagnostics off");
+	Check(!core.config.photographySwingRenderAlignment, "photography alignment is opt-in");
+	WriteTextFile(file, R"({"secondary_physics":{"photography_swing_render_alignment":true}})");
+	core.config.Reload();
+	Check(core.config.photographySwingRenderAlignment, "explicit alignment opt-in");
+	WriteTextFile(file, R"({"secondary_physics":{"photography_swing_render_alignment":1}})");
+	core.config.Reload();
+	Check(!core.config.photographySwingRenderAlignment, "invalid alignment option resets to off");
+	Check(RuntimeConfig::DefaultTemplate().find("before_quartz_experiment") == std::string::npos,
+	      "generated template omits obsolete before_quartz_experiment toggle");
+	WriteTextFile(file, R"({"secondary_physics":{"independent_actor_graph":false}})");
+	core.config.Reload();
+	Check(!core.config.independentActorGraph, "explicit independent_actor_graph false disables graph isolation");
+	WriteTextFile(file, R"({"secondary_physics":{"independent_actor_graph":"false"}})");
+	core.config.Reload();
+	Check(core.config.independentActorGraph, "invalid independent_actor_graph type falls back to default on");
+	WriteTextFile(file, R"({"secondary_physics":{"before_quartz_experiment":false,"sleeve_muscle_diagnostics":true},"command":{"seq":1,"burst_trace":true}})");
+	core.config.Reload();
+	Check(core.config.beforeQuartzExperiment && core.config.sleeveMuscleDiagnostics,
+	      "native backend keeps internalized BeforeQuartz enabled even if stale config has false");
+	core.ConsumeConfigCommands();
+	Check(core.burstTraceRequestedSeq == 1 && !core.config.HasPendingCommands(),
+	      "bounded trace request survives command consumption for main-thread dispatch");
+	core.burstTraceRequestedSeq = 0;
+	core.config.Reload();
+	core.ConsumeConfigCommands();
+	Check(core.burstTraceRequestedSeq == 0, "same trace sequence cannot replay");
+	WriteTextFile(file, R"({"secondary_physics":{"before_quartz_experiment":"true","sleeve_muscle_diagnostics":1}})");
+	core.config.Reload();
+	Check(core.config.beforeQuartzExperiment && !core.config.sleeveMuscleDiagnostics,
+	      "invalid sleeve diagnostics type fails closed while native BeforeQuartz remains internalized");
+	WriteTextFile(file, R"({"secondary_physics":{"sleeve_muscle_diagnostics":true}})");
+	core.config.Reload();
 	WriteTextFile(file, R"({"secondary_physics":{"backend":"native"}})");
 	core.config.Reload();
+	Check(core.config.beforeQuartzExperiment && !core.config.sleeveMuscleDiagnostics,
+	      "removing diagnostics key restores clean native path with internalized BeforeQuartz");
 	core.ApplyDeclarativeConfig();
 	Check(core.config.secondaryPhysicsBackend == 2, "native backend selection is retained");
 	Check(core.player.controller.preserveAnimatorForSecondaryPhysics, "native keeps original solver graph running");
@@ -2426,16 +2539,11 @@ static void TestSecondaryPhysicsConfig()
 	WriteTextFile(file, R"({"secondary_physics":{"backend":"fallback","preserve_animator":false}})");
 	core.config.Reload();
 	core.ApplyDeclarativeConfig();
-    Check(core.config.secondaryPhysicsBackend == 2 && core.player.controller.preserveAnimatorForSecondaryPhysics,
-          "legacy fallback migrates to native and preserves the graph");
+	Check(core.config.secondaryPhysicsBackend == 1 && !core.player.controller.preserveAnimatorForSecondaryPhysics,
+	      "fallback has no native graph dependency");
 	WriteTextFile(file, R"({"secondary_physics":{"backend":"off"}})");
 	core.config.Reload();
 	Check(core.config.secondaryPhysicsBackend == 0, "off explicitly disables secondary writes");
-    WriteTextFile(file, R"({"secondary_physics":{"backend":1}})");
-    core.config.Reload();
-    Check(core.config.secondaryPhysicsBackend == 2, "numeric legacy selection migrates to native");
-    WriteTextFile(file, R"({"secondary_physics":{"backend":0}})");
-    core.config.Reload();
 	core.ApplyDeclarativeConfig();
 	core.QueuePhysicsBackend(2);
 	Check(core.config.secondaryPhysicsBackend == 0 && core.guiPhysicsBackend.load() == 0,
@@ -2443,27 +2551,126 @@ static void TestSecondaryPhysicsConfig()
 	core.ProcessPendingGuiCommands();
 	Check(core.config.secondaryPhysicsBackend == 2 && core.player.controller.preserveAnimatorForSecondaryPhysics &&
 	      core.guiPhysicsBackend.load() == 2, "GUI native selection applies graph policy and published selection");
-	core.QueuePhysicsBackend(0);
+	Check(core.config.beforeQuartzExperiment && core.guiBeforeQuartzExperiment.load(),
+	      "native backend automatically enables internalized BeforeQuartz");
+	core.QueueBeforeQuartzExperiment(false);
 	core.ProcessPendingGuiCommands();
-	Check(core.config.secondaryPhysicsBackend == 0 && !core.player.controller.preserveAnimatorForSecondaryPhysics,
-	      "GUI off selection releases native graph policy");
-	core.QueuePhysicsBackend(0);
+	Check(core.config.beforeQuartzExperiment && core.guiBeforeQuartzExperiment.load(),
+	      "BeforeQuartz stays enforced ON for native backend");
+	core.QueuePhysicsBackend(1);
+	core.ProcessPendingGuiCommands();
+	Check(core.config.secondaryPhysicsBackend == 1 && !core.player.controller.preserveAnimatorForSecondaryPhysics,
+	      "GUI SpringBone selection releases native graph policy");
+	Check(!core.config.beforeQuartzExperiment && !core.guiBeforeQuartzExperiment.load(),
+	      "leaving native turns off BeforeQuartz internally");
+	core.QueueBeforeQuartzExperiment(true);
+	core.ProcessPendingGuiCommands();
+	Check(!core.config.beforeQuartzExperiment, "BeforeQuartz cannot be turned on in fallback");
+	core.QueuePhysicsBackend(2);
+	core.ProcessPendingGuiCommands();
+	Check(core.config.beforeQuartzExperiment && core.guiBeforeQuartzExperiment.load(),
+	      "returning to native automatically restores internalized BeforeQuartz");
+	core.QueuePhysicsBackend(1);
+	core.QueueBeforeQuartzExperiment(true);
+	core.ProcessPendingGuiCommands();
+	Check(!core.config.beforeQuartzExperiment,
+	      "leaving native keeps BeforeQuartz off");
 	core.QueuePhysicsBackend(99);
 	core.ProcessPendingGuiCommands();
-	Check(core.config.secondaryPhysicsBackend == 0, "invalid GUI backend cannot alter current selection");
-	WriteTextFile(file, R"({"secondary_physics":{"backend":"native"}})");
+	Check(core.config.secondaryPhysicsBackend == 1, "invalid GUI backend cannot alter current selection");
+	WriteTextFile(file, R"({"secondary_physics":{"backend":"native","before_quartz_experiment":false}})");
 	core.config.Reload();
 	core.ApplyDeclarativeConfig();
-    Check(core.guiPhysicsBackend.load() == 2, "file restores native mode");
+	Check(core.config.beforeQuartzExperiment && core.guiBeforeQuartzExperiment.load(),
+	      "native backend ignores stale before_quartz_experiment false");
+	WriteTextFile(file, R"({"secondary_physics":{"backend":"off","before_quartz_experiment":true}})");
+	core.config.Reload();
+	core.ApplyDeclarativeConfig();
+	Check(!core.config.beforeQuartzExperiment && !core.guiBeforeQuartzExperiment.load(),
+	      "declarative physics off cannot retain BeforeQuartz");
+	Check(RuntimeConfig::DefaultTemplate().find("photography_native_only") == std::string::npos,
+	      "new configs omit the obsolete RC4 fallback switch");
 	fs::remove(file);
+}
+
+static void TestFallbackMuteAnimatorLifecycle()
+{
+	BeginTest("per-actor fallbackMuteAnimator mutes Animator cleanly without leaking");
+	using namespace animatorFake;
+	states.clear();
+	directorPauses = 0;
+	auto actor = reinterpret_cast<void*>(0x91);
+	auto animator = reinterpret_cast<void*>(0x92);
+	auto director = reinterpret_cast<void*>(0x93);
+	states[animator] = State{};
+
+	MotionPlayer player;
+	Wire(player);
+	player.controller.preserveAnimatorForSecondaryPhysics = true;
+	player.controller.SetTargetActor(actor);
+	player.Tick(1.0f / 60.0f, actor, animator, director);
+	Check(states[animator].enabled && states[animator].controller == reinterpret_cast<void*>(0x700) &&
+	      !player.controller.IsAnimatorMuted(actor) && directorPauses == 0,
+	      "native preserve mode starts with Animator live and unmuted");
+
+	// Simulating definitive native failure on this actor flips fallbackMuteAnimator to true
+	player.controller.fallbackMuteAnimator = true;
+	player.controller.DefensiveMute(actor, animator, director);
+	Check(!states[animator].enabled && states[animator].controller == nullptr &&
+	      player.controller.IsAnimatorMuted(actor) && directorPauses == 1,
+	      "fallbackMuteAnimator=true immediately detaches/disables Animator and pauses PlayableDirector");
+
+	// CopyRuntimeConfigurationFrom must NOT leak fallbackMuteAnimator to another actor's controller
+	IdolController otherCtrl;
+	otherCtrl.fallbackMuteAnimator = false;
+	otherCtrl.CopyRuntimeConfigurationFrom(player.controller);
+	Check(otherCtrl.preserveAnimatorForSecondaryPhysics && !otherCtrl.fallbackMuteAnimator,
+	      "CopyRuntimeConfigurationFrom copies global preserveAnimator policy without leaking fallbackMuteAnimator");
+
+	// Flipping fallbackMuteAnimator back to false restores Animator without Rebind
+	player.controller.fallbackMuteAnimator = false;
+	player.controller.DefensiveMute(actor, animator, nullptr);
+	Check(states[animator].enabled && states[animator].controller == reinterpret_cast<void*>(0x700) &&
+	      !player.controller.IsAnimatorMuted(actor) && states[animator].rebinds == 0,
+	      "clearing fallbackMuteAnimator restores Animator without Rebind");
+
+	// RestoreForCapture still recognizes the paused PlayableDirector when fallbackMuteAnimator is active
+	player.controller.fallbackMuteAnimator = true;
+	player.controller.DefensiveMute(actor, animator, director);
+	player.controller.captureCheckEnforced = true;
+	const auto capFail = player.controller.RestoreForCapture();
+	Check(capFail.bodyModified && !capFail.bodyConfirmed,
+	      "RestoreForCapture refuses to certify body when fallbackMuteAnimator paused PlayableDirector");
+	player.controller.captureCheckEnforced = false;
+
+	// Stop() and DiscardBindings() reset fallbackMuteAnimator
+	player.controller.fallbackMuteAnimator = true;
+	player.Stop();
+	Check(!player.controller.fallbackMuteAnimator && !player.controller.IsAnimatorMuted(actor),
+	      "MotionPlayer::Stop resets fallbackMuteAnimator");
+
+	player.controller.fallbackMuteAnimator = true;
+	player.controller.DiscardBindings();
+	Check(!player.controller.fallbackMuteAnimator,
+	      "IdolController::DiscardBindings resets fallbackMuteAnimator");
+
+	// BindActor with fallbackMuteAnimator=true from the start mutes on bind
+	states[animator] = State{};
+	MotionPlayer preMuted;
+	Wire(preMuted);
+	preMuted.controller.preserveAnimatorForSecondaryPhysics = true;
+	preMuted.controller.fallbackMuteAnimator = true;
+	preMuted.Tick(1.0f / 60.0f, actor, animator);
+	Check(!states[animator].enabled && states[animator].controller == nullptr &&
+	      preMuted.controller.IsAnimatorMuted(actor),
+	      "BindActor with fallbackMuteAnimator=true mutes even when preserveAnimatorForSecondaryPhysics=true");
+	preMuted.Stop();
+	Check(!preMuted.controller.fallbackMuteAnimator && states[animator].enabled,
+	      "Stop restores muted Animator and clears fallbackMuteAnimator");
 }
 
 
 #include "test_library_safety.hpp"
-#include "test_ensemble_integration.hpp"
-#ifdef _WIN32
-#include "test_burst_bridge_multi_client.hpp"
-#endif
 
 static void TestPlaylistLifecycle(const std::string& repoRoot)
 {
@@ -2486,8 +2693,6 @@ static void TestPlaylistLifecycle(const std::string& repoRoot)
 	deletion.libraryRevision = core.libraryRevision;
 	core.QueueGui(std::move(deletion));
 	core.ProcessPendingGuiCommands();
-	if (fs::exists(root / "motions" / "song"))
-		std::printf("Playlist fixture delete diagnostic: %s\n", core.playlistNotice.c_str());
 	Check(core.CurrentMotion() && core.CurrentMotion()->name == "song_c",
 	      "commands identify songs independently of row renumbering");
 	core.RefreshMotionLibrary();
@@ -2525,9 +2730,14 @@ static void TestPlaylistLifecycle(const std::string& repoRoot)
 	const int last = index;
 	Check(core.playlist.Next(core.motions, index) != last, "shuffle does not repeat at round boundary");
 	core.player.fnPlayAudio = FakePlayAudio;
-	core.SelectMotionByIndex(0, true);
+	core.hideUnboundPhotographyActors = true;
+	Check(!core.SelectMotionByIndex(-1) && core.hideUnboundPhotographyActors, "invalid selection preserves visibility policy");
+	Check(core.SelectMotionByIndex(0, false, true) && !core.hideUnboundPhotographyActors, "preview releases unbound actors");
+	core.hideUnboundPhotographyActors = true;
+	Check(core.SelectMotionByIndex(0, true, false, true) && core.hideUnboundPhotographyActors, "playlist preserves explicit masking");
 	core.player.Pause();
 	core.SelectMotionByIndex(1, false);
+	Check(!core.hideUnboundPhotographyActors, "paused switch releases unbound actors");
 	g_playCalls = 0;
 	Check(core.player.state == PlaybackState::Paused, "switching songs while paused preserves pause state");
 	core.player.Resume();
@@ -2540,227 +2750,20 @@ static void TestPlaylistLifecycle(const std::string& repoRoot)
 	      "reaching end automatically starts next playlist song");
 	core.playlist.mode = PlaylistMode::Once;
 	core.OnLateUpdate(reinterpret_cast<void*>(0x1000), nullptr, nullptr, 1000);
-	Check(core.player.state == PlaybackState::Stopped, "play-once ends without changing song");
+	Check(core.currentMotionIndex == 1 && core.player.state == PlaybackState::Paused && core.player.endHeld &&
+		core.player.currentTime == core.player.TimelineDuration() && !core.player.finished,
+		"play-once consumes the playlist edge without releasing the final pose");
+	core.OnLateUpdate(reinterpret_cast<void*>(0x1000), nullptr, nullptr, 1000);
+	Check(core.currentMotionIndex == 1 && core.player.endHeld && !core.player.finished &&
+		core.player.currentTime == core.player.TimelineDuration(), "late ticks do not advance a held song");
+	Check(core.ReloadCurrentMotion() && core.player.state == PlaybackState::Paused && core.player.endHeld &&
+		core.player.currentTime == core.player.TimelineDuration(), "reload keeps the held endpoint");
+	core.player.Resume();
+	Check(core.player.currentTime == 0 && core.player.state == PlaybackState::Playing, "replay after reload starts at zero");
 	core.player.Stop();
+	Check(!core.player.endHeld && core.player.state == PlaybackState::Stopped, "explicit stop clears the hold");
 	restarted.player.Stop();
 	fs::remove_all(root);
-}
-
-static void TestInitialYaw()
-{
-	BeginTest("initial_yaw_turns_pose_in_place");
-	MotionClip clip = MakeSmallClip();
-	clip.format = MotionClip::Format::kGkClip;
-	clip.version = 4;
-	clip.bones = {BoneMeta{0, "Hips", false}, BoneMeta{13, "LeftUpperArm", false}};
-	clip.bone_parent_hids = {-1, 0};
-	clip.root_positions = {{.4f, .2f, .8f}, {.4f, .2f, .8f}};
-	const Quaternion original = Quaternion::FromEulerDegreesXYZ(12, 5, -8);
-	const Quaternion child = Quaternion::FromEulerDegreesXYZ(15, 0, 30);
-	clip.bone_rotations = {original, child, original, child};
-	IdolController controller;
-	WireControllerCallbacks(controller);
-	controller.fnSetLocalRotation = fake::SetWorldRot;
-	controller.fnGetTransformParent = [](void*) -> void* { return reinterpret_cast<void*>(0x909); };
-	IdolBoneBinding binding;
-	binding.actor = reinterpret_cast<void*>(0x901);
-	binding.actorTransform = reinterpret_cast<void*>(0x902);
-	binding.rootTransform = reinterpret_cast<void*>(0x903);
-	binding.bindPoseCaptured = true;
-	binding.restActorPos = {3, 0, 4};
-	binding.restRootPos = {.1f, .8f, -.2f};
-	binding.boneTransforms = {binding.rootTransform, reinterpret_cast<void*>(0x904)};
-	binding.restRotations = {Quaternion::Identity(), Quaternion::Identity()};
-	const Quaternion parent = Quaternion::FromEulerDegreesXYZ(20, 35, 10);
-	fake::worldPos[binding.actorTransform] = binding.restActorPos;
-	fake::worldRot[binding.actorTransform] = Quaternion::FromEulerDegreesXYZ(0, 20, 0);
-	fake::worldRot[reinterpret_cast<void*>(0x909)] = parent;
-	controller.currentBinding = binding;
-	fake::rotationCalls.clear();
-	controller.ApplyMotion(clip, 0);
-	const auto originalPosition = fake::worldPos[binding.rootTransform];
-	const auto originalRoot = fake::rotationCalls[0].second;
-	const auto originalChild = fake::rotationCalls[1].second;
-	Check(controller.SetInitialYawDegrees(90), "finite yaw accepted");
-	fake::rotationCalls.clear();
-	controller.ApplyMotion(clip, 0);
-	const auto turn = Quaternion::FromEulerDegreesXYZ(0, 90, 0);
-	Check(QuatNear(parent * fake::rotationCalls[0].second, turn * parent * originalRoot),
-	      "world-up turn is transformed to the actual root parent frame");
-	Check(QuatNear(fake::rotationCalls[1].second, originalChild),
-	      "child local motion stays authored under the rotated root");
-	const auto turnedPosition = fake::worldPos[binding.rootTransform];
-	Check(std::fabs(turnedPosition.x-originalPosition.x) < 1e-5f &&
-	      std::fabs(turnedPosition.y-originalPosition.y) < 1e-5f &&
-	      std::fabs(turnedPosition.z-originalPosition.z) < 1e-5f,
-	      "turning never moves the character's current root position");
-	fake::rotationCalls.clear(); controller.ApplyMotion(clip, 0);
-	Check(QuatNear(parent * fake::rotationCalls[0].second, turn * parent * originalRoot),
-	      "repeated samples do not accumulate yaw");
-	fake::worldRot[reinterpret_cast<void*>(0x909)] = {0, 0, 0, 0};
-	fake::rotationCalls.clear(); controller.ApplyMotion(clip, 0);
-	Check(QuatNear(fake::rotationCalls[0].second, originalRoot),
-	      "invalid parent rotation leaves the authored root pose intact");
-	fake::worldRot[reinterpret_cast<void*>(0x909)] = parent;
-	Check(!controller.SetInitialYawDegrees(std::numeric_limits<float>::quiet_NaN()) &&
-	      controller.initialYawDegrees == 90.0f, "invalid yaw cannot overwrite valid state");
-	controller.SetInitialYawDegrees(0);
-	fake::rotationCalls.clear(); controller.ApplyMotion(clip, 0);
-	Check(QuatNear(fake::rotationCalls[0].second, originalRoot), "reset restores the original root orientation");
-
-	// Motion translation follows the yaw around the clip's first root sample,
-	// including a rotated actor basis and a world-space placement offset.
-	clip.root_positions[1] = {1.4f, .5f, 2.8f};
-	controller.SetInitialPositionOffset({2, .1f, -3});
-	controller.SetInitialYawDegrees(0);
-	controller.ApplyMotion(clip, 0);
-	const Vector3 start = fake::worldPos[binding.rootTransform];
-	controller.ApplyMotion(clip, 1.0f / clip.fps);
-	const Vector3 unturnedEnd = fake::worldPos[binding.rootTransform];
-	controller.SetInitialYawDegrees(90);
-	controller.ApplyMotion(clip, 0);
-	const Vector3 turnedStart = fake::worldPos[binding.rootTransform];
-	controller.ApplyMotion(clip, 1.0f / clip.fps);
-	const Vector3 turnedEnd = fake::worldPos[binding.rootTransform];
-	const Vector3 expectedEnd = start + turn.Rotate(unturnedEnd - start);
-	auto nearPosition = [](const Vector3& a, const Vector3& b) {
-		return std::fabs(a.x-b.x) < 1e-5f && std::fabs(a.y-b.y) < 1e-5f && std::fabs(a.z-b.z) < 1e-5f;
-	};
-	Check(nearPosition(turnedStart, start), "yaw preserves the first-frame position including world placement offset");
-	Check(nearPosition(turnedEnd, expectedEnd), "yaw rotates animated travel around the first frame in world coordinates");
-	controller.ApplyMotion(clip, 1.0f / clip.fps);
-	Check(nearPosition(fake::worldPos[binding.rootTransform], expectedEnd), "yawed travel does not accumulate on repeated samples");
-	controller.fnSetWorldPosition = nullptr;
-	controller.fnSetLocalPosition = fake::SetWorldPos;
-	controller.ApplyMotion(clip, 1.0f / clip.fps);
-	const Vector3 fallbackWorld = binding.restActorPos + fake::worldRot[binding.actorTransform].Rotate(fake::worldPos[binding.rootTransform]);
-	Check(nearPosition(fallbackWorld, expectedEnd), "local-position fallback produces the same yawed world travel");
-	controller.fnSetLocalPosition = nullptr;
-	controller.fnSetWorldPosition = fake::SetWorldPos;
-	controller.SetInitialYawDegrees(0);
-	controller.fnSetLocalRotation = nullptr;
-	fake::rotationCalls.clear(); controller.ApplyMotion(clip, 0);
-	const auto gkWorldBefore = fake::rotationCalls[0].second;
-	controller.SetInitialYawDegrees(90);
-	fake::rotationCalls.clear(); controller.ApplyMotion(clip, 0);
-	Check(QuatNear(fake::rotationCalls[0].second, turn * gkWorldBefore),
-	      "degraded gkclip world-write path applies yaw in world coordinates");
-
-	clip.format = MotionClip::Format::kGkWorldDump;
-	controller.SetInitialYawDegrees(0);
-	fake::rotationCalls.clear(); controller.ApplyMotion(clip, 0);
-	const auto worldBefore = fake::rotationCalls[0].second;
-	controller.SetInitialYawDegrees(-90);
-	fake::rotationCalls.clear(); controller.ApplyMotion(clip, 0);
-	Check(QuatNear(fake::rotationCalls[0].second, Quaternion::FromEulerDegreesXYZ(0, -90, 0) * worldBefore),
-	      "world-rotation streams turn in world coordinates too");
-}
-
-static int dofRenderCalls = 0;
-static bool FakeDofRender(int value) { ++dofRenderCalls; return value == 7; }
-static void TestLiveDofControl()
-{
-	BeginTest("Live depth of field disable and restore");
-	Core core;
-	dofRenderCalls = 0;
-	Check(InvokeDofRender(false, &FakeDofRender, 7) && dofRenderCalls == 1, "normal rendering calls native pass once");
-	Check(!InvokeDofRender(true, &FakeDofRender, 7) && dofRenderCalls == 1, "experimental disable skips native pass");
-	Check(InvokeDofRender(false, &FakeDofRender, 7) && dofRenderCalls == 2, "release returns to native rendering");
-	core.camera.settings.mode = CameraMode::Track;
-	core.camera.settings.enabled = true;
-	Check(!core.ShouldDisableLiveDof(), "VMD outside Live preserves native depth of field");
-	core.liveTakeoverActive = true;
-	Check(core.ShouldDisableLiveDof(), "Live takeover with VMD disables depth of field");
-	core.camera.settings.mode = CameraMode::Follow;
-	Check(core.ShouldDisableLiveDof(), "follow camera defaults to depth of field off");
-	core.camera.settings.mode = CameraMode::Hold;
-	Check(core.ShouldDisableLiveDof(), "fixed camera defaults to depth of field off");
-	core.camera.settings.mode = CameraMode::Track;
-	core.camera.settings.enabled = false;
-	Check(core.ShouldDisableLiveDof(), "native camera defaults to depth of field off during Live takeover");
-	core.liveDepthOfFieldOverride = 0;
-	Check(!core.ShouldDisableLiveDof(), "manual selection can restore depth of field");
-}
-
-static void TestLiveSeekCommand()
-{
-	BeginTest("Live seek command ownership and gating");
-	Core core;
-	core.liveViewingConfirmed = true; core.liveOwnerToken = 42; core.liveOwnerScene = 7;
-	core.liveObservation = {true, false, 12.0f, 150.0f};
-	auto ctx = core.BuildGuiContext();
-	ctx.fnSeekLive(ctx.self, 60.0f);
-	Check(core.liveSeekPending && core.liveSeekOwner == 42 && core.liveSeekScene == 7 && core.liveSeekTime == 60,
-		"valid Live seek queues target with owner and scene");
-	core.liveSeekPending = false;
-	core.liveTakeoverActive = true;
-	ctx.fnSeekLive(ctx.self, 30.0f);
-	Check(!core.liveSeekPending, "takeover blocks Live seek");
-	core.liveTakeoverActive = false;
-	ctx.fnSeekLive(ctx.self, 150.0f);
-	Check(!core.liveSeekPending, "end-of-Live target is rejected");
-	ctx.fnSetLiveLoop(ctx.self, true);
-	Check(core.liveLoopEnabled && core.liveLoopOwner==42 && core.liveLoopScene==7,
-		"pre-end seek loop is scoped to current Live without callback suppression");
-	ctx.fnSetLiveLoopLead(ctx.self,0.5f);
-	Check(core.liveLoopLead==0.5f,"loop lead accepts half a second");
-	ctx.fnSetLiveLoopLead(ctx.self,0.1f);
-	Check(core.liveLoopLead==0.5f,"loop lead rejects unsafe narrow values");
-	ctx.fnSetLiveLoop(ctx.self, false);
-	Check(!core.liveLoopEnabled && !core.liveLoopWaiting, "disabling Live loop clears the active loop");
-	ctx.fnRecordLiveState(ctx.self);
-	Check(core.liveRecordPending && core.liveRecordOwner == 42 && core.liveRecordScene == 7,
-		"read-only Live snapshot is queued for the current scene and owner");
-	core.liveRecordPending = false; core.liveViewingConfirmed = false;
-	ctx.fnRecordLiveState(ctx.self);
-	Check(!core.liveRecordPending, "read-only snapshot rejects unconfirmed viewing context");
-	core.liveViewingConfirmed=true;core.liveObservation.paused=true;core.liveActorClockAvailable=true;
-	ctx.fnActorClockTrial(ctx.self,true);
-	Check(core.liveActorClockRequest==1&&core.liveActorClockRequestOwner==42&&core.liveActorClockRequestScene==7,
-		"actor clock trial request is scoped to current paused Live");
-	core.liveActorClockRequest=0;core.liveActorClockActive=true;
-	ctx.fnSeekLive(ctx.self,10);
-	ctx.fnSetLivePaused(ctx.self,false);
-	Check(!core.liveSeekPending&&!core.livePauseRequest,"active clock trial blocks competing seek and resume");
-	ctx.fnActorClockTrial(ctx.self,false);
-	Check(core.liveActorClockRequest==2,"clock trial can always request a scoped stop");
-	core.liveActorClockActive=false;core.liveActorClockRequest=0;core.liveActorClockFault=true;
-	ctx.fnActorClockTrial(ctx.self,true);ctx.fnSeekLive(ctx.self,10);
-	Check(!core.liveActorClockRequest&&!core.liveSeekPending,"unconfirmed recovery blocks new trials and seek");
-}
-
-static void TestLivePositionRecapture()
-{
-	BeginTest("live_position_recapture_after_confirmed_restore");
-	Core core;
-	auto& controller = core.player.controller;
-	WireControllerCallbacks(controller);
-	auto* actor = reinterpret_cast<void*>(0x451);
-	auto* actorTransform = fake::GetComponentTransform(actor);
-	auto* root = fake::GetBone(actor, 0);
-	fake::worldPos[actorTransform] = {1, 0, 2};
-	fake::worldPos[root] = {1, 1, 2};
-	fake::worldRot[actorTransform] = Quaternion::Identity();
-	const auto clip = MakeSmallClip();
-	controller.SetInitialPositionOffset({.5f, 0, -.5f});
-	controller.SetInitialYawDegrees(30);
-	controller.BindActor(actor, clip, nullptr);
-	Check(controller.currentBinding.restActorPos.x == 1, "first takeover captures first Live position");
-	core.captureSuspended = true;
-	core.captureSession = core.injectionSession;
-	core.captureRestoreReport.body = capture::RestoreState::Unconfirmed;
-	Check(!core.ReleaseRestoredLiveBinding() && !controller.bindings.empty(),
-		"unconfirmed restore retains the original binding");
-	core.captureRestoreReport.body = capture::RestoreState::Confirmed;
-	Check(core.ReleaseRestoredLiveBinding() && controller.bindings.empty(),
-		"confirmed restore releases the old binding");
-	fake::worldPos[actorTransform] = {8, 0, 9};
-	fake::worldPos[root] = {8, 1, 9};
-	controller.BindActor(actor, clip, nullptr);
-	Check(controller.currentBinding.restActorPos.x == 8 && controller.currentBinding.restActorPos.z == 9,
-		"next takeover captures the later Live position");
-	Check(controller.initialPositionOffset.x == .5f && controller.initialPositionOffset.z == -.5f &&
-		controller.initialYawDegrees == 30, "manual placement and rotation survive recapture");
 }
 
 static void TestInitialPosition()
@@ -2841,20 +2844,6 @@ static void TestInitialPosition()
 	controller.ApplyMotion(clip, 0);
 	Check(near(fake::worldPos[binding.rootTransform], groundBefore),
 	      "all-axis reset restores default playback placement");
-	clip.root_positions[0] = {2.0f, .3f, -4.0f};
-	clip.root_positions[1] = {2.4f, .5f, -3.2f};
-	controller.rebaseLiveMotionStart = true;
-	controller.ApplyMotion(clip, 0);
-	const auto liveStart = fake::worldPos[binding.rootTransform];
-	Check(near(liveStart - groundBefore, binding.restActorRot.Rotate({0, .3f, 0})),
-	      "Live rebases horizontal start without changing vertical motion");
-	controller.ApplyMotion(clip, 1.0f / clip.fps);
-	Check(near(fake::worldPos[binding.rootTransform] - liveStart,
-	           binding.restActorRot.Rotate({.4f, .2f, .8f})), "Live retains authored motion travel");
-	controller.rebaseLiveMotionStart = false;
-	controller.ApplyMotion(clip, 0);
-	Check(near(fake::worldPos[binding.rootTransform] - liveStart, binding.restActorRot.Rotate({2,0,-4})),
-	      "leaving Live disables the rebasing without mutating the clip");
 
 	BeginTest("initial_position_commands_and_persistence");
 	namespace fs = std::filesystem;
@@ -2865,35 +2854,24 @@ static void TestInitialPosition()
 	core.initialPositionPath = (root / "GakuMotion" / "initial_position.json").string();
 	core.QueueInitialPosition({1, 2, 3});
 	core.QueueInitialPosition(offset);
-	core.QueueInitialYaw(45.0f);
 	Check(near(core.player.controller.initialPositionOffset, {0, 0, 0}),
 	      "GUI placement command does not mutate main-thread state early");
 	core.QueueGui({Core::GuiAction::SaveInitialPosition});
 	core.ProcessPendingGuiCommands();
-	Check(near(core.player.controller.initialPositionOffset, offset) && core.player.controller.initialYawDegrees == 45,
-	      "queued placement and save use final XYZ and yaw values in order");
+	Check(near(core.player.controller.initialPositionOffset, offset),
+	      "queued placement and save use final XYZ values in order");
 	Core restarted;
 	restarted.Initialize(root.string());
-	Check(near(restarted.player.controller.initialPositionOffset, offset) && restarted.player.controller.initialYawDegrees == 45,
-	      "saved initial position and yaw load on next startup");
-    core.QueueInitialPosition({256, -256, 128});
-    core.QueueGui({Core::GuiAction::SaveInitialPosition}); core.ProcessPendingGuiCommands();
-    Check(restarted.LoadInitialPosition() && near(restarted.player.controller.initialPositionOffset, {256,-256,128}),
-          "positions beyond ten metres persist at the expanded limits");
-    core.QueueInitialPosition(offset); core.QueueGui({Core::GuiAction::SaveInitialPosition}); core.ProcessPendingGuiCommands();
+	Check(near(restarted.player.controller.initialPositionOffset, offset),
+	      "saved initial position loads on next startup");
 	WriteTextFile(core.initialPositionPath, R"({"version":1,"space":"world","offset_m":[1,"bad",2]})");
 	Check(!core.LoadInitialPosition() && near(core.player.controller.initialPositionOffset, offset),
 	      "invalid saved XYZ leaves valid runtime placement intact");
 	core.QueueInitialPosition({0, 0, 0});
-	core.QueueInitialYaw(0);
 	core.QueueGui({Core::GuiAction::SaveInitialPosition});
 	core.ProcessPendingGuiCommands();
-	Check(restarted.LoadInitialPosition() && near(restarted.player.controller.initialPositionOffset, {0, 0, 0}) &&
-	      restarted.player.controller.initialYawDegrees == 0,
-	      "saved position and yaw reset persists across restart");
-	WriteTextFile(core.initialPositionPath, R"({"version":1,"space":"world","offset_m":[1,2,3]})");
-	Check(restarted.LoadInitialPosition() && near(restarted.player.controller.initialPositionOffset, {1, 2, 3}) &&
-	      restarted.player.controller.initialYawDegrees == 0, "legacy position files load with zero yaw");
+	Check(restarted.LoadInitialPosition() && near(restarted.player.controller.initialPositionOffset, {0, 0, 0}),
+	      "saved three-axis reset persists across restart");
 	core.player.controller.facialWeights = {0.8f, 0.9f, 0.7f, 0.5f};
 	core.QueueGui({Core::GuiAction::SaveFacialWeights});
 	core.ProcessPendingGuiCommands();
@@ -2977,9 +2955,14 @@ static void TestOrderedPlaybackCommands()
 #include "test_runtime_mouth_source.hpp"
 #include "test_rinha_facial_fit.hpp"
 #include "test_scene_actor_selection.hpp"
+#include "test_sole_contact.hpp"
+#include "test_sole_ik.hpp"
+#include "test_actor_roster.hpp"
 #include "test_waist_support.hpp"
 #include "test_waist_support_core.hpp"
 #include "test_waist_support_integration.hpp"
+#include "test_scene_nodes.hpp"
+#include "test_stage_interop.hpp"
 
 static void TestInjectionRuntimeBoundary()
 {
@@ -3036,180 +3019,629 @@ static void TestInjectionRuntimeBoundary()
 		"leaving the allowed page restores native ownership and drops commands");
 }
 
-#include "../src/GkLiveGraphExperiment.hpp"
-#include "../src/GkLiveProbeSummary.hpp"
-namespace graph_contract_test
-{
- struct Mock { int snapshots{}, evaluations{}, restores{}; bool evalOk{true}, restoreOk{true}; };
- static bool Snapshot(void* p, const live_graph_experiment::Evidence&) { ++static_cast<Mock*>(p)->snapshots; return true; }
- static bool Evaluate(void* p, const live_graph_experiment::Evidence&, float) { auto& m=*static_cast<Mock*>(p); ++m.evaluations; return m.evalOk; }
- static bool Restore(void* p, const live_graph_experiment::Evidence&) { auto& m=*static_cast<Mock*>(p); ++m.restores; return m.restoreOk; }
-}
-static void TestLiveGraphExperimentContract()
-{
- using namespace live_graph_experiment;
- using namespace graph_contract_test;
- BeginTest("live_graph_experiment_lifecycle_contract");
- Mock mock;
- Session session({&mock, Snapshot, Evaluate, Restore});
- Evidence e{1,2,3,4,true,true,true,false};
- Check(!session.Start(e) && mock.snapshots == 0, "unrestorable physics prevents graph mutation");
- Check(!session.Step(e, 1, .016f) && session.Stop(e) && mock.evaluations == 0 && mock.restores == 0,
-     "incomplete evidence invokes no evaluate or restore adapter");
- e.physicsRestorable = true;
- e.graphExclusive = false;
- Check(!session.Start(e) && mock.snapshots == 0, "nonexclusive graph cannot capture a snapshot");
- e.graphExclusive = true;
- Check(session.Start(e) && mock.snapshots == 1, "verified exclusive graph is snapshotted before activation");
- Check(session.Step(e, 1, .016f) && mock.evaluations == 1, "one controlled graph evaluation");
- Check(!session.Step(e, 1, .016f) && !session.Step(e, 2, .1f) && mock.evaluations == 1,
-     "duplicate frame and unsafe delta cannot evaluate");
- Evidence other = e; other.actor = 42;
- Check(!session.Step(other, 2, .016f) && session.Current() == State::RestorePending,
-     "owner mismatch stops new evaluations");
- Check(!session.Stop(other) && mock.restores == 0, "foreign identity cannot be restored");
- Evidence otherGraph = e; otherGraph.graph = 99;
- Check(!session.Stop(otherGraph) && mock.restores == 0, "another graph cannot receive the snapshot");
- mock.restoreOk = false;
- Check(!session.Stop(e) && session.Current() == State::RestorePending, "failed restore retains recovery state");
- mock.restoreOk = true;
- Check(session.Stop(e) && session.Current() == State::Off, "confirmed restore releases the session");
- Check(session.Start(e), "a restored session can restart");
- mock.evalOk = false;
- Check(!session.Step(e, 3, .016f) && session.Current() == State::RestorePending,
-     "evaluation failure blocks future steps until restoration");
- Check(session.Stop(e), "restore after evaluation failure");
-}
-static void TestPhysicsMonitorState()
-{
- BeginTest("physics_monitor_truthful_status");
- PhysicsMonitor m;
- Check(ClassifyPhysicsMonitor(m, false) == PhysicsMonitorState::NoSample, "no sample is not success");
- m.observed = true; m.requested = 2; m.actual = 0;
- Check(ClassifyPhysicsMonitor(m, false) == PhysicsMonitorState::Stale, "old data is not shown as live");
- Check(ClassifyPhysicsMonitor(m, true) == PhysicsMonitorState::Waiting, "unconfirmed native request is waiting");
- m.actual = 2;
- Check(ClassifyPhysicsMonitor(m, true) == PhysicsMonitorState::Native, "confirmed native backend is shown as native");
- m.fault = true;
- Check(ClassifyPhysicsMonitor(m, true) == PhysicsMonitorState::Fault, "fault takes priority over old success");
- m.fault = false; m.publishResult = -4;
- Check(ClassifyPhysicsMonitor(m, true) == PhysicsMonitorState::Fault, "rejected publish is a fault");
- m.requested = 0; m.actual = 0;
- Check(ClassifyPhysicsMonitor(m, true) == PhysicsMonitorState::Off, "old native error does not label off as fault");
-}
-static void TestLiveProbeSummary()
-{
- BeginTest("native_live_probe_summary");
- jsonlite::Value root; std::string error;
- Check(jsonlite::ParseText(R"({"profile":"gakumas-burst-20261008-windows-x64","traces":[{"caller_rva":"0xcc9c8","calls":42,"delta_min":0,"delta_max":0.02},{"caller_rva":"0xce36b","calls":88,"delta_min":0,"delta_max":1}]})", root, error), "valid synthetic trace parses");
- auto summary = ParseLiveProbeSummary(root);
- Check(summary.valid && summary.swingCalls == 42 && std::fabs(summary.maxDt - .02f) < .00001f,
-     "only known Swing caller contributes to summary");
- Check(jsonlite::ParseText(R"({"profile":"unknown","traces":[{"caller_rva":"0xcc9c8","calls":42,"delta_min":0,"delta_max":1}]})", root, error) && !ParseLiveProbeSummary(root).valid,
-     "unknown profile cannot be claimed as Swing");
- Check(jsonlite::ParseText(R"({"profile":"gakumas-burst-20261008-windows-x64","traces":[{"caller_rva":"0xcc9c8","calls":-1,"delta_min":0,"delta_max":1}]})", root, error) && !ParseLiveProbeSummary(root).valid,
-     "invalid counts are rejected");
-}
-
 #include "test_playback_timing.hpp"
+#include "test_offline_capture.hpp"
 #include "test_track_timing.hpp"
 #include "test_actorless_library.hpp"
-#include "test_forearm_aux_getcha.hpp"
-#include "test_source_matched_ground.hpp"
-#include "test_sole_ik.hpp"
-#include "test_sole_contact.hpp"
+#include "test_control_api.hpp"
+#include "test_control_v1.hpp"
+#include "test_ensemble_settings.hpp"
+#include "test_stage_studio_settings.hpp"
+#include "test_ensemble_runtime.hpp"
+#ifdef _WIN32
+#include "test_burst_bridge_multi_client.hpp"
+#endif
+#include "test_ensemble_placement.hpp"
+#include "test_photography_ensemble_probe.hpp"
+#include "test_portrait_cache.hpp"
+#include "test_autotools_adapter.hpp"
 
-#include "GkRecordingPose.inl"
-static void TestRecordingHandshake()
+struct Slot2MouthReaderCapture
 {
- BeginTest("recording step waits for rendered pose and restores paused position");
- ResetRecording();
- Core c;
- c.player.clip = MakeSmallClip();
- c.player.state = PlaybackState::Paused;
- c.player.currentTime = .01f;
- c.player.controller.SetTargetActor(&c);
- auto& b = c.player.controller.bindings[&c];
- b.bindPoseCaptured = true; b.boundBoneCount = 1;
- recording.active = true; recording.generation = c.loadedMotionGeneration;
- recording.lease = 7; recording.numerator = 60000; recording.denominator = 1001;
- recording.duration = .03;
- float dt = 1;
- Check(PrepareRecordingPose(c,true,dt) && dt == 0 && c.player.currentTime == 0, "initial frame at requested time");
- FinishRecordingPose(c);
- auto serial = evaluatedRecordingSerial;
- Check(recording.waiting && !ConfirmRecordingFrame(8,serial) && !ConfirmRecordingFrame(7,serial-1), "reject wrong owner and stale frame");
- Check(PrepareRecordingPose(c,true,dt) && dt == 0 && c.player.currentTime == 0, "no advance before render");
- Check(ConfirmRecordingFrame(7,serial) && !ConfirmRecordingFrame(7,serial), "one receipt per evaluated frame");
- Check(PrepareRecordingPose(c,true,dt) && Near(dt,1001.f/60000) && Near(c.player.currentTime,dt), "rational step");
- FinishRecordingPose(c);
- Check(ConfirmRecordingFrame(7,evaluatedRecordingSerial) && !recording.active, "stop before past-end frame");
- Check(!PrepareRecordingPose(c,true,dt) && c.player.state == PlaybackState::Paused && Near(c.player.currentTime,.01f),
-       "restore original paused position");
- ResetRecording();
+	static inline float lastSourceFps = 0.0f;
+	static inline int calls = 0;
+	static inline std::string lastSourcePath;
+	static int32_t __cdecl MockRead(const char* sourceUtf8, float sourceFps, float /*clipFps*/,
+		int32_t frames, float* outputFrameMajor, int32_t outputFloats)
+	{
+		++calls;
+		lastSourceFps = sourceFps;
+		lastSourcePath = sourceUtf8 ? sourceUtf8 : "";
+		if (!outputFrameMajor || outputFloats < frames * static_cast<int32_t>(mouth_source::Names.size()))
+			return 2;
+		std::fill_n(outputFrameMajor, static_cast<size_t>(frames) * mouth_source::Names.size(), 0.0f);
+		for (int32_t f = 0; f < frames; ++f)
+		{
+			outputFrameMajor[static_cast<size_t>(f) * mouth_source::Names.size() + 8] = 0.5f;
+			outputFrameMajor[static_cast<size_t>(f) * mouth_source::Names.size() + 10] = 0.25f;
+		}
+		return 0;
+	}
+};
+
+static void TestGroupSongLibrary()
+{
+	BeginTest("group_song_library_and_slot_player");
+	namespace fs = std::filesystem;
+	const fs::path root = fs::temp_directory_path() / "gkmotion_group_song_test";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+
+	auto writeClipFrames = [](const fs::path& path, uint32_t frames, float fps, bool withFacial) {
+		fs::create_directories(path.parent_path());
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		auto put = [&](auto v) { out.write(reinterpret_cast<const char*>(&v), sizeof(v)); };
+		out.write("GKCLIPCL", 8);
+		put(uint32_t{4});
+		put(fps);
+		put(frames);
+		put(static_cast<float>(frames) / fps);
+		put(uint32_t{1});
+		put(0.083f);
+		put(uint16_t{0});
+		put(uint8_t{4});
+		put(uint8_t{0});
+		out.write("Hips", 4);
+		for (uint32_t f = 0; f < frames; ++f)
+		{
+			put(Vector3{});
+			put(Quaternion::Identity());
+		}
+		put(uint8_t{0}); // hasCamera
+		if (withFacial)
+		{
+			put(uint32_t{1});
+			put(uint16_t{2});
+			out.write("aa", 2);
+			for (uint32_t f = 0; f < frames; ++f) put(0.0f);
+		}
+		else
+		{
+			put(uint32_t{0});
+		}
+	};
+
+	// 1. Legacy solo song (no is_group in info.json)
+	const fs::path soloDir = root / "solo_song";
+	writeClipFrames(soloDir / "motion.gkclip", 10, 30.0f, false);
+	WriteTextFile(soloDir / "info.json", R"({"title":"Solo","fps":30,"total_frames":10,"duration_seconds":0.3333,"bone_count":1})");
+
+	// 2. 3-slot group song
+	const fs::path grpDir = root / "group_song";
+	writeClipFrames(grpDir / "motion.gkclip", 10, 30.0f, false);
+	writeClipFrames(grpDir / "positions" / "slot_2" / "motion.gkclip", 25, 60.0f, true);
+	writeClipFrames(grpDir / "positions" / "slot_3" / "motion.gkclip", 15, 30.0f, false);
+	WriteTextFile(grpDir / "positions" / "slot_2" / "bone_overrides.json", R"({"overrides":[]})");
+	WriteTextFile(grpDir / "positions" / "slot_2" / "root_height_calibration.json", R"({"enabled":false})");
+	WriteTextFile(grpDir / "song.wav", "RIFF0000WAVE");
+	WriteTextFile(grpDir / "info.json", R"({
+  "title": "Group Three",
+  "fps": 30,
+  "total_frames": 25,
+  "duration_seconds": 0.5,
+  "bone_count": 1,
+  "is_group": true,
+  "position_count": 3,
+  "custom_note": "keep_me",
+  "positions": [
+    {"slot": 1, "x": 0, "y": 0, "z": 0, "yaw_degrees": 0, "has_motion": true, "has_facial": false, "source_vmd": "s1.vmd", "source_vmd_sha256": "aaa", "source_fps": 30, "frames": 10, "bones": 1},
+    {"slot": 2, "x": -1.5, "y": 0.25, "z": 2, "yaw_degrees": 45, "has_motion": true, "has_facial": true, "source_vmd": "s2.vmd", "source_vmd_sha256": "bbb", "source_fps": 60, "frames": 25, "bones": 1},
+    {"slot": 3, "x": 1.5, "y": 0, "z": -1, "yaw_degrees": -30, "has_motion": true, "has_facial": false, "source_vmd": "s3.vmd", "source_vmd_sha256": "ccc", "source_fps": 30, "frames": 15, "bones": 1}
+  ]
+})");
+
+	// 3. Group song without info.json (fallback discovery from positions/slot_2/)
+	const fs::path noInfoDir = root / "no_info_group";
+	writeClipFrames(noInfoDir / "motion.gkclip", 8, 24.0f, false);
+	writeClipFrames(noInfoDir / "positions" / "slot_2" / "motion.gkclip", 12, 60.0f, false);
+
+	// 4. Group song with corrupt slot_2 clip -> partial warning, no crash
+	const fs::path badSlotDir = root / "bad_slot_group";
+	writeClipFrames(badSlotDir / "motion.gkclip", 8, 30.0f, false);
+	WriteTextFile(badSlotDir / "positions" / "slot_2" / "motion.gkclip", "CORRUPT");
+
+	const auto scan = ScanMotionLibraryDetailed(MotionPathToUtf8(root));
+	Check(scan.Succeeded() && scan.status == MotionLibraryScanStatus::Partial && scan.motions.size() == 4,
+	      "group scan collects all 4 tracks with partial warning for corrupt slot_2");
+	const int soloIdx = FindMotionKeyIndex(scan.motions, "solo_song");
+	const int grpIdx = FindMotionKeyIndex(scan.motions, "group_song");
+	const int noInfoIdx = FindMotionKeyIndex(scan.motions, "no_info_group");
+	const int badIdx = FindMotionKeyIndex(scan.motions, "bad_slot_group");
+	Check(soloIdx >= 0 && !scan.motions[soloIdx].isGroup && scan.motions[soloIdx].positionCount == 1 &&
+	      scan.motions[soloIdx].positions.size() == 1, "solo song defaults to 1-slot non-group");
+	Check(grpIdx >= 0 && scan.motions[grpIdx].isGroup && scan.motions[grpIdx].positionCount == 3 &&
+	      scan.motions[grpIdx].positions.size() == 3, "3-slot group song detected");
+	if (grpIdx >= 0 && scan.motions[grpIdx].positions.size() == 3)
+	{
+		const auto& g = scan.motions[grpIdx];
+		Check(Near(g.fps, 30.0f), "slot 2 probe does not clobber slot 1 fps");
+		Check(g.positions[0].slot == 1 && g.positions[0].hasMotion && !g.positions[0].hasOverrides, "slot 1 position entry");
+		Check(g.positions[1].slot == 2 && g.positions[1].hasMotion && g.positions[1].hasOverrides &&
+		      Near(g.positions[1].x, -1.5f) && Near(g.positions[1].yawDegrees, 45.0f), "slot 2 position entry");
+		Check(g.positions[2].slot == 3 && g.positions[2].hasMotion && !g.positions[2].hasOverrides &&
+		      Near(g.positions[2].x, 1.5f) && Near(g.positions[2].yawDegrees, -30.0f), "slot 3 position entry");
+		Check(g.SlotDirectory(2) == ResolveMotionSlotDirectory(g.dir, 2), "SlotDirectory matches ResolveMotionSlotDirectory");
+	}
+	Check(noInfoIdx >= 0 && scan.motions[noInfoIdx].isGroup && scan.motions[noInfoIdx].positionCount == 2,
+	      "missing info.json still discovers positions/slot_2");
+	if (noInfoIdx >= 0 && scan.motions[noInfoIdx].positions.size() == 2)
+	{
+		Check(Near(scan.motions[noInfoIdx].fps, 24.0f) && Near(scan.motions[noInfoIdx].positions[0].sourceFps, 24.0f),
+		      "missing info.json keeps slot 1 fps (24.0)");
+		Check(Near(scan.motions[noInfoIdx].positions[1].sourceFps, 60.0f),
+		      "missing info.json uses slot_2 clip fps (60.0) for positions[1].sourceFps");
+	}
+	Check(badIdx >= 0 && scan.motions[badIdx].isGroup && scan.motions[badIdx].positions.size() == 2 &&
+	      !scan.motions[badIdx].positions[1].hasMotion, "corrupt slot_2 marks hasMotion=false without crash");
+
+	// Zero-rebake placement update helper
+	std::string updateErr;
+	Check(UpdateTrackInfoJsonPositionPlacement(grpDir, 2, -2.25f, 0.5f, 1.75f, 60.0f, updateErr),
+	      "UpdateTrackInfoJsonPositionPlacement succeeds: " + updateErr);
+	Check(!UpdateTrackInfoJsonPositionPlacement(grpDir, 99, 0.0f, 0.0f, 0.0f, 0.0f, updateErr),
+	      "UpdateTrackInfoJsonPositionPlacement rejects missing slot");
+	Check(!UpdateTrackInfoJsonPositionPlacement(grpDir, 2, std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, 0.0f, updateErr),
+	      "UpdateTrackInfoJsonPositionPlacement rejects NaN");
+	{
+		jsonlite::Value updatedInfo;
+		std::string parseErr;
+		Check(jsonlite::ParseFile(MotionPathToUtf8(grpDir / "info.json"), updatedInfo, parseErr), "updated info.json parses");
+		Check(updatedInfo.StringPath("custom_note", "") == "keep_me", "placement update preserves custom keys");
+		const auto scan2 = ScanMotionLibraryDetailed(MotionPathToUtf8(root));
+		const int gi = FindMotionKeyIndex(scan2.motions, "group_song");
+		Check(gi >= 0 && scan2.motions[gi].positions.size() == 3 &&
+		      Near(scan2.motions[gi].positions[1].x, -2.25f) &&
+		      Near(scan2.motions[gi].positions[1].yawDegrees, 60.0f) &&
+		      scan2.motions[gi].positions[1].sourceVmdSha256 == "bbb",
+		      "placement update persists cleanly without altering source_vmd_sha256");
+	}
+
+	// Reassign only the secondary actor while the master timeline stays paused.
+	if (grpIdx>=0 && soloIdx>=0)
+	{
+		auto instance=std::make_unique<Core>();
+		auto& c=*instance;
+		int a{}, b{};
+		c.PublishSceneActors({{&a,1,"hski","A"},{&b,2,"ttmr","B"}});
+		c.motions=scan.motions;
+		c.currentMotionIndex=grpIdx;
+		c.loadedMotionKey="group_song";
+		c.player.controller.SetTargetActor(&a);
+		c.player.currentTime=0.1f;
+		c.player.state=PlaybackState::Paused;
+		const auto token=c.sceneActorRegistry.Find(&b)->token;
+		c.RebuildFormationForTrack(&c.motions[grpIdx]);
+		Check(c.formationTracks.size()==1 && c.PlayerForActor(&a) && !c.PlayerForActor(&b),
+			"only slot one is bound by default even for group tracks");
+		auto cameraFrame = [&](void* actor, bool first, uint64_t frame) {
+            c.OnLateUpdate(actor,nullptr,nullptr,0.f,first,0.f,frame);
+            return c.formationCameraTicked;
+        };
+        Check(cameraFrame(&a,true,41),"solo camera does not wait for an unbound second actor");
+        c.SetPerformanceOption("armSlot",1);
+        c.SetPerformanceOption("axis",25);
+        Check(c.config.forearmSlots.size()==2 && c.config.forearmSlots[0].degrees==0 &&
+            c.config.forearmSlots[1].degrees==25,"forearm calibration scoped to slot");
+        c.SetPerformanceOption("armReset",1);
+        Check(c.config.forearmSlots[1].degrees==45,"legacy forearm reset");
+        Check(!c.SetSlotSource(1,0), "cannot reuse primary for secondary");
+		const auto& positions = c.motions[grpIdx].positions;
+		Check(c.SetSlotOffset(0,{2,1,3},positions[0].yawDegrees + 90) &&
+			c.ApplySecondaryTrack(1,"",false) && c.HasMotionBinding(token) &&
+			c.PlayerForActor(&b)->currentMotionSlot==2 &&
+			Near(c.formation.slots[1].offset.x,2 + positions[1].z - positions[0].z) &&
+			Near(c.formation.slots[1].offset.z,3 - positions[1].x + positions[0].x),
+			"one click binds the embedded second track and rotates around the master");
+		Check(c.SetSlotOffset(1,{4,0,0},0) && c.ApplySecondaryTrack(1,"",false) &&
+			Near(c.formation.slots[1].offset.x,4), "selection preserves manual placement");
+		Check(c.ApplySecondaryTrack(1,"",true) && Near(c.formation.slots[1].offset.x,2 + positions[1].z - positions[0].z),
+			"explicit alignment restores the original formation");
+		Check(c.formation.active && c.BindPanelTrack(token,{"solo_song",0.25f,false}),
+			"panel attaches a different library motion");
+		Check(!cameraFrame(&a,true,42) && cameraFrame(&b,false,42),
+            "camera waits for both explicitly bound actors");
+        auto* secondary=c.PlayerForActor(&b);
+		Check(secondary && secondary->currentMotionDir==scan.motions[soloIdx].dir &&
+			Near(secondary->timing.motion.offsetSeconds,0.25f) &&
+			Near(secondary->timing.facial.offsetSeconds,0.25f), "per-actor body and facial delay");
+		Check(!c.BindPanelTrack(token,{"missing",0,false}) && c.PlayerForActor(&b)==secondary,
+			"unknown motion does not replace the current track");
+		const auto primary=c.sceneActorRegistry.Find(&a)->token;
+		Check(!c.BindPanelTrack(primary,{"solo_song",0,false}),"a solo motion cannot be repeated across actors");
+		Check(c.BindPanelTrack(primary,{}), "restore master slot");
+		Check(!c.BindPanelTrack(primary,{"",0,true}), "cannot release the clock owner");
+		Check(c.BindPanelTrack(token,{"",0,true}) && !c.PlayerForActor(&b), "detach secondary actor");
+		Check(cameraFrame(&a,true,43),"camera resumes immediately after secondary detach");
+        Check(c.SetSlotOffset(1,{7,0,0},0) && c.ApplySecondaryTrack(1,"solo_song",false,true) &&
+            Near(c.formation.slots[1].offset.x,2 + positions[1].z - positions[0].z) &&
+            !c.trackChoices.at(token).placement.token,
+            "auto-assigned standalone clip takes the song position before VMD fallback");
+        Check(c.BindPanelTrack(token,{"",0,true}), "release auto assignment");
+        c.handoffOrigins[token].actor = &b;
+        Check(c.SetSlotOffset(1,{7,0,0},0) && c.ApplySecondaryTrack(1,"solo_song",false,true) &&
+            Near(c.formation.slots[1].offset.x,7) && !c.trackChoices.at(token).placement.token,
+            "automatic secondary binding keeps the inherited stage position");
+        Check(c.BindPanelTrack(token,{"",0,true}), "release inherited assignment");
+        c.handoffOrigins.clear();
+        const auto savedPositions = positions;
+        c.motions[grpIdx].positions.resize(1);
+        Check(c.SetSlotOffset(1,{7,0,0},0) && c.ApplySecondaryTrack(1,"solo_song",false,true) &&
+            Near(c.formation.slots[1].offset.x,7) && c.trackChoices.at(token).placement.token==token,
+            "missing formation point preserves placement until original VMD is available");
+        Check(c.SetSlotOffset(1,{8,0,0},0) && !c.trackChoices.at(token).placement.token,
+            "manual move cancels deferred alignment");
+        c.motions[grpIdx].positions=savedPositions;
+        Check(c.BindPanelTrack(token,{"",0,true}), "release deferred assignment");
+        Check(c.BindPanelTrack(token,{"",-0.1f,false}) && c.PlayerForActor(&b) &&
+			Near(c.player.currentTime,0.1f) && c.player.state==PlaybackState::Paused,
+			"rejoin without changing master transport");
+		Check(c.PlayerForActor(&b)->currentMotionSlot==2,"manual group binding loads position two");
+		c.loadedMotionKey="solo_song";
+		c.currentMotionIndex=soloIdx;
+		c.RebuildFormationForTrack(&c.motions[soloIdx]);
+		Check(!c.PlayerForActor(&b) && !c.BindPanelTrack(token,{}) && !c.PlayerForActor(&b),
+			"switching to solo clears secondary and never duplicates master");
+		c.CheckTrackSession();
+		Check(c.trackChoices.empty(), "song change clears panel assignments");
+		Check(c.BindPanelTrack(primary,{"group_song",0.25f,false}) &&
+			c.loadedMotionKey=="group_song" && c.currentMotionIndex==grpIdx &&
+			c.player.currentMotionDir==c.motions[grpIdx].dir && c.PlayerForActor(&a) &&
+			Near(c.PlayerForActor(&a)->timing.motion.offsetSeconds,0.25f) &&
+			c.player.state==PlaybackState::Paused && !c.PlayerForActor(&b),
+			"primary binding switches master playback without auto-binding secondary");
+		c.StopPerformance();
+		Check(!c.BindEditorTrack(token,{"missing",0,false}) && c.player.state==PlaybackState::Stopped,
+			"invalid choice does not resume after unload");
+		Check(c.BindEditorTrack(token,{"solo_song",0,false}) && c.player.state==PlaybackState::Preview &&
+			c.PlayerForActor(&b) && c.PlayerForActor(&b)->state==PlaybackState::Preview,
+			"explicit editor binding after stop restores silent preview");
+	}
+
+	// Concurrent UpdateTrackInfoJsonPositionPlacement stress (4 threads x 25 iterations = 100 updates)
+	{
+		std::atomic<int> failures{0};
+		std::vector<std::thread> workers;
+		for (int t = 0; t < 4; ++t)
+		{
+			workers.emplace_back([&, t] {
+				for (int iter = 0; iter < 25; ++iter)
+				{
+					std::string err;
+					const int slot = (iter % 2 == 0) ? 2 : 3;
+					const float x = static_cast<float>(t * 10 + iter) * 0.1f;
+					const float yaw = static_cast<float>((t + iter) % 180) - 90.0f;
+					if (!UpdateTrackInfoJsonPositionPlacement(grpDir, slot, x, 0.25f, -0.5f, yaw, err))
+					{
+						failures.fetch_add(1, std::memory_order_relaxed);
+					}
+				}
+			});
+		}
+		for (auto& w : workers) w.join();
+		Check(failures.load() == 0, "concurrent UpdateTrackInfoJsonPositionPlacement has zero failures");
+		jsonlite::Value afterConcurrentInfo;
+		std::string parseErr;
+		Check(jsonlite::ParseFile(MotionPathToUtf8(grpDir / "info.json"), afterConcurrentInfo, parseErr) &&
+		      afterConcurrentInfo.IsObject(),
+		      "info.json remains valid JSON after 100 concurrent placement updates: " + parseErr);
+	}
+
+	// Concurrent reader-writer stress: 4 writers x 40 updates vs 1 ScanMotionLibraryDetailed reader
+	{
+		std::atomic<bool> go{false};
+		std::atomic<bool> stopReader{false};
+		std::atomic<int> readerScans{0};
+		std::atomic<int> readerMissing{0};
+		std::atomic<int> writerFails{0};
+		std::thread reader([&] {
+			while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+			while (!stopReader.load(std::memory_order_acquire))
+			{
+				const auto s = ScanMotionLibraryDetailed(MotionPathToUtf8(root));
+				readerScans.fetch_add(1, std::memory_order_relaxed);
+				if (FindMotionKeyIndex(s.motions, "group_song") < 0)
+				{
+					readerMissing.fetch_add(1, std::memory_order_relaxed);
+				}
+			}
+		});
+		std::vector<std::thread> writers;
+		for (int t = 0; t < 4; ++t)
+		{
+			writers.emplace_back([&, t] {
+				while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+				for (int iter = 0; iter < 40; ++iter)
+				{
+					std::string err;
+					const int slot = (iter % 2 == 0) ? 2 : 3;
+					const float x = static_cast<float>(t * 100 + iter) * 0.05f;
+					const float yaw = static_cast<float>((t * 17 + iter) % 360) - 180.0f;
+					if (!UpdateTrackInfoJsonPositionPlacement(grpDir, slot, x, 0.25f, -0.5f, yaw, err))
+					{
+						writerFails.fetch_add(1, std::memory_order_relaxed);
+					}
+				}
+			});
+		}
+		go.store(true, std::memory_order_release);
+		for (auto& w : writers) w.join();
+		stopReader.store(true, std::memory_order_release);
+		reader.join();
+		Check(writerFails.load() == 0 && readerMissing.load() == 0 && readerScans.load() > 0,
+		      "concurrent ScanMotionLibraryDetailed reader + 4x40 placement writers have zero failures");
+		jsonlite::Value afterRwInfo;
+		std::string parseErr;
+		Check(ParseTrackInfoJsonFile(grpDir / "info.json", afterRwInfo, parseErr) && afterRwInfo.IsObject(),
+		      "info.json remains valid JSON after ScanMotionLibraryDetailed reader-writer contention: " + parseErr);
+	}
+
+	// Concurrent reader-writer stress: 4 writers x 40 updates vs 1 ReadMotionFileVersion reader
+	{
+		std::atomic<bool> go{false};
+		std::atomic<bool> stopReader{false};
+		std::atomic<int> readerPolls{0};
+		std::atomic<int> writerFails{0};
+		const std::string grpUtf8ForPoll = MotionPathToUtf8(grpDir);
+		std::thread reader([&] {
+			while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+			while (!stopReader.load(std::memory_order_acquire))
+			{
+				const auto v = ReadMotionFileVersion(grpUtf8ForPoll);
+				(void)v;
+				readerPolls.fetch_add(1, std::memory_order_relaxed);
+			}
+		});
+		std::vector<std::thread> writers;
+		for (int t = 0; t < 4; ++t)
+		{
+			writers.emplace_back([&, t] {
+				while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+				for (int iter = 0; iter < 40; ++iter)
+				{
+					std::string err;
+					const int slot = (iter % 2 == 0) ? 2 : 3;
+					const float x = static_cast<float>(t * 100 + iter) * 0.05f;
+					const float yaw = static_cast<float>((t * 17 + iter) % 360) - 180.0f;
+					if (!UpdateTrackInfoJsonPositionPlacement(grpDir, slot, x, 0.25f, -0.5f, yaw, err))
+					{
+						writerFails.fetch_add(1, std::memory_order_relaxed);
+					}
+				}
+			});
+		}
+		go.store(true, std::memory_order_release);
+		for (auto& w : writers) w.join();
+		stopReader.store(true, std::memory_order_release);
+		reader.join();
+		Check(writerFails.load() == 0 && readerPolls.load() > 0,
+		      "concurrent ReadMotionFileVersion reader + 4x40 placement writers have zero failures");
+		jsonlite::Value afterWatcherRwInfo;
+		std::string parseErr;
+		Check(ParseTrackInfoJsonFile(grpDir / "info.json", afterWatcherRwInfo, parseErr) && afterWatcherRwInfo.IsObject(),
+		      "info.json remains valid JSON after ReadMotionFileVersion reader-writer contention: " + parseErr);
+	}
+
+	// Concurrent reader-writer stress: 4 writers x 40 updates vs tight-loop & periodic jsonlite::ParseFile readers
+	{
+		const std::string infoUtf8 = MotionPathToUtf8(grpDir / "info.json");
+		auto runParseFileStress = [&](int readerCount, bool periodic1Ms, const char* label) {
+			std::atomic<bool> go{false};
+			std::atomic<bool> stopReader{false};
+			std::atomic<int> readerReads{0};
+			std::atomic<int> readerFails{0};
+			std::atomic<int> writerFails{0};
+			std::vector<std::thread> readers;
+			readers.reserve(static_cast<size_t>(readerCount));
+			for (int r = 0; r < readerCount; ++r)
+			{
+				readers.emplace_back([&] {
+					while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+					while (!stopReader.load(std::memory_order_acquire))
+					{
+						jsonlite::Value val;
+						std::string err;
+						if (jsonlite::ParseFile(infoUtf8, val, err) && val.IsObject())
+						{
+							readerReads.fetch_add(1, std::memory_order_relaxed);
+						}
+						else
+						{
+							readerFails.fetch_add(1, std::memory_order_relaxed);
+						}
+						if (periodic1Ms) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+					}
+				});
+			}
+			std::vector<std::thread> writers;
+			for (int t = 0; t < 4; ++t)
+			{
+				writers.emplace_back([&, t] {
+					while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+					for (int iter = 0; iter < 40; ++iter)
+					{
+						std::string err;
+						bool ok = false;
+						const int slot = (iter % 2 == 0) ? 2 : 3;
+						const float x = static_cast<float>(t * 100 + iter) * 0.05f;
+						const float yaw = static_cast<float>((t * 17 + iter) % 360) - 180.0f;
+						if (iter % 3 == 0)
+						{
+							ok = UpdateTrackInfoJsonPositionsPlacement(
+								grpDir,
+								{
+									TrackPositionPlacementUpdate{2, x, 0.25f, -0.5f, yaw},
+									TrackPositionPlacementUpdate{3, -x, 0.0f, 0.5f, -yaw}
+								},
+								err);
+						}
+						else if (iter % 3 == 1)
+						{
+							ok = UpdateTrackInfoJsonCover(grpDir, (iter % 2) == 0, (iter % 2) == 0 ? "cover.png" : "", err);
+						}
+						else
+						{
+							ok = UpdateTrackInfoJsonPositionPlacement(grpDir, slot, x, 0.25f, -0.5f, yaw, err);
+						}
+						if (!ok)
+						{
+							writerFails.fetch_add(1, std::memory_order_relaxed);
+						}
+					}
+				});
+			}
+			go.store(true, std::memory_order_release);
+			for (auto& w : writers) w.join();
+			stopReader.store(true, std::memory_order_release);
+			for (auto& r : readers) r.join();
+			Check(writerFails.load() == 0 && readerFails.load() == 0 && readerReads.load() > 0, label);
+			jsonlite::Value afterInfo;
+			std::string parseErr;
+			Check(ParseTrackInfoJsonFile(grpDir / "info.json", afterInfo, parseErr) && afterInfo.IsObject(),
+			      std::string("info.json remains valid JSON after ") + label + ": " + parseErr);
+		};
+		runParseFileStress(1, false, "concurrent tight-loop jsonlite::ParseFile reader + 4x40 placement writers have zero failures");
+		runParseFileStress(2, false, "1E: 2 concurrent tight-loop jsonlite::ParseFile readers + 4x40 mixed writers have zero failures");
+		runParseFileStress(1, true, "concurrent 1ms-periodic jsonlite::ParseFile reader + 4x40 placement writers have zero failures");
+	}
+
+	// File watcher: ReadMotionFileVersion preserves files[4] audio and detects per-slot edits
+	const MotionFileVersion v1 = ReadMotionFileVersion(MotionPathToUtf8(grpDir));
+	Check(v1.positionsDirExists && v1.slotFiles.size() == 2 && v1.slotFiles[0].slot == 2 && v1.slotFiles[1].slot == 3,
+	      "ReadMotionFileVersion collects sorted slotFiles");
+	WriteTextFile(grpDir / "positions" / "slot_2" / "bone_overrides.json", R"({"overrides":[{"bone":0}]})");
+	const MotionFileVersion v2 = ReadMotionFileVersion(MotionPathToUtf8(grpDir));
+	Check(v2 != v1 && v2.files[4] == v1.files[4], "ReadMotionFileVersion detects slot_2 override change while keeping files[4] audio");
+	writeClipFrames(grpDir / "positions" / "slot_2" / "motion.gkclip", 27, 60.0f, true);
+	const MotionFileVersion v3 = ReadMotionFileVersion(MotionPathToUtf8(grpDir));
+	Check(v3 != v2, "ReadMotionFileVersion detects slot_2 clip change");
+	fs::remove_all(grpDir / "positions" / "slot_3", ec);
+	const MotionFileVersion v4 = ReadMotionFileVersion(MotionPathToUtf8(grpDir));
+	Check(v4 != v3 && v4.slotFiles.size() == 1, "ReadMotionFileVersion detects slot_3 deletion");
+
+	// MotionPlayer::LoadMotionSlot
+	MotionPlayer player;
+	const std::string grpUtf8 = MotionPathToUtf8(grpDir);
+	Check(player.LoadMotionSlot(grpUtf8, 1) && player.currentMotionSlot == 1 &&
+	      player.currentMotionDir == grpUtf8 && player.CurrentSlotDirectory() == grpUtf8 &&
+	      player.clip.total_frames == 10 && player.AudioPath() == grpUtf8 + "/song.wav",
+	      "LoadMotionSlot(1) loads root clip and shared audio");
+	Check(player.LoadMotionSlot(grpUtf8, 2) && player.currentMotionSlot == 2 &&
+	      player.currentMotionDir == grpUtf8 &&
+	      player.CurrentSlotDirectory() == ResolveMotionSlotDirectory(grpUtf8, 2) &&
+	      player.clip.total_frames == 27 && player.AudioPath() == grpUtf8 + "/song.wav" &&
+	      player.SlotBoneOverridesPath() == ResolveMotionSlotDirectory(grpUtf8, 2) + "/bone_overrides.json",
+	      "LoadMotionSlot(2) loads positions/slot_2 clip while preserving track-root audio");
+
+	// 1I.2: AdoptLoadedMotionSlot(slot >= 2) preserves positions[slot - 1].source_fps for mouth_source::Restore
+	{
+		const fs::path slot2FpsDir = root / "slot2_mouth_fps_group";
+		auto writeLegacyMouthClip = [](const fs::path& path, uint32_t frames, float fps) {
+			fs::create_directories(path.parent_path());
+			std::ofstream out(path, std::ios::binary | std::ios::trunc);
+			auto put = [&](auto v) { out.write(reinterpret_cast<const char*>(&v), sizeof(v)); };
+			out.write("GKCLIPCL", 8);
+			put(uint32_t{4});
+			put(fps);
+			put(frames);
+			put(static_cast<float>(frames) / fps);
+			put(uint32_t{1});
+			put(0.083f);
+			put(uint16_t{0});
+			put(uint8_t{4});
+			put(uint8_t{0});
+			out.write("Hips", 4);
+			for (uint32_t f = 0; f < frames; ++f)
+			{
+				put(Vector3{});
+				put(Quaternion::Identity());
+			}
+			put(uint8_t{0}); // hasCamera
+			put(uint32_t{1});
+			put(uint16_t{6});
+			out.write("mmd2.a", 6);
+			for (uint32_t f = 0; f < frames; ++f) put(0.25f);
+		};
+		writeLegacyMouthClip(slot2FpsDir / "motion.gkclip", 4, 24.0f);
+		writeLegacyMouthClip(slot2FpsDir / "positions" / "slot_2" / "motion.gkclip", 4, 30.0f);
+		WriteTextFile(slot2FpsDir / "source.vmd", "stub-vmd-1");
+		WriteTextFile(slot2FpsDir / "positions" / "slot_2" / "source.vmd", "stub-vmd-2");
+		WriteTextFile(slot2FpsDir / "info.json", R"({
+  "title": "Slot2FpsGroup",
+  "fps": 30,
+  "source_fps": 24,
+  "total_frames": 4,
+  "duration_seconds": 0.1667,
+  "bone_count": 1,
+  "is_group": true,
+  "position_count": 2,
+  "positions": [
+    {"slot": 1, "x": 0, "y": 0, "z": 0, "yaw_degrees": 0, "has_motion": true, "has_facial": true, "source_fps": 24, "frames": 4, "bones": 1},
+    {"slot": 2, "x": 1, "y": 0, "z": 0, "yaw_degrees": 0, "has_motion": true, "has_facial": true, "source_fps": 60, "frames": 4, "bones": 1}
+  ]
+})");
+
+		const auto prevReader = mouth_source::reader;
+		mouth_source::reader = &Slot2MouthReaderCapture::MockRead;
+		Slot2MouthReaderCapture::calls = 0;
+		Slot2MouthReaderCapture::lastSourceFps = 0.0f;
+
+		const std::string slot2FpsUtf8 = MotionPathToUtf8(slot2FpsDir);
+		MotionPlayer slotPlayer;
+		Check(slotPlayer.LoadMotionSlot(slot2FpsUtf8, 1) && Slot2MouthReaderCapture::calls == 1 && Near(Slot2MouthReaderCapture::lastSourceFps, 24.0f),
+		      "1I.1: LoadMotionSlot(1) passes root source_fps=24 to mouth_source::Restore");
+		Check(slotPlayer.LoadMotionSlot(slot2FpsUtf8, 2) && Slot2MouthReaderCapture::calls == 2 && Near(Slot2MouthReaderCapture::lastSourceFps, 60.0f),
+		      "1I.2: LoadMotionSlot(2) passes positions[1].source_fps=60 to mouth_source::Restore");
+
+		mouth_source::reader = prevReader;
+	}
+
+	fs::remove_all(root, ec);
 }
 
-static void TestIntegratedClockAndRig()
+static void TestNativeAudioSettingsPersistence()
 {
- BeginTest("automatic clock fallback, recovery and explicit engine clock");
- MotionPlayer p;
- p.fnGetAudioTime = [](){ return 2.0f; };
- p.audioPositionIsAbsolute = true;
- p.state = PlaybackState::Playing;
- p.AdvanceClock(.1f);
- Check(p.currentTime == 2 && p.effectiveClock == performance::ClockSource::Audio, "automatic audio master");
- p.fnObserveAudio = [](){return audio::Observation{};};
- p.AdvanceClock(.1f);
- Check(Near(p.currentTime,2.1f) && p.effectiveClock == performance::ClockSource::EngineDelta, "missing playback falls back to engine");
- p.fnObserveAudio = nullptr;
- p.fnGetAudioTime = [](){ return 2.2f; };
- p.AdvanceClock(.1f);
- Check(Near(p.currentTime,2.2f) && p.effectiveClock == performance::ClockSource::Audio, "audio recovers");
- p.ConfigureRealtimeClock(false,true);
- p.AdvanceClock(.1f);
- Check(Near(p.currentTime,2.3f) && Near(float(p.lastClockDelta),.1f) && p.effectiveClock == performance::ClockSource::EngineDelta,
-       "manual engine clock ignores audio position");
- SceneRestPose pose;
- IdolBoneBinding b;
- b.actor = &p; b.rootTransform = &pose; b.boundBoneCount = 1;
- b.boneTransforms = {&p}; b.boneHids = {0};
- b.restRotations = b.restLocals = {Quaternion::Identity()};
- b.restRootPos.y = .7f;
- pose.CaptureOrReuse(b);
- b.restRootPos.y = 9;
- b.restLocals[0] = Quaternion::FromEulerDegreesXYZ(45,0,0);
- pose.CaptureOrReuse(b);
- Check(Near(b.restRootPos.y,.7f) && QuatNear(b.restLocals[0],Quaternion::Identity()), "rebind preserves clean rest pose");
- b.rootTransform = &b; b.restRootPos.y = .9f;
- pose.CaptureOrReuse(b);
- Check(Near(b.restRootPos.y,.9f), "new rig never inherits former pose");
-}
-
-static int g_motionInitCalls = 0;
-static void TestMotionInitialization()
-{
- BeginTest("motion load optional initialization once per player");
- MotionPlayer p, follower;
- p.controller.fnAnimatorRebind = [](void*) { ++g_motionInitCalls; };
- follower.controller.fnAnimatorRebind = p.controller.fnAnimatorRebind;
- g_motionInitCalls = 0;
- Check(p.RunPendingInitialization((void*)1, (void*)2) && g_motionInitCalls == 0, "default off");
- p.initializationPending = true;
- Check(!p.RunPendingInitialization((void*)1, nullptr) && p.initializationPending && g_motionInitCalls == 0, "wait for animator");
- Check(p.RunPendingInitialization((void*)1, (void*)2) && !p.initializationPending && g_motionInitCalls == 1, "run once");
- Check(p.RunPendingInitialization((void*)1, (void*)2) && g_motionInitCalls == 1, "no repeated reset");
- follower.initializationPending = true;
- Check(follower.RunPendingInitialization((void*)3, (void*)4) && g_motionInitCalls == 2, "follower independent");
+	BeginTest("native audio sound-effect mute defaults on and persists across restarts");
+	namespace fs = std::filesystem;
+	const fs::path root = fs::temp_directory_path() / "gaku_native_audio_persist";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root, ec);
+	{
+		Core core;
+		core.Initialize(root.string());
+		Check(core.guiMuteNativeSoundEffects.load(), "muteNativeSoundEffects defaults to enabled");
+		core.QueueMuteNativeSoundEffects(false);
+		core.ProcessPendingGuiCommands();
+		Check(!core.guiMuteNativeSoundEffects.load(), "queued disable updates active setting");
+	}
+	{
+		Core reloaded;
+		reloaded.Initialize(root.string());
+		Check(!reloaded.guiMuteNativeSoundEffects.load(),
+			"disabled muteNativeSoundEffects persists across Core restart");
+	}
+	fs::remove_all(root, ec);
 }
 
 int main(int argc, char** argv)
 {
  std::setvbuf(stdout, nullptr, _IONBF, 0);
- const std::string repoRoot = argc > 1 ? argv[1] : ".";
+ std::string repoRoot = ".";
+ std::string verifyOctoRoot;
+ for (int i = 1; i < argc; ++i)
+ {
+  const std::string arg = argv[i];
+  if (arg == "--verify-octo" && i + 1 < argc)
+  {
+   verifyOctoRoot = argv[++i];
+  }
+  else if (repoRoot == "." && arg.rfind("--", 0) != 0)
+  {
+   repoRoot = arg;
+  }
+ }
  TestJsonLite();
- TestIntegratedClockAndRig();
- TestRecordingHandshake();
- TestMotionInitialization();
+ TestEffects();
  TestConfigTemplate();
  TestCommandSeq();
  TestBoneOverride();
@@ -3222,38 +3654,26 @@ int main(int argc, char** argv)
  TestRuntimeMouthSource();
  TestRinhaFacialFit();
  TestSceneActorSelection();
- TestEnsembleIntegration(repoRoot);
- TestActorReleaseAndPoseApplied(repoRoot);
-#ifdef _WIN32
- TestBurstBridgeMultiClient();
- TestPausedSixActorPreReleaseAndDepartedCleanup(repoRoot);
-#endif
+ TestActorRoster();
  TestFaceAnimatorCaptureLifecycle();
  TestFaceRuntimeMetadata();
  TestNativeTalkOwnership();
  TestSecondaryPhysicsAnimatorLifecycle();
  TestSecondaryPhysicsMultiActorRestore();
  TestSecondaryPhysicsConfig();
+ TestFallbackMuteAnimatorLifecycle();
  TestOrderedPlaybackCommands();
- TestLiveDofControl();
- TestLiveSeekCommand();
- TestLiveGraphExperimentContract();
- TestPhysicsMonitorState();
- TestLiveProbeSummary();
- TestLivePositionRecapture();
  TestInitialPosition();
- TestInitialYaw();
  TestOverrideInjection();
  TestGkClipWristOverrideSpaces();
- TestWristDiagnosticIsOneShot();
- TestWristTwistRedistribution();
  TestAuxQuaternionSignInvariance();
- TestSceneBgmOnPlaybackStart();
+ TestForearmGetchaAuxRegression();
+ TestWristTwistContinuityRegression();
+ TestForearmAuxContinuityConfig();
  TestPlayerSeekSync();
- TestNativeSwingHeadSampling();
- TestLivePoseClock();
  TestPlaybackSpeedAndClock();
  TestPlaybackTiming();
+ TestOfflineCapture();
  TestTrackTimingMetadata();
  TestActorlessLibraryCommands(repoRoot);
  TestPlaylistLifecycle(repoRoot);
@@ -3265,16 +3685,249 @@ int main(int argc, char** argv)
  TestWaistSupport();
  TestWaistSupportCore();
  TestWaistSupportIntegration();
+ TestSceneNodes();
+ TestControlApi();
+ TestControlV1();
+ TestEnsembleSettings(repoRoot);
+ TestStageStudioSettings(repoRoot);
+ StageInteropHarness::Test();
+ TestEnsembleRuntime(repoRoot);
+#ifdef _WIN32
+ {
+    using namespace GakuMotion::live_physics_clock;
+    BeginTest("independent graph ownership");
+    Check(ValidEmptyTrack(1,true,true,1.f) && !ValidEmptyTrack(1,true,false,1.f) && !ValidEmptyTrack(1,true,true,0.f),"empty mixer requires a verified connection");
+    int state=1; bool destroyed=false;
+    Check(!StopBeforeDestroy([&]{return state;},[]{return false;},[&]{return destroyed=true;}) && !destroyed,"never destroy a running graph");
+    Check(StopBeforeDestroy([&]{return state;},[&]{state=0;return true;},[&]{return destroyed=true;}),"stop then destroy");
+    int mode=3; unsigned char running=0;
+    Check(AcceptSourceClock(1,0,true) && !AcceptSourceClock(1,0,false),"stopped GameTime accepts published actors only");
+    Check(AcceptSourceClock(1,1,false) && AcceptSourceClock(3,0,false),"existing playing and manual graphs");
+    Check(!AcceptSourceClock(2,0,true) && !AcceptSourceClock(3,1,true) && !AcceptSourceClock(1,-1,true),"reject unknown state");
+    Check(StillPaused(1,0,true) && !StillPaused(1,1,true) && !StillPaused(3,0,true),"yield to original graph resume or mode change");
+    Check(StillPaused(3,0,false) && !StillPaused(1,0,false),"suspended original must be manual");
+    Check(RestoreRunningGraph([&](int& m,unsigned char& p){m=mode;p=running;return true;},[&]{mode=1;return true;},[&]{running=1;return true;}),"restore borrowed clock");
+ }
+ TestBurstBridgeMultiClient();
+ EnsemblePhysicsRuntimeFixture::TestSwappingNativeSlots();
+ EnsemblePhysicsRuntimeFixture::TestSoloToEnsembleClearsLegacyBridge();
+ EnsemblePhysicsRuntimeFixture::TestPausedSixActorPreReleaseAndDepartedCleanup();
+#endif
+ TestEnsemblePlacement();
+ {
+ BeginTest("Live roster is admission scoped");
+ using namespace GakuMotion::photography_ensemble_probe;
+ Check(AdmittedLiveRoster(true,true,true,1,2),"active owner");
+ Check(!AdmittedLiveRoster(false,true,true,1,2),"no takeover");
+ Check(!AdmittedLiveRoster(true,true,false,1,2),"other presenter");
+ Check(!AdmittedLiveRoster(true,true,true,0,2),"lost scene");
+ }
+ TestPhotographyEnsembleProbe();
+ {
+ BeginTest("live takeover permission");
+ using namespace GakuMotion::injection;
+ OwnerSnapshot owner{true,1,2,true,OwnerRole::Live,false};
+ Check(PreviewContext("Live","Live",owner)==Context::Unknown,"no implicit access");
+ Check(LiveTakeoverContext(owner,1,2,true,true,true,true)==Context::Live,"confirmed session");
+ Check(LiveTakeoverContext(owner,1,3,true,true,true,true)==Context::Unknown,"scene replaced");
+ Check(LiveTakeoverContext(owner,1,2,true,true,false,true)==Context::Unknown,"running");
+ }
  TestClipGroundAnchor();
- TestExperimentalSoleIkTarget();
+ TestSourceMatchedRootY();
  TestAutomaticSoleContacts();
- TestSourceMatchedRootY(0.080f);
- TestSourceMatchedRootY(0.07795f);
- TestForearmGetchaAuxRegression();
- TestForearmAuxContinuityConfig();
+ {
+ BeginTest("Live pre-end repeat");
+ {
+    using GakuMotion::live_pre_end::StepTarget;
+    Check(Near(StepTarget(1.25f,2.f,60),1.25f+1.f/60.f), "60 fps preserves fractional position");
+    Check(Near(StepTarget(1.f,2.f,-30),1.f-1.f/30.f), "back one frame on 30 Hz grid");
+    Check(StepTarget(0.f,2.f,-60)==0 && StepTarget(2.f,2.f,60)<2.f, "clamp native endpoints");
+    Check(StepTarget(1.f,2.f,0)<0 && StepTarget(1.f,2.f,120)<0, "reject unknown time base");
+ }
+ using namespace GakuMotion::live_pre_end;
+ Loop loop;
+ Sample s{1,2,true,true,false,true,9.5f,10,1,1};
+ Check(loop.Step(s)==Action::None,"blocked");
+ s.blocked=false;
+ Check(loop.Step(s)==Action::SeekStart,"seek");
+ Check(loop.Step(s)==Action::None,"do not resend");
+ s.time=0;
+ Check(loop.Step(s)==Action::Confirmed,"readback");
+ }
+ TestExperimentalSoleIkTarget();
+ {
+ BeginTest("Attached prop visibility");
+ using namespace GakuMotion::live_actor_props;
+ Check(IsSupportedPair("Root_Microphone","Prop_Microphone(Clone)"),"matched prop");
+ Check(!IsSupportedPair("Root_Hair","Prop_Hair"),"protected mesh");
+ Check(!IsSupportedPair("Root_A","Prop_B"),"unrelated");
+ }
  TestClipSwitchKeepsActorRest();
+ {
+ BeginTest("Wrist twist transfer");
+ using namespace GakuMotion;
+ auto hand=Quaternion::FromEulerDegreesXYZ(60.f,0.f,0.f);
+ auto zero=IdolController::WristTwistShareRotation(hand,0);
+ Check(zero.x==0 && zero.w==1,"zero is neutral");
+ auto share=IdolController::WristTwistShareRotation(hand,.5f);
+ auto product=share*(share.Inverse()*hand);
+ Check(std::abs(product.x-hand.x)<1e-5f && std::abs(product.w-hand.w)<1e-5f,"hand orientation preserved");
+ Check(std::abs(share.x-.258819f)<1e-4f,"half twist");
+ }
  TestPreviewWaitsForHumanoid();
  TestSceneIsolation();
+ {
+ BeginTest("Linked folders");
+ {
+    auto instance=std::make_unique<GakuMotion::Core>();
+    auto& c=*instance;
+    const auto tmp=std::filesystem::temp_directory_path()/("gm_folder_verify_"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(tmp/"external");
+    std::filesystem::create_directories(tmp/"managed");
+    c.configRoot=GakuMotion::MotionPathToUtf8(tmp);
+    c.config.path=c.configRoot+"/control.json";
+    c.motionsRoot=c.configRoot+"/managed";
+    const auto path=GakuMotion::MotionPathToUtf8(tmp/"external");
+    std::ofstream(tmp/"folder_library.json")<<"{\"folders\":[\""<<GakuMotion::jsonlite::EscapeString(path)<<"\"]}";
+    c.config.ReadFolderList();
+    Check(c.config.motionFolders.size()==1,"legacy folders loaded once");
+    std::string why;
+    Check(!c.ChangeMotionFolder(path,true,why),"reject duplicate");
+    Check(c.ChangeMotionFolder(path,false,why),"unlink existing root");
+    c.WaitForLibraryRefresh();
+    c.config.ReadFolderList();
+    Check(c.config.motionFolders.empty() && std::filesystem::exists(tmp/"external"),"unlink persists without deletion");
+    Check(c.ChangeMotionFolder(path,true,why),"link existing directory");
+    c.WaitForLibraryRefresh();
+    c.config.motionFolders.clear(); c.config.ReadFolderList();
+    Check(c.config.motionFolders.size()==1,"folder selection persisted");
+ }
+ using namespace GakuMotion;
+ Check(FolderCacheKey("a")!=FolderCacheKey("b"),"distinct paths");
+ Check(ScanFolderMotions({}).files.empty(),"disabled by default");
+ Check(FolderIsWithin(MotionPathFromUtf8("D:/motions/clip"),"D:/motions"),"exclude managed library");
+ {
+  const auto tempRoot = std::filesystem::temp_directory_path() / "gm_linked_hardening_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tempRoot, ec);
+  std::filesystem::create_directories(tempRoot, ec);
+  Core core;
+  core.motionsRoot = MotionPathToUtf8(tempRoot);
+  core.fnStartImport = [](const MotionImportRequest&, std::string&) { return true; };
+  core.fnPollImport = [](std::string&) { return 0; };
+  core.fnStartCameraImport = [](const CameraImportRequest&, std::string&) { return true; };
+  core.fnPollCameraImport = [](std::string&) { return 0; };
+  MotionEntry ext{};
+  ext.name = "external_folder_deadbeef";
+  ext.dir = MotionPathToUtf8(tempRoot / "ext");
+  ext.externalFolder = true;
+  core.motions.push_back(ext);
+  const auto genBefore = core.libraryMutationGeneration;
+  MotionImportRequest req{};
+  req.editKey = ext.name;
+  core.StartImport(req);
+  Check(!core.importProgress.active && core.pendingImportEditKey.empty() &&
+        core.libraryMutationGeneration == genBefore &&
+        core.playlistNotice == "文件夹引用不支持此操作",
+        "StartImport rejects externalFolder before wedging importProgress");
+  CameraImportRequest creq{};
+  creq.motionKey = ext.name;
+  core.StartCameraImport(creq);
+  Check(core.cameraNotice == "文件夹引用不支持此操作" && !core.cameraImportBusy,
+        "StartCameraImport writes cameraNotice when rejecting externalFolder");
+  std::string coverThumb, coverErr;
+  Check(!core.SetTrackCover(ext.name, true, "", coverThumb, coverErr) &&
+        coverErr == "文件夹引用不支持此操作",
+        "SetTrackCover rejects externalFolder");
+  LibraryScanSnapshot snap{};
+  snap.result.status = MotionLibraryScanStatus::Complete;
+  snap.refreshedFolders = true;
+  snap.scannedFolders = core.config.motionFolders;
+  snap.folders.error = "部分文件夹无法访问";
+  MotionEntry mainEntry{};
+  mainEntry.name = "main_track";
+  mainEntry.dir = MotionPathToUtf8(tempRoot / "main_track");
+  snap.result.motions.push_back(mainEntry);
+  Check(core.ApplyLibrarySnapshot(std::move(snap)),
+        "folder scan error must not block main library refresh");
+  Check(FindPlaylistIndex(core.motions, "main_track") >= 0 &&
+        core.libraryNotice.find("部分文件夹无法访问") != std::string::npos,
+        "main library updated and folder warning preserved");
+  const auto cfgFile = tempRoot / "control.json";
+  core.config.path = MotionPathToUtf8(cfgFile);
+  WriteTextFile(cfgFile, R"({"forearm_slots":[{"wrist_share":0.25,"axis_degrees":15}]})");
+  Check(core.config.Reload(), "reload forearm_slots config");
+  Check(core.config.lastChangeLog.find("forearm_slots:0->1") != std::string::npos,
+        "forearm_slots resize logged in lastChangeLog");
+  WriteTextFile(cfgFile, R"({"forearm_slots":[{"wrist_share":0.5,"axis_degrees":15}]})");
+  LibraryScanSnapshot noVerSnap{};
+  noVerSnap.result.status = MotionLibraryScanStatus::Complete;
+  noVerSnap.refreshedFolders = true;
+  noVerSnap.scannedFolders = core.config.motionFolders;
+  noVerSnap.folders.compiled.push_back(ext);
+  Check(core.ApplyLibrarySnapshot(std::move(noVerSnap)),
+        "ApplyLibrarySnapshot handles missing version entries without throwing");
+  Check(core.config.Reload(), "reload updated forearm_slots config");
+  Check(core.config.lastChangeLog.find("forearm_slots:updated(1)") != std::string::npos,
+        "forearm_slots value change logged in lastChangeLog");
+  WriteTextFile(cfgFile, R"({"leg_rest_basis":false,"eye_pose_relative_gain":true})");
+  Check(core.config.Reload() && core.config.legRestBasis == 0 && core.config.eyePoseRelativeGain == 1,
+        "leg_rest_basis false must not disable eye_pose_relative_gain");
+  WriteTextFile(cfgFile, R"({"leg_rest_basis":true,"eye_pose_relative_gain":false})");
+  Check(core.config.Reload() && core.config.legRestBasis == 1 && core.config.eyePoseRelativeGain == 0,
+        "eye_pose_relative_gain parses independently from leg_rest_basis");
+  {
+   static std::vector<std::string> startedTitles;
+   static int pollResult = 0;
+   startedTitles.clear();
+   pollResult = 0;
+   core.fnStartImport = [](const MotionImportRequest& r, std::string&) {
+    startedTitles.push_back(r.title);
+    pollResult = 0;
+    return true;
+   };
+   core.fnPollImportProgress = nullptr;
+   core.fnPollImport = [](std::string& out) {
+    if (pollResult > 0) out = "ok";
+    return pollResult;
+   };
+   core.player.fnCanPlay = [] { return true; };
+   core.player.state = PlaybackState::Stopped;
+   core.queuedRoots = core.config.motionFolders;
+   core.folderQueue.push_back({"C:/fake/a.vmd", "folder_a", "", ""});
+   core.folderQueue.push_back({"C:/fake/b.vmd", "folder_b", "", ""});
+   core.PollLibraryRefresh();
+   Check(startedTitles.size() == 1 && startedTitles[0] == "folder_a" && core.pendingImportFromQueue,
+         "first queued VMD starts and sets pendingImportFromQueue");
+   pollResult = 1;
+   core.PollImport();
+   Check(!core.pendingImportFromQueue && core.player.state == PlaybackState::Stopped,
+         "queued import keeps player Stopped instead of entering Preview");
+   core.PollLibraryRefresh();
+   Check(startedTitles.size() == 2 && startedTitles[1] == "folder_b" && core.folderQueue.empty(),
+         "second queued VMD drains without stalling in Preview");
+   pollResult = 1;
+   core.PollImport();
+   core.fnStartImport = nullptr;
+   core.fnPollImport = nullptr;
+   core.player.fnCanPlay = nullptr;
+  }
+  std::filesystem::remove_all(tempRoot, ec);
+ }
+ }
+ TestGroupSongLibrary();
+ TestNativeAudioSettingsPersistence();
+ TestSceneActorMetadata();
+ TestPortraitCacheUnit();
+ TestAutoToolsAdapter();
+ if (!verifyOctoRoot.empty())
+ {
+  TestOfflineOctoRealCache(MotionPathFromUtf8(verifyOctoRoot), /*required=*/true);
+ }
+ else
+ {
+  TestOfflineOctoRealCache(std::filesystem::path(L"f:\\Games\\gakumas"), /*required=*/false);
+ }
  std::printf("Synthetic core: %d passed, %d failed\n", g_pass, g_fail);
  return g_fail == 0 ? 0 : 1;
 }

@@ -1,265 +1,287 @@
 import * as React from 'react'
 import {
-  RiBodyScanFill,
-  RiEmotionHappyFill,
-  RiGroup2Fill,
-  RiMapPin2Fill,
   RiRestartFill,
   RiSave3Fill,
-  RiUserFollowFill,
+  RiUserUnfollowLine,
 } from '@remixicon/react'
-import { Badge } from '@/components/ui/badge'
+
+import { Checkbox } from '@/components/ui/checkbox'
 import { Button } from '@/components/ui/button'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Slider } from '@/components/ui/slider'
+import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
-import type { FacialWeights } from '../protocol'
-import { motionStore, useMotionStore } from '../store'
+import { t } from '../i18n'
+import { ACTOR_OFFSET_LIMIT_METERS } from '../utils'
+import type { FacialWeights, StageSlotOffset } from '../protocol'
+import { motionStore, useMotionLanguage, useMotionStore } from '../store'
+import { PerformanceControls } from '../components/PerformanceControls'
+import { ActorSlotStrip } from '../components/ActorSlotStrip'
 import { BoneSection } from '../components/BoneSection'
-import { EnsembleSection } from '../components/EnsembleSection'
-import { ForkEnsembleControls, ForkPlacementFields, type ForkCommand } from '../components/ForkWorkspace'
-import { ForkAdvancedMotion } from '../components/ForkExtensions'
-import type { ForkState } from '../protocol'
+import { DragFloat } from '../components/DragFloat'
 import { Vector3Field } from '../components/NumberField'
-import { CollapsiblePropertySection, PropertyRow, PropertySection } from '../components/PropertyGroup'
+import { CollapsiblePropertySection, PropertySection } from '../components/PropertyGroup'
+import { RotaryKnobCard } from '../components/RotaryKnobCard'
 import { PendingBadge } from '../components/Unsupported'
 
-const FACIAL_SLIDERS: Array<{ key: keyof FacialWeights; label: string; hint: string }> = [
-  { key: 'overall', label: '整体', hint: '总倍率' },
-  { key: 'brow', label: '眉毛', hint: '眉峰与皱眉' },
-  { key: 'eye', label: '眼部', hint: '眨眼与眼神开合' },
-  { key: 'mouth', label: '嘴部', hint: '口型与发声形态' },
+const FACIAL_KNOBS: Array<{
+  key: keyof FacialWeights
+  labelKey: 'motion.knob.overall' | 'motion.knob.brow' | 'motion.knob.eye' | 'motion.knob.mouth'
+}> = [
+  { key: 'overall', labelKey: 'motion.knob.overall' },
+  { key: 'brow', labelKey: 'motion.knob.brow' },
+  { key: 'eye', labelKey: 'motion.knob.eye' },
+  { key: 'mouth', labelKey: 'motion.knob.mouth' },
 ]
 
-function FacialSliderRow({ facet, label, hint }: { facet: keyof FacialWeights; label: string; hint: string }) {
-  const weights = useMotionStore((state) => state.facial.weights)
-  const supported = useMotionStore((state) => state.capabilities.includes('facial.setWeights'))
-  const [draft, setDraft] = React.useState<number | null>(null)
-  const value = draft ?? weights[facet]
-  return (
-    <div className="space-y-1.5 px-3.5 py-2.5">
-      <div className="flex items-center justify-between text-xs">
-        <div className="flex items-baseline gap-2">
-          <span className="font-medium text-foreground">{label}</span>
-          <span className="text-[11px] text-muted-foreground">{hint}</span>
-        </div>
-        <span className="font-medium tabular-nums text-primary">{value.toFixed(2)} 倍</span>
-      </div>
-      <Slider
-        aria-label={`表情幅度 ${label}`}
-        min={0}
-        max={2}
-        step={0.01}
-        disabled={!supported}
-        value={[value]}
-        onValueChange={([next]) => {
-          setDraft(next)
-          motionStore.setFacialWeights({ ...weights, [facet]: next })
-        }}
-        onValueCommit={([next]) => {
-          setDraft(null)
-          motionStore.commitFacialWeights({ ...motionStore.getState().facial.weights, [facet]: next })
-        }}
-      />
-    </div>
-  )
+const reloadKey = 'gakumotion.reload.motionPanel'
+
+export function pendingMotionPanel() {
+  try {
+    const panel = window.sessionStorage.getItem(reloadKey)
+    return panel === 'tools' || panel === 'edit' ? panel : null
+  } catch {
+    return null
+  }
 }
 
-export function MotionPage({ fork, forkCommand }: { fork?: ForkState | null; forkCommand?: ForkCommand } = {}) {
-  const actors = useMotionStore((state) => state.actors)
+export function MotionPage() {
+  const lang = useMotionLanguage()
+  const formation = useMotionStore((state) => state.formation)
   const facial = useMotionStore((state) => state.facial)
-  const position = useMotionStore((state) => state.position)
-  const ensemble = useMotionStore((state) => state.ensemble)
   const boneCount = useMotionStore((state) => state.bone.overrides.length)
   const capabilities = useMotionStore((state) => state.capabilities)
   const supports = (method: string) => capabilities.includes(method)
-  const forkBound = fork?.followers.filter(follower => follower.actorToken > 0).length ?? 0
 
-  const selectedActor = actors.actors.find((actor) => actor.selected)
-  const actorLabel = actors.actors.length === 0 ? '当前场景没有可驱动角色' : actors.targetLabel || '正在识别角色'
+  const selectedSlot = formation.slots[formation.selectedSlotIndex] ?? formation.slots[0] ?? null
+  const [facialDraft, setFacialDraft] = React.useState<FacialWeights | null>(null)
+  const [offsetDraft, setOffsetDraft] = React.useState<StageSlotOffset | null>(null)
 
+  React.useLayoutEffect(() => {
+    setFacialDraft(null)
+  }, [
+    selectedSlot?.slotIndex,
+    selectedSlot?.actorToken,
+    selectedSlot?.facialWeights.overall,
+    selectedSlot?.facialWeights.brow,
+    selectedSlot?.facialWeights.eye,
+    selectedSlot?.facialWeights.mouth,
+  ])
+
+  React.useLayoutEffect(() => {
+    setOffsetDraft(null)
+  }, [
+    selectedSlot?.slotIndex,
+    selectedSlot?.actorToken,
+    selectedSlot?.offset.x,
+    selectedSlot?.offset.y,
+    selectedSlot?.offset.z,
+    selectedSlot?.offset.yawDegrees,
+  ])
+
+  const activeFacialWeights = facialDraft ?? (selectedSlot?.occupied ? selectedSlot.facialWeights : facial.weights)
+  const activeOffset: StageSlotOffset = offsetDraft ?? (selectedSlot?.offset ?? { x: 0, y: 0, z: 0, yawDegrees: 0 })
+
+  const updateOffset = (next: StageSlotOffset) => {
+    if (!selectedSlot) return
+    setOffsetDraft(next)
+    void motionStore.setFormationSlotOffset(selectedSlot.slotIndex, next)
+  }
+
+  const hasTools = supports('performance.get') && supports('performance.control')
+  const [advanced,setAdvanced] = React.useState<HTMLDivElement | null>(null)
+  const [tracks,setTracks] = React.useState<HTMLDivElement | null>(null)
+  const actorLabel = selectedSlot?.occupied ? (selectedSlot.slotIndex+1)+' 号位 · '+(selectedSlot.displayName || selectedSlot.shortName) : ''
   return (
-    <div className="mx-auto max-w-5xl space-y-4" data-testid="motion-page">
-      {!ensemble.active && (
-        <div className="grid items-start gap-4 lg:grid-cols-2">
-          {/* Drive Actor & Stage Position */}
-          <PropertySection
-            title={
-              <span className="inline-flex items-center gap-1.5">
-                <RiUserFollowFill className="size-3.5 text-primary" />
-                <span>驱动角色与初始站位</span>
-              </span>
-            }
-            description="选择当前演出绑定的摄影角色，并调整世界坐标初始偏移"
-            badge={!supports('actors.selectTarget') ? <PendingBadge /> : undefined}
-          >
-            <PropertyRow label="驱动角色" description="表情随驱动角色自动适配">
-              <Select
-                value={selectedActor ? String(selectedActor.token) : undefined}
-                disabled={actors.actors.length === 0 || !supports('actors.selectTarget')}
-                onValueChange={(value) => void motionStore.selectActor(Number(value))}
-              >
-                <SelectTrigger className="h-8 w-[190px] text-xs" aria-label="驱动角色">
-                  <SelectValue placeholder={actorLabel} />
-                </SelectTrigger>
-                <SelectContent>
-                  {actors.actors.map((actor) => (
-                    <SelectItem key={actor.token} value={String(actor.token)}>
-                      {actor.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <span className="rounded-[4px] border border-border bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground">
-                当前绑定：{actors.boundLabel || '尚未绑定'}
-              </span>
-            </PropertyRow>
+    <div className="action-workspace" data-testid="motion-page" data-motion-panel="edit">
+      <h1 className="text-title font-semibold">动作编辑</h1>
+      <div className="action-main" data-gm-group="edit">
+        {/* Top: Interactive Actor & Stage Slot Strip */}
+        <PropertySection moduleId="roster"
+          title={t(lang, 'motion.formationTitle')}
+          badge={<><span className="group relative inline-flex"><button type="button" aria-label="拖动人物卡片到另一位角色上，松开即可互换站位" className="size-4 rounded-full border border-muted-foreground text-xs leading-none text-muted-foreground">!</button>
+            <span role="tooltip" className="absolute top-5 left-0 z-50 hidden w-44 rounded-md border bg-popover p-2 text-xs text-popover-foreground shadow-md group-hover:block group-focus-within:block">拖动人物卡片到另一位角色上，松开即可互换站位。</span></span>{!supports('formation.selectSlot') && <PendingBadge />}</>}
+          actions={
+            <span className="rounded-[4px] border border-border bg-muted/60 px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
+              {t(lang, 'motion.slotCount', { count: formation.slotCount })}
+            </span>
+          }
+          divided={false}
+          bodyClassName="px-3.5 pb-3 pt-1"
+        >
+          <ActorSlotStrip />
+          {!!formation.visualHandoff && (
+            <p role="status" className="mt-2 text-xs text-muted-foreground">
+              {t(lang, formation.visualHandoff === 2 ? 'motion.actorsOwn' : 'motion.actorsWait')}
+            </p>
+          )}
+          {supports('formation.hideUnbound') && (
+            <Label className="mt-2 flex items-center gap-2">
+              <Checkbox
+                disabled={!!formation.visualHandoff}
+                checked={formation.hideUnboundPhotographyActors ?? true}
+                onCheckedChange={(value) => void motionStore.setHideUnbound(value === true)}
+              />
+              {t(lang, 'motion.hideUnbound')}
+            </Label>
+          )}
+          <div ref={setTracks} />
+        </PropertySection>
 
-            <div className="space-y-2.5 px-3.5 py-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-[13px] font-medium text-foreground">
-                  <RiMapPin2Fill className="size-3.5 text-primary" />
-                  <span>初始角色位置偏移</span>
-                </div>
-                <span className="text-[11px] text-muted-foreground">世界坐标偏移 (米)</span>
-              </div>
-
-              {fork && forkCommand ? (
-                <ForkPlacementFields key={selectedActor?.token} labelPrefix="初始位置" slot={-1} token={selectedActor?.token ?? 0}
-                  generation={0} initial={fork.position} yaw={fork.yaw} command={forkCommand} />
-              ) : <Vector3Field
-                labelPrefix="初始位置"
-                value={position.offset}
-                min={-10}
-                max={10}
-                step={0.01}
-                disabled={!supports('position.set')}
-                onChange={(next) => void motionStore.setPosition(next)}
-                onCommit={(next) => void motionStore.setPosition(next)}
-              />}
-
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-7 px-2.5 text-xs"
-                  disabled={fork ? !selectedActor : !supports('position.set')}
-                  onClick={() => {
-                    if (fork && forkCommand && selectedActor) void forkCommand('formation.place', {
-                      slot: -1, actorToken: selectedActor.token, position: { x: 0, y: 0, z: 0 }, yaw: 0,
-                    })
-                    else motionStore.resetPosition()
-                  }}
-                >
-                  <RiRestartFill className="size-3.5" />
-                  {fork ? '重置站位与朝向' : '重置位置偏移'}
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="h-7 px-2.5 text-xs"
-                  disabled={!supports('position.save')}
-                  onClick={() => void motionStore.savePosition()}
-                >
-                  <RiSave3Fill className="size-3.5" />
-                  保存初始位置为默认
-                </Button>
-              </div>
-              {position.notice && (
-                <p className={cn('text-xs', /失败|无效/.test(position.notice) ? 'text-destructive' : 'text-muted-foreground')}>
-                  {position.notice}
-                </p>
-              )}
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                修改立即作用于当前驱动对象，切歌保留，停止后恢复场景原位；保存后作为下次启动的默认偏移。
-              </p>
+        {/* Per-slot Inspector */}
+        {!selectedSlot || !selectedSlot.occupied ? (
+          <PropertySection moduleId="empty" divided={false} bodyClassName="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center">
+            <div className="flex size-11 items-center justify-center rounded-full border border-border/70 bg-muted/40 text-muted-foreground">
+              <RiUserUnfollowLine className="size-5" />
             </div>
+            <p className="text-base font-semibold text-foreground">{t(lang, 'motion.emptySlotTitle')}</p>
           </PropertySection>
+        ) : (
+          <>
+            <div className="gm-module-pair contents">
+              {/* Selected Slot Position Offset */}
+              <PropertySection moduleId="placement"
+                title={t(lang, 'motion.offsetTitle')}
+                actions={<span className="actor-label">{actorLabel}</span>}
+                badge={!supports('formation.setSlotOffset') ? <PendingBadge /> : undefined}
+              >
+                <div className="space-y-2.5 px-3.5 py-3">
+                  <div className="gm-placement">
+                    <div className="space-y-2">
+                      <div className="text-xs text-muted-foreground">{t(lang, 'motion.worldOffset')}</div>
+                      <Vector3Field
+                        labelPrefix={t(lang, 'motion.initialPosPrefix')}
+                        value={{ x: activeOffset.x, y: activeOffset.y, z: activeOffset.z }}
+                        min={-ACTOR_OFFSET_LIMIT_METERS}
+                        max={ACTOR_OFFSET_LIMIT_METERS}
+                        step={0.01}
+                        disabled={!supports('formation.setSlotOffset')}
+                        onChange={(pos) => updateOffset({ ...activeOffset, ...pos })}
+                        onCommit={(pos) => updateOffset({ ...activeOffset, ...pos })}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <div className="text-xs text-muted-foreground">{t(lang, 'motion.yawLabel')}</div>
+                      <DragFloat
+                        ariaLabel={t(lang, 'motion.yawAria')}
+                        className="w-24"
+                        inputClassName="h-8 w-full text-xs"
+                        value={activeOffset.yawDegrees}
+                        min={-360}
+                        max={360}
+                        step={1}
+                        decimals={1}
+                        unit="°"
+                        disabled={!supports('formation.setSlotOffset')}
+                        onChange={(yawDegrees) => updateOffset({ ...activeOffset, yawDegrees })}
+                        onCommit={(yawDegrees) => updateOffset({ ...activeOffset, yawDegrees })}
+                      />
+                    </div>
+                  </div>
 
-          {/* Facial Weight Mixer */}
-          <CollapsiblePropertySection
-            title={
-              <span className="inline-flex items-center gap-1.5">
-                <RiEmotionHappyFill className="size-3.5 text-primary" />
-                <span>表情幅度</span>
-              </span>
-            }
-            description="分项与整体倍率相乘；通常限制在 0–100%。眼骨视线不受影响。"
-            badge={!supports('facial.setWeights') ? <PendingBadge /> : undefined}
-            className="self-start"
-          >
-            <div className="mb-2 flex flex-wrap gap-1.5">
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 px-2 text-xs"
-                disabled={!supports('facial.setWeights')}
-                onClick={() => motionStore.resetFacialWeights()}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2.5 text-xs"
+                      disabled={!supports('formation.resetSlotOffset')}
+                      onClick={() => void motionStore.resetFormationSlotOffset(selectedSlot.slotIndex)}
+                    >
+                      <RiRestartFill className="size-3.5" />
+                      {t(lang, 'motion.resetOffset')}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="h-7 px-2.5 text-xs"
+                      disabled={!supports('formation.saveSlotOffset')}
+                      onClick={() => void motionStore.saveFormationSlotOffset(selectedSlot.slotIndex)}
+                    >
+                      <RiSave3Fill className="size-3.5" />
+                      {t(lang, 'motion.saveOffset')}
+                    </Button>
+                  </div>
+
+                  {formation.notice && (
+                    <p className={cn('text-xs', /失败|无效|failed|invalid/i.test(formation.notice) ? 'text-destructive' : 'text-primary')}>
+                      {formation.notice}
+                    </p>
+                  )}
+                </div>
+              </PropertySection>
+
+              {/* Facial Weight 2x2 Rotary Knobs */}
+              <PropertySection moduleId="face"
+                title={t(lang, 'motion.facialTitle')}
+                badge={!supports('facial.setWeights') ? <PendingBadge /> : undefined}
+                actions={<span className="actor-label">{actorLabel}</span>}
+                divided={false}
+                bodyClassName="p-3"
               >
-                重置表情幅度
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                className="h-7 px-2 text-xs"
-                disabled={!supports('facial.save')}
-                onClick={() => void motionStore.saveFacialWeights()}
-              >
-                保存表情幅度
-              </Button>
+                <div className="expression-row">
+                  {FACIAL_KNOBS.map((knob) => (
+                    <RotaryKnobCard
+                      key={`${selectedSlot.actorToken}-${knob.key}`}
+                      label={t(lang, knob.labelKey)}
+                      value={activeFacialWeights[knob.key]}
+                      disabled={!supports('facial.setWeights')}
+                      onChange={(next) => {
+                        const merged = { ...activeFacialWeights, [knob.key]: next }
+                        setFacialDraft(merged)
+                        motionStore.setFacialWeights(merged)
+                      }}
+                      onCommit={(next) => {
+                        const merged = { ...activeFacialWeights, [knob.key]: next }
+                        setFacialDraft(merged)
+                        motionStore.commitFacialWeights(merged)
+                      }}
+                    />
+                  ))}
+                </div>
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      disabled={!supports('facial.setWeights')}
+                      onClick={() => {
+                        const defaults = { overall: 1, brow: 1, eye: 1, mouth: 1 }
+                        setFacialDraft(defaults)
+                        motionStore.resetFacialWeights()
+                      }}
+                    >
+                      {t(lang, 'motion.resetFacial')}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      disabled={!supports('facial.save')}
+                      onClick={() => void motionStore.saveFacialWeights()}
+                    >
+                      {t(lang, 'motion.saveFacial')}
+                    </Button>
+                </div>
+                {facial.notice && <p className="mt-2 text-xs text-primary">{facial.notice}</p>}
+              </PropertySection>
             </div>
-            {FACIAL_SLIDERS.map((slider) => (
-              <FacialSliderRow key={slider.key} facet={slider.key} label={slider.label} hint={slider.hint} />
-            ))}
-            {facial.notice && (
-              <div className="px-3.5 py-2 text-xs text-primary">{facial.notice}</div>
-            )}
-          </CollapsiblePropertySection>
-        </div>
-      )}
 
-      {/* Ensemble Configuration */}
-      <CollapsiblePropertySection
-        title={
-          <span className="inline-flex items-center gap-1.5">
-            <RiGroup2Fill className="size-3.5 text-primary" />
-            <span>{fork ? '多人舞台' : '多人舞台（最多3人）'}</span>
-          </span>
-        }
-        description={fork ? '按场景识别的模型添加角色槽，独立指定动作、站位与朝向' : '编排最多 3 名角色同台演出，独立指定动作、站位偏移与朝向'}
-        badge={
-          !fork && !supports('ensemble.set') ? (
-            <PendingBadge />
-          ) : ensemble.active ? (
-            <Badge variant="outline" className="rounded-[4px] border-success/40 bg-success/10 text-success">
-              已激活
-            </Badge>
-          ) : undefined
-        }
-        summary={fork ? `已识别 ${actors.actors.length} · 副角色 ${forkBound}` : ensemble.active ? '当前运行中' : '最多 3 槽位'}
-        defaultOpen={ensemble.active || forkBound > 0}
-        testId="motion-ensemble"
-      >
-        {fork && forkCommand ? <ForkEnsembleControls state={fork} command={forkCommand} /> : <EnsembleSection />}
-      </CollapsiblePropertySection>
+          </>
+        )}
 
-      {/* Advanced Bone Tuning */}
-      <CollapsiblePropertySection
-        title={
-          <span className="inline-flex items-center gap-1.5">
-            <RiBodyScanFill className="size-3.5 text-primary" />
-            <span>高级动作设置</span>
-          </span>
-        }
-        description="51 块人形骨骼本地/世界坐标角度微调、左右对称联动与单曲/全局持久化"
-        badge={!supports('bone.set') ? <PendingBadge /> : undefined}
-        summary={boneCount > 0 ? `${boneCount} 项活跃覆盖` : '暂无覆盖'}
-      >
-        <div className="space-y-3">
-          {fork && forkCommand && <ForkAdvancedMotion state={fork} command={forkCommand} />}
-          <BoneSection />
-        </div>
-      </CollapsiblePropertySection>
+        {hasTools && <PerformanceControls tracks={tracks} advanced={advanced} />}
+        <PropertySection moduleId="advanced" title="高级动作设置" divided={false} bodyClassName="p-3">
+          <div ref={setAdvanced} className="flex flex-col gap-3">
+          {selectedSlot?.occupied && (
+            <CollapsiblePropertySection title="角色模型调整"
+              badge={!supports('bone.set') ? <PendingBadge /> : undefined}
+              summary={boneCount > 0 ? t(lang, 'motion.boneCountActive', { count: boneCount }) : t(lang, 'motion.boneCountNone')}
+            >
+              <BoneSection />
+            </CollapsiblePropertySection>
+        )}
+          </div>
+        </PropertySection>
+      </div>
+
     </div>
   )
 }

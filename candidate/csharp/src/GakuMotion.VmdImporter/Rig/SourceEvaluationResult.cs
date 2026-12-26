@@ -24,9 +24,14 @@ public sealed class SourceEvaluationResult
     public Vector3[,] DensePositions { get; init; } = new Vector3[0, 0];
 
     /// <summary>
-    /// Root trajectory in meters (default scale 0.080 m/unit) relative to frame 0: [frame]
+    /// Root trajectory in meters (scale 0.07795 m/unit) relative to frame 0: [frame]
     /// </summary>
     public Vector3[] RootTrajectory { get; init; } = Array.Empty<Vector3>();
+
+    /// <summary>
+    /// Frame 0 world hips displacement in meters (scale 0.07795 m/unit) prior to frame-0 origin subtraction.
+    /// </summary>
+    public Vector3 RootOrigin { get; init; }
 
     /// <summary>
     /// Evaluated morph curve weights per frame: [morphName] -> float[frame]

@@ -96,11 +96,9 @@ static void TestFaceFamilyOwnership()
 	a.weights[4] = 82.f;
 	binding.Apply(actor, legacy, 0, api, true);
 	Check(Near(a.weights[4], 0) && Near(a.weights[5], 22),
-		"Live motion without eye tracks opens the eyelids and preserves iris weights");
-	binding.idleBlinkSince = std::chrono::steady_clock::now() - std::chrono::milliseconds(3570);
-	binding.Apply(actor, legacy, 0, api, true);
-	Check(a.weights[4] > 50.f && Near(a.weights[5], 22) && BlendshapeBinding::IdleBlinkWeight(3.71f) == 0.f,
-		"Live standby blinks while the motion cursor is paused and opens again");
+		"Motion without eye tracks during Animator takeover opens the eyelids and preserves iris weights");
+	Check(BlendshapeBinding::IdleBlinkWeight(3.57f) > .5f && BlendshapeBinding::IdleBlinkWeight(3.71f) == 0.f,
+		"the idle blink closes and reopens on the wall-clock schedule");
 	binding.Restore(actor, api);
 	Check(Near(a.weights[4], 82), "exiting takeover restores the original eyelid weight");
 	MotionClip authored = clip;

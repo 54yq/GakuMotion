@@ -7,7 +7,6 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <optional>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -17,12 +16,11 @@
 
 namespace GakuMotion::stage_load
 {
-    // Persist Photography preferences. Receipts and live scene
+    // Persist only desired native-load selection. Receipts and live scene
     // identities belong to this process and must never survive a restart.
     struct Settings
     {
         std::string key;
-        std::optional<bool> muteSceneMusic;
 
         bool Load(const std::string& path, std::string& error)
         {
@@ -36,14 +34,7 @@ namespace GakuMotion::stage_load
                 error = "Invalid photography stage settings (version/load_replacement_key)";
                 return false;
             }
-            const auto* mute = root.Find("mute_scene_music");
-            if (mute && !mute->IsBool())
-            {
-                error = "Invalid photography stage settings (mute_scene_music)";
-                return false;
-            }
             key = target->stringValue;
-            muteSceneMusic = mute ? std::optional<bool>{mute->AsBool(false)} : std::nullopt;
             error.clear();
             return true;
         }
@@ -57,9 +48,7 @@ namespace GakuMotion::stage_load
             std::error_code ec;
             if (!destination.parent_path().empty()) std::filesystem::create_directories(destination.parent_path(), ec);
             if (ec) { error = ec.message(); return false; }
-            std::string bytes = "{\n  \"version\": 1,\n  \"load_replacement_key\": \"" + key + "\"";
-            if (muteSceneMusic) bytes += *muteSceneMusic ? ",\n  \"mute_scene_music\": true" : ",\n  \"mute_scene_music\": false";
-            bytes += "\n}\n";
+            const std::string bytes = "{\n  \"version\": 1,\n  \"load_replacement_key\": \"" + key + "\"\n}\n";
             static std::atomic<uint64_t> sequence{0};
             std::filesystem::path temp = destination;
             temp += "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "." +
@@ -102,27 +91,5 @@ namespace GakuMotion::stage_load
 #endif
             return true;
         }
-    };
-
-    struct SceneMusicPreference
-    {
-        std::optional<bool> savedMute;
-
-        void Update(int photographyScene, bool& muted)
-        {
-            if (scene_ == photographyScene) return;
-            scene_ = photographyScene;
-            if (previousMute_) muted = *previousMute_;
-            previousMute_.reset();
-            if (scene_ && savedMute)
-            {
-                previousMute_ = muted;
-                muted = *savedMute;
-            }
-        }
-
-    private:
-        int scene_{0};
-        std::optional<bool> previousMute_;
     };
 }

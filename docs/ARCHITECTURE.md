@@ -29,7 +29,11 @@ flowchart LR
 | [`interop/GakuMotion.VmdImporter.Native/`](../interop/GakuMotion.VmdImporter.Native/) | 产品导入事务、身体与表情轨道、眼动、时基、镜头和曲目编辑 |
 | [`candidate/csharp/`](../candidate/csharp/) | 冻结源求值器生产源码 |
 | [`deps/KineTexture/`](../deps/KineTexture/) | 通用动作计算、采样、变换与重定向核心 |
-| [`src/gui/`](../src/gui/) | 用户界面与操作入口 |
+| [`frontend/`](../frontend/) | WebView2 React 前端界面（`src/motion/`）、Mock 预览、单测与离线构建产物 `GakuMotion.UI/` |
+| [`src/GkWebPanelBridge.hpp`](../src/GkWebPanelBridge.hpp) | `gakumotion.web-panel/v1` Native Bridge 协议实现 |
+| [`src/GkControlV1Core.inl`](../src/GkControlV1Core.inl) & [`include/GakuMotionControlV1.h`](../include/GakuMotionControlV1.h) | `gakumotion.control/v1` 进程内 POD 控制契约与主线程执行核心 |
+| [`src/plugin/GkAutoToolsAdapter.hpp`](../src/plugin/GkAutoToolsAdapter.hpp) & [`include/GakuMotionDiagnostics.h`](../include/GakuMotionDiagnostics.h) | `gakuautotools.registry/v1` 零核心依赖适配器（暴露 16 个 MCP 自动化工具与诊断接口） |
+| [`src/gui/`](../src/gui/) | Legacy ImGui 回退界面（默认构建关闭，需 `-LegacyImGui` 显式启用） |
 
 ## 导入边界
 
@@ -39,13 +43,15 @@ flowchart LR
 
 身体求值、表情映射和镜头烘焙是不同步骤。当前产品层使用冻结求值器，但另有禁用腿 IK 的 FK 修正和时基处理。
 
+对已验证的《Boom Boom Pow》Official 身体 VMD，导入器按源文件 SHA-256 和 60 Hz 源/输出时钟识别原录制，把相对首帧的 Center 水平位置按录制尺度写入 GKCLIP。垂直根轨仍由正常 FK 生成，保留原首帧摆位与骨骼、表情求值路径。既有 GKCLIP 会继续按其内容播放，显式重烘焙才会应用本项修复。
+
 ## 回放与资源所有权
 
 Core 在宿主 LateUpdate 中消费声明式配置和排队的用户操作。ImGui 提交命令，由运行时统一执行。角色回调共享状态锁，镜头选择稳定的目标角色，避免多个角色竞争同一台相机。
 
 `.gkclip` 主姿态使用目标骨架父链上的局部旋转；录制格式使用 actor 相对世界姿态。眼动、辅助骨、根高度、角色表情适配和可选修正各有独立处理。
 
-音频由 Windows MCI 播放，播放器读取音频状态和毫秒位置协调动作。镜头通过独立控制器接管并恢复；原生物理通过 GakuBurstBridge 注入。组件不可用时停止注入，旧版 fallback 配置按原生处理。跨插件相机共存的实现和已知范围见 [已知兼容性](USAGE.md#已知兼容性)。
+音频由 Windows MCI 或 `GakuAudio` 播放，播放器读取音频状态和毫秒位置协调动作。镜头通过独立控制器接管并恢复；新配置优先请求实验性原生物理，伴生组件缺失或不可用时回退到内建物理；保存过的后端配置沿用其选择。跨插件相机共存的实现和已知范围见 [使用指南](USAGE.md)。
 
 ## 页面与手动拍照保护
 
@@ -53,10 +59,11 @@ Core 在宿主 LateUpdate 中消费声明式配置和排队的用户操作。ImG
 
 [`GkCaptureGuard.hpp`](../src/GkCaptureGuard.hpp) 实现当前最小手动拍照保护。GM 未接管时，手动请求直接调用原始实现，包括原有异步等待；GM 接管期间，拦截已识别的 Photography 手动 Click、按住快门入口和直接手动异步任务。松开按键仍交给原始处理。接管状态由播放（含暂停与预览）、镜头所有权或启用的舞台应用决定。
 
-自动与公共捕获入口不安装保护 Hook；当前流程不进入旧的自动释放、恢复或异步 lease。规则与使用边界见 [使用范围](USAGE.md#打开面板)。用户操作和故障排查分别见 [使用指南](USAGE.md) 与 [故障排查](TROUBLESHOOTING.md)。
+自动与公共捕获入口不安装保护 Hook；当前流程不进入旧的自动释放、恢复或异步 lease。规则与使用边界见 [打开控制面板](USAGE.md#1-打开控制面板)。用户操作和故障排查分别见 [使用指南](USAGE.md) 与 [故障排查](TROUBLESHOOTING.md)。
 
 ## 深入开发
 
 - 构建命令、依赖前提和离线测试见 [构建与验证](../BUILD_NOTES.md)。
+- 进程内控制契约与 MCP 自动化工具见 [Control API v1](CONTROL_API_V1.md) 与 [MCP 工具手册](MCP_TOOLS.md)。
 - 格式维护见 [动作与镜头格式](formats/ACTION_FORMATS.md) 与 [原生表情尾部](formats/NATIVE_FACIAL_TAIL.md)。
 - Agent 工作规则见 [根指引](../AGENTS.md)；具体仓库中的历史记录保留原版本范围。

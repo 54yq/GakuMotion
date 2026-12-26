@@ -39,9 +39,15 @@ enum GbbState { GBB_STATE_UNINITIALIZED=0, GBB_STATE_DISCOVERING=1,
     GBB_STATE_READY=2, GBB_STATE_OBSERVING=3, GBB_STATE_INJECTING=4,
     GBB_STATE_UNAVAILABLE=5, GBB_STATE_FAULTED=6, GBB_STATE_SHUTDOWN=7 };
 enum GbbFrameFlags { GBB_FRAME_INJECT=1u, GBB_FRAME_WORLD_DIAGNOSTICS=2u,
-    /* Bits 4 and 8 are retired. */
-    /* Suppress only environment force inputs for this injected Swing job. */
-    GBB_FRAME_NO_SCENE_FORCES=16u };
+    /* Experimental, default off. Inject the same snapshot before Quartz and
+     * before Swing. Clearing this flag restores the original Swing-only path. */
+    GBB_FRAME_BEFORE_QUARTZ=4u,
+    /* Bounded read-only capture of actual HumanoidSleeve muscle reader calls.
+     * Independent from injection, so OFF and ON use identical diagnostics. */
+    GBB_FRAME_SLEEVE_DIAGNOSTICS=8u,
+    /* Optional per-job scene force filter. Negotiate the capability first. */
+    GBB_FRAME_NO_SCENE_FORCES=16u,
+    GBB_FRAME_PHOTOGRAPHY_NATIVE_STEP=32u };
 enum GbbBoneFlags { GBB_BONE_WORLD_VALID=1u };
 enum GbbClearFlags { GBB_CLEAR_RESET_FAULT=1u };
 
@@ -83,48 +89,6 @@ typedef struct GbbStatus {
     char profile[64];
     char detail[192];
 } GbbStatus;
-
-typedef struct GbbSwingOutputSample {
-    uint32_t size;
-    int32_t source_frame;
-    GbbQuaternion local_rotation;
-    float delta_time;
-} GbbSwingOutputSample;
-
-typedef struct GbbSwingBoneState {
-    int32_t index, parent_index, child_index, hit_checks, use_limit, use_global_wind;
-    GbbVector3 child_speed, contact_point, contact_normal, limit_positive, limit_negative;
-    float wind;
-} GbbSwingBoneState;
-typedef struct GbbSwingStateSample {
-    uint32_t size;
-    int32_t source_frame;
-    GbbQuaternion local_rotation;
-    float delta_time;
-    GbbSwingBoneState before[4], after[4];
-    uint32_t before_count, after_count;
-    char reason[96];
-} GbbSwingStateSample;
-typedef int32_t (GBB_CALL *GbbSampleSwingStateFn)(void* actor, void* transform, uint32_t slot, int32_t request_frame, GbbSwingStateSample* output);
-
-/* Optional input record for the same two armed SampleSwingState slots. */
-typedef struct GbbSwingInputSample {
-    uint32_t size;
-    int32_t source_frame;
-    uint32_t property_mask;
-    uint32_t anchor_mask;
-    GbbVector3 stream_anchor[4], cached_parent[4], cached_self[4];
-    int32_t indices[4];
-    uint32_t count;
-    float properties[17];
-    float swing_time;
-    char property_reason[48];
-    char anchor_reason[48];
-} GbbSwingInputSample;
-typedef int32_t (GBB_CALL *GbbReadSwingInputsFn)(void* actor, void* transform, uint32_t slot, int32_t request_frame, GbbSwingInputSample* output);
-
-
-typedef int32_t (GBB_CALL *GbbSampleSwingOutputFn)(void* actor, void* transform, int32_t request_frame, GbbSwingOutputSample* output);
 typedef struct GbbPerf {
     uint32_t size, version;
     uint64_t qpc_frequency, publish_calls, publish_total_ns, publish_last_ns, publish_max_ns;
@@ -166,11 +130,8 @@ typedef struct GbbApiV3 {
 typedef int32_t (GBB_CALL *GbbGetApiV3Fn)(uint32_t requested_version, GbbApiV3* api);
 GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_GetApi(uint32_t requested_version, void* api);
 GBB_EXPORT uint32_t GBB_CALL GakuBurstBridge_SupportsSceneForceFilter(void);
-/* Optional main-thread diagnostics exports: observe the existing delta-time
- * caller without publishing actor poses. End suspends observation; the v2
- * structure and all existing clients remain unchanged. */
-GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_BeginReadOnlyProbe(void);
-GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_EndReadOnlyProbe(void);
+typedef int32_t (GBB_CALL *GbbSetSwingPhysicsServiceFn)(const void* service);
+GBB_EXPORT int32_t GBB_CALL GakuBurstBridge_SetSwingPhysicsService(const void* service);
 
 #ifdef __cplusplus
 }

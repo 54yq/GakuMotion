@@ -1,9 +1,11 @@
+#include "GkVisualHandoff.hpp"
 // Exercise the production resource-name detour at its IL2CPP/host boundary.
 // A redirected string is not evidence that a scene finished loading.
 #include "GakuPlugin.h"
 #include "GkExactMethod.hpp"
 #include "GkStageLoadPolicy.hpp"
-#include "GkStageLoadSettings.hpp"
+#include "GkLiveAspectLifecycle.hpp"
+#include "GkLiveAspectProjection.hpp"
 #include "GkBgmSuppression.hpp"
 #include <array>
 #include <atomic>
@@ -148,6 +150,11 @@ namespace StageRuntimeHarness
     inline int refreshCalls{};
     inline bool forcedRefresh{};
     namespace SceneOwnerRuntime { inline std::string cachedActiveScene; }
+    namespace StageInterop
+    {
+        inline bool externalBackgroundOwned{};
+        bool OwnsPhotographyBackground() { return externalBackgroundOwned; }
+    }
     bool ProtectionOnUnityThread() { return unityThread; }
     void RefreshProtectedContext(bool force)
     {
@@ -210,6 +217,7 @@ namespace StageRuntimeHarness
         GakuMotion::stage_load::receipt.Clear();
         GakuMotion::Core::Instance().stageManager.selected = "env_3d_live_all001-00-noon";
         g_runtimeReady = true;
+        StageInterop::externalBackgroundOwned = false;
         unityThread = observedVerified = g_activeSceneVerified = true;
         observedOwner = {true, 0x1234, 17, true, GakuMotion::injection::OwnerRole::Photography, false};
         g_sceneOwner = observedOwner;
@@ -265,8 +273,26 @@ namespace StageRuntimeHarness
             Check(GakuMotion::stage_load::receipt.target.empty(), "denied request cannot create a stage receipt");
         }
         Reset();
+        GakuMotion::VisualHandoff::Request(1);
+        void* forwarded = seam::GetEnvAssetId(background, 7, &methodToken);
+        Check(NativePreserved(background, 7, &methodToken, forwarded) && refreshCalls == 0,
+            "Actors request suppresses Motion replacement immediately");
+        GakuMotion::VisualHandoff::Request(0);
+        Reset();
+        StageInterop::externalBackgroundOwned = true;
+        void* result = seam::GetEnvAssetId(background, 7, &methodToken);
+        Check(NativePreserved(background, 7, &methodToken, result) && refreshCalls == 0 &&
+            GakuMotion::stage_load::receipt.target.empty(),
+            "an external background lease defers the Motion replacement and forwards the native request");
+        StageInterop::externalBackgroundOwned = false;
+        result = seam::GetEnvAssetId(background, 7, &methodToken);
+        Check(Value(result) == "env_3d_live_all001-00-noon" && nativeCall.count == 2 &&
+            allocations == 1 && refreshCalls == 1 && GakuMotion::stage_load::receipt.owner.SameOwner(observedOwner),
+            "releasing the external lease restores the saved Motion replacement on the next native request");
+
+        Reset();
         nativeResult = reinterpret_cast<void*>(1);
-        void* result = seam::GetEnvAssetId(background, 2, &otherMethodToken);
+        result = seam::GetEnvAssetId(background, 2, &otherMethodToken);
         Check(NativePreserved(background, 2, &otherMethodToken, result) && refreshCalls == 0,
             "an unrelated folded MethodInfo never reads an arbitrary native result as a string");
         for (const char* key : {"", "unknown", "mdl_chr_ttmr-casl-0000_body", "ENV_3D_STAGE"})
@@ -390,42 +416,6 @@ namespace StageRuntimeHarness
             Check(ReleaseForCapture(lease) && category.muted == originallyMuted, "native capture releases sound-effect mute before capture");
         }
     }
-    void TestPhotographySceneMusic()
-    {
-        using namespace GakuMotion::stage_load;
-        const auto fixture = std::filesystem::temp_directory_path() /
-            ("gakumotion-scene-music-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        const auto path = (fixture / "stage.json").string();
-        std::string error;
-        Settings settings{"env_3d_live_all001-00-noon"}, restored;
-        Check(settings.Save(path, error) && restored.Load(path, error) &&
-            restored.key == settings.key && !restored.muteSceneMusic, "legacy settings keep their stage key");
-        for (bool muted : {true, false})
-        {
-            settings.muteSceneMusic = muted;
-            Check(settings.Save(path, error) && restored.Load(path, error) &&
-                restored.key == settings.key && restored.muteSceneMusic == muted, "both mute defaults persist");
-            SceneMusicPreference preference;
-            preference.savedMute = restored.muteSceneMusic;
-            bool activeMute = !muted;
-            preference.Update(0, activeMute);
-            Check(activeMute != muted, "saved mute does not apply outside Photography");
-            preference.Update(10, activeMute);
-            Check(activeMute == muted, "Photography entry applies saved scene mute");
-            activeMute = !muted;
-            preference.Update(10, activeMute);
-            Check(activeMute != muted, "manual change remains in effect for the current session");
-            activeMute = muted;
-            preference.Update(0, activeMute);
-            Check(activeMute != muted, "Photography exit restores the pre-entry mute state");
-            preference.Update(11, activeMute);
-            Check(activeMute == muted, "reentering Photography reapplies the saved state");
-        }
-        std::filesystem::remove(fixture / "stage.json.bak");
-        std::filesystem::remove(fixture / "stage.json");
-        std::filesystem::remove(fixture);
-    }
-
     void TestShutdown()
     {
         void* background = Text("studio-01-00");
@@ -443,21 +433,93 @@ namespace StageRuntimeHarness
     }
 }
 
-#include "test_live_takeover_session.hpp"
-#include "test_live_takeover_driver.hpp"
-#include "test_live_api.hpp"
-#include "test_live_observation.hpp"
-#include "test_live_end_loop.hpp"
-#include "test_live_pre_end.hpp"
-#include "test_realtime_counter.hpp"
-#include "test_swing_snapshot_guard.hpp"
-
 int main()
 {
     using namespace StageRuntimeHarness;
-    TestDetour(); TestInstall(); TestShutdown(); TestSoundEffectSwitch(); TestPhotographySceneMusic(); TestLiveTakeoverSession(); TestLiveTakeoverDriver(); LiveApiHarness::Test(); LiveGateResolveHarness::Test(); LiveObservationHarness::Test(); LiveEndLoopHarness::Test(); SwingSnapshotGuardHarness::Test();
-    LivePreEndHarness::Test();
-    RealtimeCounterHarness::Test();
+    {
+        using namespace GakuMotion::injection;
+        using namespace GakuMotion::stage_load;
+        OwnerSnapshot owner{true, 7, -62858, true, OwnerRole::Photography};
+        GakuMotion::live_takeover::AspectLifecycle aspect;
+        using namespace GakuMotion::live_aspect;
+        for (float zoom : {0.8f,1.5f,3.f}) {
+            Projection lens{};
+            lens[0]=zoom; lens[5]=2.35f*zoom; lens[9]=.2f;
+            Check(ExpandLiveCameraProjection(lens,2.35f,2.35f,16.f/9,0),"native lens expands");
+            Check(std::abs(lens[0]-zoom)<.001f && std::abs(lens[5]-zoom*16/9)<.001f &&
+                lens[9]<.16f,"preserve width and expand vertical lens shift");
+            Check(!ExpandLiveCameraProjection(lens,1.f,2.35f,16.f/9,0),"ignore unrelated camera");
+        }
+        aspect.camera=7;
+        Check(aspect.Allows(true,false,false,false),"in-Live preview can restore");
+        Check(!aspect.Allows(true,false,false,true) && aspect.camera==7,"exit confirmation suspends");
+        Check(aspect.Allows(true,false,false,false),"cancel exit resumes control");
+        Check(!aspect.Allows(false,false,false,false),"unknown lifecycle cannot write");
+        Check(!aspect.Allows(true,true,false,false) && !aspect.camera,"16:9 Home releases same camera");
+        Check(!aspect.Allows(true,false,false,false),"late native reset cannot reclaim camera");
+        aspect={};
+        Check(aspect.Allows(true,false,false,false),"new Live session");
+        Check(!aspect.Allows(true,false,true,false) && aspect.exited,"confirmed skip ends preview");
+        Receipt local;
+        constexpr auto room = "env_3d_photo_fixture-00-00-noon";
+        Check(local.Context(room,"Photography",owner)==Context::Unknown,"unobserved photo room");
+        local.RecordNative(owner,room);
+        Check(local.Context(room,"Photography",owner)==Context::Photography,"native photo key");
+        Check(local.Context(room,"OutGame",owner)==Context::Unknown,"prepare screen denied");
+        Check(local.Context("env_3d_photo_other","Photography",owner)==Context::Unknown,"different room");
+        auto next = owner;
+        ++next.presenterIdentity;
+        Check(local.Context(room,"Photography",next)==Context::Unknown,"no reuse on next owner");
+        local.Observe(next);
+        Check(local.Context(room,"Photography",owner)==Context::Unknown,"old receipt cleared");
+        local.RecordNative(owner,"env_3d_live_fixture");
+        Check(local.Context("env_3d_live_fixture","Photography",owner)==Context::Unknown,"no implicit Live");
+        local.RecordNative(owner,"env_3d_adv_fixture");
+        Check(local.Context("env_3d_adv_fixture","Photography",owner)==Context::Photography,"native adv room");
+        local.Clear();
+        GakuStageStatusSnapshot status{};
+        status.apiVersion=1; status.enabled=true; status.sourceKind=1;
+        bool owns=true, available=true;
+        int reads=0;
+        auto sample=[&](std::string_view name) {
+            return ResolvePreview(local,owner,"Photography",name,[&](auto& out){
+                ++reads; out=status; return owns && available;
+            });
+        };
+        for (const char* key : {"env_3d_live_all008-00-noon","env_3d_live_unit002-00-night","env_3d_prod_future"})
+        {
+            strcpy_s(status.activeStageId,key);
+            status.mountStatus=2;
+            Check(sample(key)==Context::Photography, "fresh matching Stage load");
+            status.mountStatus=1;
+            Check(sample(key)==Context::Photography && sample(key)==Context::Photography, "cached owner and same-frame read");
+            Check(sample(std::string(key)+"x")==Context::Unknown && sample("env_3d")==Context::Unknown, "no partial matches");
+            owns=false;
+            Check(sample(key)==Context::Unknown, "lease loss invalidates cached owner admission");
+            owns=true; available=false;
+            Check(sample(key)==Context::Unknown, "status failure fails closed");
+            available=true;
+            for (int state : {0,-1,3}) {
+                status.mountStatus=state;
+                Check(sample(key)==Context::Unknown, "unmount or invalid mount state");
+            }
+            Check(sample("Photography")==Context::Photography && local.target.empty(), "native return without forged receipt");
+        }
+        status.mountStatus=1;
+        auto denied=[&]{return sample(status.activeStageId)==Context::Unknown;};
+        owner.role=OwnerRole::Live; Check(denied(),"no Live bypass");
+        owner.role=OwnerRole::Photography; owner.sceneLoaded=false; Check(denied(),"departed presenter");
+        owner.sceneLoaded=true; status.enabled=false; Check(denied(),"disabled stage");
+        status.enabled=true; status.sourceKind=2; Check(denied(),"additive bundle");
+        status.sourceKind=1; status.apiVersion=2; Check(denied(),"unknown ABI");
+        status.apiVersion=1;
+        Check(!MatchesVenue(owner,"Live",status.activeStageId,true,status),"other presenter");
+        Check(!MatchesVenue(owner,"Photography",status.activeStageId,false,status),"Stage not owner");
+        const int before=reads;
+        Check(local.Record(owner,"env_3d_live_all001-00-noon") &&
+            sample(local.target)==Context::Photography && reads==before,"existing Motion replacement still works");
+    }
+    TestDetour(); TestInstall(); TestShutdown(); TestSoundEffectSwitch();
     std::printf("Stage-load runtime detour: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

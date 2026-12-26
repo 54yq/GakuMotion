@@ -3,6 +3,57 @@
 // Discover assets driven by Live slots or Timeline tracks. Only mesh assets use renderer masking.
 namespace LiveTimelineProps
 {
+
+    struct Selection
+    {
+        std::vector<GakuMotion::GuiActorProp> actorProps;
+        std::unordered_set<std::string> actorPropHidden;
+        bool readOnlyScan{};
+        bool timelinePropDiscoveryRequested{}, actorPropScanRequested{};
+        std::string ensembleNotice;
+    };
+    inline Selection selection;
+    inline std::string Group(const GakuMotion::GuiActorProp& prop) {
+        if (!prop.modelName.empty()) return prop.modelName;
+        return prop.actorLabel.empty() ? "Timeline" : prop.actorLabel;
+    }
+    inline bool ReadActive(void* go, bool& active) {
+        if(!go || !StageLoader::activeSelf || !g_faceRuntime.invoke || !g_safeBones.unbox) return false;
+        void* ex=nullptr; void* boxed=g_faceRuntime.invoke(StageLoader::activeSelf,go,nullptr,&ex);
+        void* raw=boxed&&!ex?g_safeBones.unbox(boxed):nullptr; if(!raw)return false; active=*static_cast<bool*>(raw);return true;
+    }
+    inline void* SceneObject(void* transform, int scene) {
+        void* go = transform ? g_getGameObjectNative(transform, nullptr) : nullptr;
+        return go && CameraBridge::IsAlive(go) && StageLoader::SceneOfFreshGo(go) == scene ? go : nullptr;
+    }
+inline void* ReadField(const GakuMotion::live_takeover::RuntimeAccess& r,void* obj,void* cls,const char* name,void* expected) {
+    if(!obj||!cls||!expected||!r.objectClass||!r.findField||!r.fieldType||!r.fieldFlags||
+       !r.typeCode||!r.classFromType||!r.readField||r.objectClass(obj)!=cls)return nullptr;
+    void* f=r.findField(cls,name);void* t=f?r.fieldType(f):nullptr;
+    if(!t||(r.fieldFlags(f)&0x10)||r.typeCode(t)!=0x12||r.classFromType(t)!=expected)return nullptr;
+    void* value=nullptr;r.readField(obj,f,&value);
+    return value&&r.objectClass(value)==expected?value:nullptr;
+}
+    inline bool ApplyMeshMask(const std::vector<ModelRendererMask::Entry>& entries, bool hide) {
+        using namespace ModelRendererMask;
+        Methods m{};
+        const auto target = ModelRendererMask::Target();
+        if (!target || !Resolve(m)) return false;
+        const auto* get = m.getForce ? m.getForce : m.getEnabled;
+        const auto* set = m.getForce ? m.setForce : m.setEnabled;
+        bool ok = true, found = false;
+        for (const auto& entry : entries) {
+            void* renderer = target(entry.handle);
+            if (!CameraBridge::IsAlive(renderer)) continue;
+            found = true;
+            bool current{};
+            const bool wanted = m.getForce ? (hide || entry.forceOff) : (!hide && entry.enabled);
+            if (StageLoader::ReadInt(StageLoader::instanceId, renderer) != entry.id ||
+                !ReadBool(get, renderer, current) ||
+                (current != wanted && !WriteBool(set, get, renderer, wanted))) ok = false;
+        }
+        return ok && (!hide || found);
+    }
     struct Saved {
         StageLoader::Handle object{};
         int id{}, scene{};
@@ -133,13 +184,13 @@ namespace LiveTimelineProps
 
     inline bool Restore(Saved& item)
     {
-        const auto target = LiveActorProps::Target();
+        const auto target = ModelRendererMask::Target();
         if (!target || !CameraBridge::OnUnityThread()) return false;
         void* object = target(item.object);
         if (CameraBridge::IsAlive(object) &&
             (StageLoader::ReadInt(StageLoader::instanceId, object) != item.id ||
              StageLoader::SceneOfFreshGo(object) != item.scene)) return false;
-        if (!ModelRendererMask::ApplyMeshMask(item.renderers, false)) return false;
+        if (!ApplyMeshMask(item.renderers, false)) return false;
         if (g_hostContext.logInfo)
             g_hostContext.logInfo("[GakuMotion][LiveTimelineProp] restored id=%d meshes=%zu", item.id, item.renderers.size());
         ModelRendererMask::Release(item.renderers);
@@ -160,13 +211,6 @@ namespace LiveTimelineProps
         knownActiveScene = 0;
     }
     inline bool HasSaved() { return !saved.empty(); }
-
-    inline void RestoreUnselected(const GakuMotion::Core& core)
-    {
-        std::erase_if(saved, [&](auto& item) {
-            return !core.actorPropHidden.contains(item.first) && Restore(item.second);
-        });
-    }
 
     inline bool IsBelow(void* node, void* ancestor)
     {
@@ -473,7 +517,7 @@ namespace LiveTimelineProps
                         const auto name = HelperGetTransformName(parent);
                         if (protectedBranch(name)) break;
                         if (!name.starts_with("mdl_")) continue;
-                        if (void* root = LiveActorProps::SceneObject(parent, StageLoader::SceneOfFreshGo(model))) {
+                        if (void* root = SceneObject(parent, StageLoader::SceneOfFreshGo(model))) {
                             transform = parent;
                             model = root;
                         }
@@ -505,7 +549,7 @@ namespace LiveTimelineProps
                         return;
                     }
                     std::vector<ModelRendererMask::Entry> meshes;
-                    const auto target = LiveActorProps::Target();
+                    const auto target = ModelRendererMask::Target();
                     std::unordered_set<void*> parts;
                     if (ModelRendererMask::Capture(transform, meshes, IsMeshRenderer)) {
                         for (const auto& mesh : meshes) {
@@ -551,10 +595,10 @@ namespace LiveTimelineProps
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     }
 
-    inline void Hide(GakuMotion::Core& core, const GakuMotion::GuiActorProp& prop, void* object, void* transform, int scene)
+    inline void Hide(Selection& core, const GakuMotion::GuiActorProp& prop, void* object, void* transform, int scene)
     {
         const auto key = GakuMotion::ActorPropKey(prop);
-        if (!core.actorPropHidden.contains(key)) return;
+        core.actorPropHidden.insert(key);
         auto found = saved.find(key);
         const bool newMask = found == saved.end();
         if (newMask) {
@@ -569,8 +613,8 @@ namespace LiveTimelineProps
                 if (state.object) StageLoader::freeHandle(state.object);
             }
         }
-        if (found != saved.end() && LiveActorProps::Target()(found->second.object) == object &&
-            found->second.scene == scene && ModelRendererMask::ApplyMeshMask(found->second.renderers, true)) {
+        if (found != saved.end() && ModelRendererMask::Target()(found->second.object) == object &&
+            found->second.scene == scene && ApplyMeshMask(found->second.renderers, true)) {
             if (newMask && g_hostContext.logInfo)
                 g_hostContext.logInfo("[GakuMotion][LiveTimelineProp] hidden model=%s id=%d meshes=%zu",
                     prop.propName.c_str(), prop.instanceId, found->second.renderers.size());
@@ -582,9 +626,9 @@ namespace LiveTimelineProps
             prop.propName.c_str(), ModelRendererMask::lastFailure);
     }
 
-    inline void Scan(GakuMotion::Core& core, const std::vector<void*>& actors, bool canWrite)
+    inline void Scan(Selection& core, const std::vector<void*>& actors, bool canWrite, void* presenter)
     {
-        if (!core.liveViewingConfirmed || !g_sceneOwner.Valid() ||
+        if (!GakuMotion::Core::Instance().InjectionAllowed() || !g_sceneOwner.Valid() ||
             g_sceneOwner.role != GakuMotion::injection::OwnerRole::Live || !g_getParentNative ||
             !g_faceRuntime.objectClass || !StageLoader::metadata.typeCode || !StageLoader::assignable || !StageLoader::componentClass ||
             !StageLoader::goClass || !StageLoader::transformClass || !StageLoader::sceneLoaded) return;
@@ -596,17 +640,17 @@ namespace LiveTimelineProps
             g_faceRuntime.typeCode, StageLoader::metadata.classFromType, g_faceRuntime.readField,
             g_faceRuntime.invoke, g_safeBones.unbox};
         auto* player = GakuMotion::live_takeover::SceneField(g_liveApi, access,
-            reinterpret_cast<void*>(g_sceneOwner.presenterIdentity), "_livePlayer", g_liveApi.playerClass);
-        auto* live = GakuMotion::live_audio::Field(access, player, g_liveApi.playerClass, "_3dLive", presenterClass);
+            presenter, "_livePlayer", g_liveApi.playerClass);
+        auto* live = ReadField(access, player, g_liveApi.playerClass, "_3dLive", presenterClass);
         if (!live) return;
-        auto* controller = GakuMotion::live_audio::Field(access, live, presenterClass, "_controller", controllerClass);
+        auto* controller = ReadField(access, live, presenterClass, "_controller", controllerClass);
         const auto* props = Method(presenterClass, "GetTimelineProps", true, 0);
         const auto* constraints = Method(controllerClass, "GetFieldConstraintTargets", true, 0);
         auto* virtualActors = StageLoader::Invoke(Method(presenterClass, "get_VirtualActors", false, 0), live);
         const int slots = ListCount(virtualActors);
         const int count = std::clamp(slots >= 0 ? slots : static_cast<int>(actors.size()), 0, 12);
 
-        const auto target = LiveActorProps::Target();
+        const auto target = ModelRendererMask::Target();
         const int activeScene = g_verifiedActiveSceneHandle;
         const bool replacedModel = target && std::any_of(trackModels.begin(), trackModels.end(),
             [&](const auto& model) { return !CameraBridge::IsAlive(target(model.object)); });
@@ -644,13 +688,20 @@ namespace LiveTimelineProps
                 [&](const auto& prop) { return prop.instanceId == id; }) || (!meshVerified && !HasMesh(transform))) return;
             const auto name = HelperGetTransformName(transform);
             bool active{};
-            if (name.empty() || !LiveActorProps::ReadActive(object, active)) return;
+            if (name.empty() || !ReadActive(object, active)) return;
             GakuMotion::GuiActorProp prop{0, "Timeline", name, label, id, active, canWrite, false, true};
             prop.modelId = modelId;
             prop.modelName = modelName;
             prop.timelineLight = light;
             if (light) prop.controllable = false;
-            else if (canWrite) Hide(core, prop, object, transform, scene);
+            else if (canWrite)
+            {
+                auto& panel=GakuMotion::Core::Instance().performancePanel;
+                const auto key=GakuMotion::ActorPropKey(prop);
+                if (!core.readOnlyScan && !panel.Is("scan") && (!panel.Is("prop") || panel.key==key) &&
+                    (!panel.Is("group") || panel.key==Group(prop)))
+                    Hide(core, prop, object, transform, scene);
+            }
             if (!light) modelRoots.push_back(transform);
             core.actorProps.push_back(std::move(prop));
         };
@@ -689,5 +740,72 @@ namespace LiveTimelineProps
             g_hostContext.logInfo("[GakuMotion][LiveTimelineProp] slots=%d props=%u constraints=%u handheld=%zu tracks=%zu found=%zu",
                 count, readProps, readConstraints, knownObjects.size(), trackModels.size(), core.actorProps.size());
         }
+    }
+
+    inline void Tick(GakuMotion::Core& core)
+    {
+        static bool held{};
+        if (!core.InjectionAllowed() || !g_sceneOwner.Valid() ||
+            g_sceneOwner.role!=GakuMotion::injection::OwnerRole::Live || !ProtectionOnUnityThread()) return;
+        DWORD pid{};
+        GetWindowThreadProcessId(GetForegroundWindow(),&pid);
+        const bool down=pid==GetCurrentProcessId() && (GetAsyncKeyState(VK_CONTROL)&0x8000) &&
+            (GetAsyncKeyState(VK_MENU)&0x8000) && (GetAsyncKeyState('P')&0x8000);
+        const bool pressed=down && !held;
+        held=down;
+        auto& panel=core.performancePanel;
+        const bool ui=panel.Is("scan") || panel.Is("prop") || panel.Is("allProps") || panel.Is("group");
+        static uintptr_t lastOwner{};
+        static int lastScene{};
+        static uint64_t lastEpoch{};
+        static bool wasActive{};
+        const bool autoEnabled=panel.active && panel.writable && core.effects.autoProps;
+        const bool automatic=autoEnabled && !pressed && !ui && !panel.dispatch &&
+            (!wasActive || lastOwner!=panel.owner || lastScene!=panel.scene || lastEpoch!=panel.epoch);
+        if (!autoEnabled) wasActive=false;
+        if (!pressed && !ui && !automatic) return;
+        if (ui && !panel.Is("scan") && !panel.value)
+        {
+            if (panel.Is("allProps")) {
+                if (!RestoreAll()) panel.notice="部分道具尚未恢复";
+                return;
+            }
+            for (const auto& prop:selection.actorProps) {
+                const auto key=GakuMotion::ActorPropKey(prop);
+                if ((panel.Is("prop") ? key : Group(prop)) != panel.key) continue;
+                const auto it=saved.find(key);
+                if (it==saved.end()) continue;
+                if (Restore(it->second)) saved.erase(it);
+                else panel.notice="道具恢复未确认";
+            }
+            return;
+        }
+        if (!ui && !automatic && HasSaved()) { Abandon(); return; }
+        const auto fresh=SceneOwnerRuntime::Scan(g_verifiedOwnerSceneName);
+        if (!fresh.livePresenter || !fresh.owner.SameOwner(g_sceneOwner)) return;
+        std::vector<void*> roots;
+        for (const auto& actor:core.sceneActorRegistry.Entries())
+        {
+            if (!actor.actor || !CameraBridge::IsAlive(actor.actor)) return;
+            void* root=HelperGetComponentTransform(actor.actor);
+            if (!root) return;
+            roots.push_back(root);
+        }
+        if (roots.empty()) return;
+        selection={};
+        selection.readOnlyScan=automatic;
+        selection.timelinePropDiscoveryRequested=true;
+        Scan(selection,roots,true,fresh.livePresenter);
+        if (autoEnabled) {
+            lastOwner=panel.owner; lastScene=panel.scene; lastEpoch=panel.epoch; wasActive=true;
+            if (automatic) { ++panel.revision; panel.snapshotRequested=true; }
+        }
+        if (ui) {
+            ++panel.revision;
+            if (!selection.ensembleNotice.empty()) panel.notice=selection.ensembleNotice;
+            else if (selection.actorProps.empty()) panel.notice="未找到可识别的时间轴道具";
+            else if (panel.Is("prop") && !saved.contains(panel.key)) panel.notice="道具已变化，请重新扫描";
+        }
+        if (!HasSaved()) ClearKnownObjects();
     }
 }

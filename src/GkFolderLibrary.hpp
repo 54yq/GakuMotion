@@ -36,6 +36,19 @@ inline bool FolderIsWithin(std::filesystem::path path, const std::string& parent
  if(parent.empty()) return false; std::error_code ec; path=std::filesystem::absolute(path,ec).lexically_normal(); if(ec)return false;
  for(;;) { if(MotionPathEqualsUtf8(MotionPathToUtf8(path),parent))return true; auto next=path.parent_path(); if(next==path || next.empty())return false; path=next; }
 }
+inline std::string FolderLowerAscii(std::string s) {
+ for (char& c : s) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+ return s;
+}
+inline bool IsFolderReparsePoint(const std::filesystem::directory_entry& entry, std::error_code& ec) {
+ if (entry.is_symlink(ec)) return true;
+ ec.clear();
+#ifdef _WIN32
+ const DWORD attrs = GetFileAttributesW(entry.path().c_str());
+ if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return true;
+#endif
+ return false;
+}
 inline FolderScanResult ScanFolderMotions(const std::vector<std::string>& roots, const std::string& managedRoot = {}) {
  FolderScanResult out; std::error_code ec; size_t visited=0;
  std::map<std::string,std::vector<MotionEntry>> compiledParentCache;
@@ -47,13 +60,14 @@ inline FolderScanResult ScanFolderMotions(const std::vector<std::string>& roots,
   std::filesystem::recursive_directory_iterator it(p,std::filesystem::directory_options::skip_permission_denied,ec),end;
   if(ec){out.error="部分文件夹无法读取";ec.clear();continue;}
   for(;it!=end;it.increment(ec)) {
-   if(ec){out.error="部分文件无法读取";ec.clear();continue;}
+   if(ec){out.error="部分文件无法读取";ec.clear();break;}
    if(++visited>20000){out.error="文件过多，扫描已限制在 20000 项";return out;}
    if(it.depth()>=16)it.disable_recursion_pending();
-   if(it->is_symlink(ec)) {it.disable_recursion_pending();ec.clear();continue;} ec.clear();
+   if(IsFolderReparsePoint(*it, ec)) {it.disable_recursion_pending();ec.clear();continue;} ec.clear();
    if(it->is_directory(ec)) { if(!managedRoot.empty() && MotionPathEqualsUtf8(MotionPathToUtf8(it->path()),managedRoot)) it.disable_recursion_pending(); continue; }
    ec.clear(); if(!it->is_regular_file(ec)){ec.clear();continue;}
-   if(it->path().filename()=="motion.gkclip" || it->path().filename()=="motion.gk_world_dump" || it->path().filename()=="motion.gkmotion") {
+   const std::string lowerName = FolderLowerAscii(MotionPathToUtf8(it->path().filename()));
+   if(lowerName=="motion.gkclip" || lowerName=="motion.gk_world_dump" || lowerName=="motion.gkmotion") {
     const auto directory=it->path().parent_path();
     const auto parent=MotionPathToUtf8(directory.parent_path());
     auto [cache,inserted]=compiledParentCache.try_emplace(parent);
@@ -67,7 +81,7 @@ inline FolderScanResult ScanFolderMotions(const std::vector<std::string>& roots,
     }
     continue;
    }
-   auto ext=MotionPathToUtf8(it->path().extension());for(char& c:ext)if(c>='A'&&c<='Z')c=char(c-'A'+'a');
+   const std::string ext = FolderLowerAscii(MotionPathToUtf8(it->path().extension()));
    if(ext!=".vmd" || !HasBodyMotion(it->path())) continue;
    {
      const auto dir=it->path().parent_path(); bool compiled=false;
@@ -76,7 +90,7 @@ inline FolderScanResult ScanFolderMotions(const std::vector<std::string>& roots,
        if(std::filesystem::is_regular_file(file,ec) && !ec && ProbeMotionLibraryFile(file,probe,error)) {compiled=true;break;} ec.clear();
      }
      if(compiled) {
-       if(it->path().filename()=="source.vmd") {ec.clear();continue;}
+       if(lowerName=="source.vmd") {ec.clear();continue;}
        jsonlite::Value info; std::string parseError;
        if(jsonlite::ParseFile(MotionPathToUtf8(dir/"info.json"),info,parseError)) {
          const auto source=info.StringPath("source_vmd", "");

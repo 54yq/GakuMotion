@@ -26,13 +26,18 @@ namespace StageLoader
 	inline std::atomic<bool> pendingTypeObjects{false};
 	inline bool ownerTypeWanted[2]{}, actorTypeWanted[2]{};
 	inline const void *ownerBackground[2]{}, *loadMethod = nullptr, *unloadMethod = nullptr;
-	inline const void *findAll = nullptr, *findAllUnsorted = nullptr, *goScene = nullptr, *sceneName = nullptr, *sceneLoaded = nullptr;
+	inline const void *findAll = nullptr, *goScene = nullptr, *sceneName = nullptr, *sceneLoaded = nullptr;
 	inline const void *instanceId = nullptr, *goTransform = nullptr, *componentGo = nullptr;
+	inline const void* findByInstanceId = nullptr;
 	inline const void *parent = nullptr, *childCount = nullptr, *child = nullptr, *objectName = nullptr;
 	inline const void *setActive = nullptr, *activeSelf = nullptr;
 	inline const void *setPosition = nullptr, *setRotation = nullptr;
 	inline const void *cameraMain = nullptr, *cameraSetFlags = nullptr, *cameraGetFlags = nullptr;
+	inline const void *cameraTexture = nullptr, *cameraComponent = nullptr, *vlTexture = nullptr;
+	inline void* vlCameraClass = nullptr;
 	inline const void *cameraSetColor = nullptr, *cameraGetColor = nullptr;
+	inline const void *cameraGetFarClip = nullptr, *cameraSetFarClip = nullptr;
+	inline const void *cameraGetOcclusion = nullptr, *cameraSetOcclusion = nullptr;
 	inline uint64_t generation = 1, mountedGeneration = 0;
 	inline int currentScene = 0, mountedRootId = 0;
 	inline int managerOwnerId = 0;
@@ -93,14 +98,6 @@ namespace StageLoader
 		void* exception = nullptr;
 		void* result = g_faceRuntime.invoke(method, target, args, &exception);
 		return exception ? nullptr : result;
-	}
-	// Successful managed void calls also return null.
-	inline bool TryInvokeStaticVoid(const void* method, void** args)
-	{
-		if (!method || !g_faceRuntime.invoke) return false;
-		void* exception = nullptr;
-		g_faceRuntime.invoke(method, nullptr, args, &exception);
-		return !exception;
 	}
 	inline int ReadInt(const void* method, void* target, int fallback = 0, void** args = nullptr)
 	{
@@ -481,18 +478,13 @@ namespace StageLoader
 			return metadata.Find(klass, name, stat, ret, args);
 		};
 		findAll = find(object, "FindObjectsOfType", true, {0x1d, array}, {{0x12, type}, {0x02}});
-        uint32_t alignment = 0;
-        void* inactive = unity("FindObjectsInactive");
-        void* sortMode = unity("FindObjectsSortMode");
-        if (inactive && sortMode && valueSize && valueSize(inactive,&alignment) == sizeof(int) &&
-            valueSize(sortMode,&alignment) == sizeof(int))
-            findAllUnsorted = find(object,"FindObjectsByType",true,{0x1d,array},
-                {{0x12,type},{0x11,inactive},{0x11,sortMode}});
 		goScene = find(goClass, "get_scene", false, {0x11, scene}, {});
+		uint32_t alignment = 0;
 		if (!scene || !valueSize || valueSize(scene, &alignment) != sizeof(int)) goScene = nullptr;
 		sceneName = find(scene, "GetNameInternal", true, {0x0e}, {{0x08}});
 		sceneLoaded = find(scene, "GetIsLoadedInternal", true, {0x02}, {{0x08}});
 		instanceId = find(object, "GetInstanceID", false, {0x08}, {});
+		findByInstanceId = find(object, "FindObjectFromInstanceID", true, {0x12, object}, {{0x08}});
 		goTransform = find(goClass, "get_transform", false, {0x12, transformClass}, {});
 		componentGo = find(componentClass, "get_gameObject", false, {0x12, goClass}, {});
 		parent = find(transformClass, "get_parent", false, {0x12, transformClass}, {});
@@ -504,10 +496,19 @@ namespace StageLoader
 		setPosition = find(transformClass, "set_position", false, {0x01}, {{0x11, unity("Vector3")}});
 		setRotation = find(transformClass, "set_rotation", false, {0x01}, {{0x11, unity("Quaternion")}});
 		cameraMain = find(camera, "get_main", true, {0x12, camera}, {});
+		auto* renderTexture = unity("RenderTexture");
+		cameraTexture = find(camera, "get_targetTexture", false, {0x12, renderTexture}, {});
+		cameraComponent = find(componentClass, "GetComponent", false, {0x12, componentClass}, {{0x12, type}});
+		vlCameraClass = FindClass("vl-unity.Runtime.dll", "VL.Rendering", "VLSRPAdditionalCameraData");
+		vlTexture = vlCameraClass ? find(vlCameraClass, "get_targetTexture", false, {0x12, renderTexture}, {}) : nullptr;
 		cameraSetFlags = find(camera, "set_clearFlags", false, {0x01}, {{0x11, clearFlags}});
 		cameraGetFlags = find(camera, "get_clearFlags", false, {0x11, clearFlags}, {});
 		cameraSetColor = find(camera, "set_backgroundColor", false, {0x01}, {{0x11, color}});
 		cameraGetColor = find(camera, "get_backgroundColor", false, {0x11, color}, {});
+		cameraGetFarClip = find(camera, "get_farClipPlane", false, {0x0c}, {});
+		cameraSetFarClip = find(camera, "set_farClipPlane", false, {0x01}, {{0x0c}});
+		cameraGetOcclusion = find(camera, "get_useOcclusionCulling", false, {0x02}, {});
+		cameraSetOcclusion = find(camera, "set_useOcclusionCulling", false, {0x01}, {{0x02}});
 
 		managerClass = FindClass("Assembly-CSharp.dll", "Campus.Common", "CampusBackgroundSceneManager");
 		taskClass = FindClass("UniTask.dll", "Cysharp.Threading.Tasks", "UniTask");
@@ -576,16 +577,16 @@ bool HelperGameObjectSetActive(void* go, bool value)
 {
 	const int id = StageLoader::ObjectId(go);
 	if (!id || !StageLoader::setActive) return false;
+	// Missing readback must not skip the write.
 	if (StageLoader::ReadBool(StageLoader::activeSelf, go, !value) == value) return true;
+
 	void* args[1]{&value};
 	void* exception = nullptr;
 	g_faceRuntime.invoke(StageLoader::setActive, go, args, &exception);
 	if (exception) return false;
 	const bool readback = StageLoader::ReadBool(StageLoader::activeSelf, go, !value);
-	if (g_developerDiagnostics && g_hostContext.logInfo) g_hostContext.logInfo(
-		"[GakuMotion][Stage] background id=%d generation=%llu requested=%d readback=%d",
-		id, static_cast<unsigned long long>(StageLoader::generation), value,
-		readback);
+	GM_DEBUG("[GakuMotion][Stage] background id=%d generation=%llu requested=%d readback=%d",
+		id, static_cast<unsigned long long>(StageLoader::generation), value, readback);
 	return readback == value;
 }
 bool HelperGameObjectGetActiveSelf(void* go)
@@ -603,6 +604,22 @@ bool HelperTryGetActiveSelf(void* go, bool& value)
 	return true;
 }
 void* HelperCameraGetMain() { return StageLoader::Invoke(StageLoader::cameraMain); }
+
+// Borrow the camera's completed output before UI composition. Photography
+// may put it on the render pipeline component instead of Camera itself.
+// Never retarget a camera, force a second render or retain a Unity object.
+void* CurrentCaptureTexture()
+{
+	using namespace StageLoader;
+	auto* camera = HelperCameraGetMain();
+	if (!camera) return nullptr;
+	if (auto* texture = Invoke(cameraTexture, camera)) return texture;
+	if (!cameraComponent || !vlTexture || !il2cpp_class_get_type || !il2cpp_type_get_object) return nullptr;
+	auto* type = il2cpp_class_get_type(vlCameraClass);
+	void* args[]{type ? il2cpp_type_get_object(type) : nullptr};
+	auto* data = args[0] ? Invoke(cameraComponent, camera, args) : nullptr;
+	return data ? Invoke(vlTexture, data) : nullptr;
+}
 void HelperCameraSetClearFlags(void* camera, int flags)
 {
 	void* args[1]{&flags};
@@ -619,6 +636,38 @@ void HelperCameraGetBgColor(void* camera, float* color)
 	void* boxed = StageLoader::Invoke(StageLoader::cameraGetColor, camera);
 	void* data = boxed && g_safeBones.unbox ? g_safeBones.unbox(boxed) : nullptr;
 	if (data && color) std::memcpy(color, data, sizeof(float) * 4);
+}
+float HelperCameraGetFarClip(void* camera)
+{
+	void* boxed = StageLoader::Invoke(StageLoader::cameraGetFarClip, camera);
+	void* data = boxed && g_safeBones.unbox ? g_safeBones.unbox(boxed) : nullptr;
+	return data ? *static_cast<float*>(data) : 0.0f;
+}
+bool HelperCameraSetFarClip(void* camera, float value)
+{
+	if (!StageLoader::cameraSetFarClip || !camera || !std::isfinite(value) || value <= 0.0f) return false;
+	void* args[1]{&value};
+	void* exception = nullptr;
+	g_faceRuntime.invoke(StageLoader::cameraSetFarClip, camera, args, &exception);
+	return exception == nullptr;
+}
+bool HelperCameraTryGetOcclusion(void* camera, bool& value)
+{
+	if (!StageLoader::cameraGetOcclusion || !camera || !g_safeBones.unbox) return false;
+	void* exception = nullptr;
+	void* boxed = g_faceRuntime.invoke(StageLoader::cameraGetOcclusion, camera, nullptr, &exception);
+	void* data = boxed && !exception ? g_safeBones.unbox(boxed) : nullptr;
+	if (!data) return false;
+	value = *static_cast<bool*>(data);
+	return true;
+}
+bool HelperCameraSetOcclusion(void* camera, bool value)
+{
+	if (!StageLoader::cameraSetOcclusion || !camera) return false;
+	void* args[1]{&value};
+	void* exception = nullptr;
+	g_faceRuntime.invoke(StageLoader::cameraSetOcclusion, camera, args, &exception);
+	return exception == nullptr;
 }
 void* HelperGetGameObject(void* comp) { return StageLoader::GameObject(comp); }
 std::string HelperGetObjectName(void* obj)

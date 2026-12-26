@@ -26,6 +26,7 @@ void TestPlaybackAndTrackTimingGui(const std::filesystem::path& root)
 	configured.camera = {0.0f, -0.5f};
 	configured.audio = {1.0f, 2.0f};
 	app.core.motions[0].timing = configured;
+	app.core.player.Stop();
 	++app.core.libraryRevision;
 	app.contextPatch = [](GuiContext& context) { context.fnImportMotion = CaptureTimingGuiImport; };
 	app.Settle();

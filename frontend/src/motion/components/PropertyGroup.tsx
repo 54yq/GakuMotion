@@ -10,6 +10,7 @@ export interface PropertySectionProps {
   badge?: React.ReactNode
   className?: string
   bodyClassName?: string
+  moduleId?: string
   testId?: string
   divided?: boolean
   children: React.ReactNode
@@ -26,18 +27,19 @@ export function PropertySection({
   badge,
   className,
   bodyClassName,
+  moduleId,
   testId,
   divided = true,
   children,
 }: PropertySectionProps) {
   return (
-    <section className={cn('space-y-1.5', className)} data-testid={testId}>
+    <section className={cn('space-y-1.5', className)} data-gm-module={moduleId} data-testid={testId}>
       {(title || actions || badge || description) && (
         <div className="flex flex-wrap items-end justify-between gap-2 px-0.5">
           <div className="min-w-0 flex-1 space-y-0.5">
             {title && (
               <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-xs font-semibold tracking-wide text-foreground">{title}</h3>
+                <h3 className="text-sm font-semibold tracking-normal text-foreground">{title}</h3>
                 {badge}
               </div>
             )}
@@ -48,7 +50,7 @@ export function PropertySection({
       )}
       <div
         className={cn(
-          'rounded-lg border bg-card text-card-foreground',
+          'gm-surface rounded-lg border bg-card text-card-foreground',
           divided && 'divide-y divide-border/60',
           bodyClassName,
         )}
@@ -70,6 +72,7 @@ export interface CollapsiblePropertySectionProps {
   disabled?: boolean
   className?: string
   bodyClassName?: string
+  moduleId?: string
   testId?: string
   children: React.ReactNode
 }
@@ -88,6 +91,7 @@ export function CollapsiblePropertySection({
   disabled,
   className,
   bodyClassName,
+  moduleId,
   testId,
   children,
 }: CollapsiblePropertySectionProps) {
@@ -96,8 +100,8 @@ export function CollapsiblePropertySection({
       defaultOpen={defaultOpen}
       open={open}
       onOpenChange={onOpenChange}
-      className={cn('rounded-lg border bg-card text-card-foreground', className)}
-      data-testid={testId}
+      className={cn('gm-surface rounded-lg border bg-card text-card-foreground', className)}
+      data-gm-module={moduleId} data-testid={testId}
     >
       <CollapsibleTrigger
         disabled={disabled}
@@ -105,8 +109,8 @@ export function CollapsiblePropertySection({
       >
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
-            <RiArrowRightSFill className="size-4 text-muted-foreground transition-transform duration-150 group-data-[state=open]:rotate-90" />
-            <span className="text-xs font-semibold text-foreground">{title}</span>
+            <RiArrowRightSFill className="size-4 text-muted-foreground transition-transform duration-150 group-data-[panel-open]:rotate-90" />
+            <span className="text-base font-semibold text-foreground">{title}</span>
             {badge}
           </div>
           {description && <p className="pl-5 text-xs text-muted-foreground">{description}</p>}
@@ -136,11 +140,11 @@ export function PropertyRow({ label, description, htmlFor, className, children }
     <div className={cn('flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5', className)}>
       <div className="min-w-0 flex-1 space-y-0.5">
         {htmlFor ? (
-          <label htmlFor={htmlFor} className="block cursor-pointer text-[13px] font-medium text-foreground">
+          <label htmlFor={htmlFor} className="block cursor-pointer text-sm font-medium text-foreground">
             {label}
           </label>
         ) : (
-          <div className="text-[13px] font-medium text-foreground">{label}</div>
+          <div className="text-sm font-medium text-foreground">{label}</div>
         )}
         {description && <p className="text-xs text-muted-foreground">{description}</p>}
       </div>

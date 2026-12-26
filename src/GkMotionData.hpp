@@ -62,6 +62,37 @@ namespace GakuMotion
 		return std::string();
 	}
 
+	inline bool ParseSlotDirectoryIndex(std::string_view name, int& outSlot)
+	{
+		constexpr std::string_view kPrefix = "slot_";
+		if (name.size() <= kPrefix.size() || name.rfind(kPrefix, 0) != 0) return false;
+		const std::string_view digits = name.substr(kPrefix.size());
+		if (digits.empty() || digits.front() == '0') return false;
+		int value = 0;
+		for (char ch : digits)
+		{
+			if (ch < '0' || ch > '9') return false;
+			value = value * 10 + (ch - '0');
+			if (value > 256) return false;
+		}
+		if (value < 2) return false;
+		outSlot = value;
+		return true;
+	}
+
+	inline std::string ResolveMotionSlotDirectory(const std::string& trackDirectory, int slot1Based)
+	{
+		if (slot1Based <= 1 || trackDirectory.empty()) return trackDirectory;
+		std::string base = trackDirectory;
+		while (!base.empty() && (base.back() == '/' || base.back() == '\\')) base.pop_back();
+		return base + "/positions/slot_" + std::to_string(slot1Based);
+	}
+
+	inline std::string FindMotionSlotFile(const std::string& trackDirectory, int slot1Based)
+	{
+		return FindMotionFile(ResolveMotionSlotDirectory(trackDirectory, slot1Based));
+	}
+
 	// Gakumas humanoid parent chain, keyed by humanoid id.
 	//
 	// Source of truth: GAKUMAS_PARENT in tools/vmd2gkmotion/convert.py, cross-checked
@@ -237,6 +268,7 @@ namespace GakuMotion
 		// v4 channels use VLActorFaceModel names and normalized [0,1] weights.
 		std::vector<std::string> blendshape_names;
 		std::vector<float> blendshape_weights; // frame-major
+		std::string sourceMotionFile; // Exact file that supplied this loaded clip.
 
 		// True when bone_rotations holds canonical LOCAL deltas and therefore has
 		// to be written as aligned local rotations through setLocalRotation.
@@ -263,6 +295,7 @@ namespace GakuMotion
 			{
 				MotionClip candidate;
 				if (!candidate.ReadValidatedFile(filepath, allocationBudget, error)) return false;
+				candidate.sourceMotionFile = filepath;
 				*this = std::move(candidate);
 				return true;
 			}
@@ -407,40 +440,38 @@ namespace GakuMotion
 				out.clear();
 		}
 
-		void Sample(float timeSeconds, Vector3& outRootPos, std::vector<Quaternion>& outRotations,
-                    bool smoothSwingHead = false) const
+#ifdef GKMOTION_ENABLE_WRIST_MESH_PROBE
+		struct BodySourceSample
+		{
+			float sourceSeconds{}, fps{}, alpha{};
+			size_t frame0{}, frame1{};
+			bool valid{};
+		};
+#endif
+		void Sample(float timeSeconds, Vector3& outRootPos, std::vector<Quaternion>& outRotations
+#ifdef GKMOTION_ENABLE_WRIST_MESH_PROBE
+		            , BodySourceSample* observed = nullptr
+#endif
+		            ) const
 		{
 			const KineTexture::DenseClipView view{fps, total_frames, bone_count, root_positions, bone_rotations};
 			if (!std::isfinite(timeSeconds) || !KineTexture::ValidateDenseClipShape(view)) return;
 			outRotations.resize(bone_count);
+#ifdef GKMOTION_ENABLE_WRIST_MESH_PROBE
+			const auto sampled = KineTexture::SampleDensePose(view, timeSeconds, outRootPos, std::span<Quaternion>(outRotations));
+			if (sampled && observed)
+			{
+				// Same validated argument, float multiplication and end clamp as SampleDensePose.
+				const float position = (std::max)(0.0f, timeSeconds * view.fps);
+				const bool atEnd = position >= static_cast<float>(view.frame_count - 1);
+				const size_t frame0 = atEnd ? view.frame_count - 1 : static_cast<size_t>(position);
+				const size_t frame1 = (std::min)(frame0 + 1, view.frame_count - 1);
+				*observed = {timeSeconds, view.fps, atEnd ? 0.0f : position - static_cast<float>(frame0),
+					frame0, frame1, true};
+			}
+#else
 			KineTexture::SampleDensePose(view, timeSeconds, outRootPos, std::span<Quaternion>(outRotations));
-            if (!smoothSwingHead || !IsLocalDeltaStream()) return;
-
-            // Round short head/neck acceleration peaks before retargeting and
-            // Swing publishing. Symmetric taps keep the time of the turn.
-            constexpr float maxRadius = 1.f / 15.f;
-            constexpr float maxHalfCorrection = .034906585f; // 4 degrees / 2
-            const float position = timeSeconds * fps;
-            const float radius = (std::min)({maxRadius*fps, position, float(total_frames-1)-position});
-            if (!(radius>0.f)) return;
-            const auto jointAt = [&](float frame,size_t bone) {
-                frame=std::clamp(frame,0.f,float(total_frames-1));
-                const size_t first=static_cast<size_t>(frame);
-                const size_t next=(std::min)(first+1,size_t(total_frames-1));
-                return Quaternion::Slerp(bone_rotations[first*bone_count+bone],
-                    bone_rotations[next*bone_count+bone],frame-float(first));
-            };
-            for (size_t bone=0;bone<bones.size() && bone<outRotations.size();++bone) {
-                const auto id=bones[bone].humanoid_id;
-                if (id!=9 && id!=10) continue; // Unity humanoid Neck and Head
-                auto& rotation=outRotations[bone];
-                const auto midpoint=Quaternion::Slerp(jointAt(position-radius,bone),
-                    jointAt(position+radius,bone),.5f);
-                const float cosine=std::clamp(std::abs(Quaternion::Dot(rotation,midpoint)),0.f,1.f);
-                const float halfAngle=std::acos(cosine);
-                if (halfAngle>1e-5f)
-                    rotation=Quaternion::Slerp(rotation,midpoint,(std::min)(.5f,maxHalfCorrection/halfAngle));
-            }
+#endif
 		}
 	};
 } // namespace GakuMotion

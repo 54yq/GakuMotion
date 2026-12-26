@@ -2,11 +2,13 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import MotionApp from '@/motion/components/MotionApp'
+import * as ActorSlotStripMod from '@/motion/components/ActorSlotStrip'
 import { MotionErrorBoundary } from '@/motion/components/MotionErrorBoundary'
 import { setMotionBridge } from '@/motion/bridge'
 import {
   DEFAULT_CAMERA_SETTINGS,
   DEFAULT_PLAYER_STATE,
+  DEFAULT_STAGE_FORMATION,
   DEFAULT_STAGE_SETTINGS,
   defaultSoleSettings,
   defaultStudioSettings,
@@ -47,6 +49,11 @@ const PHASE2_CAPABILITIES: MotionMethodName[] = [
   'library.import',
   'library.probeFiles',
   'library.startEdit',
+  'library.probeAudio',
+  'library.getCover',
+  'clock.setRunMode',
+  'clock.configure',
+  'audioEffect.set',
   'actors.selectTarget',
   'facial.setWeights',
   'facial.save',
@@ -66,10 +73,13 @@ const PHASE2_CAPABILITIES: MotionMethodName[] = [
   'drop.setTarget',
   'drop.poll',
   'drop.peek',
-  'ensemble.set',
-  'ensemble.presetSave',
-  'ensemble.presetLoad',
-  'ensemble.probe',
+  'actors.getPortrait',
+  'formation.selectSlot',
+  'formation.swapSlots',
+  'formation.setSlotOffset',
+  'formation.resetSlotOffset',
+  'formation.saveSlotOffset',
+  'formation.setSlotSource',
   'bone.get',
   'bone.set',
   'bone.reset',
@@ -189,6 +199,9 @@ class FakeNativePhase2Bridge implements MotionBridgeClient {
                 hasFacial: true,
                 hasCamera: false,
                 hasAudio: true,
+                isGroup: false,
+                positionCount: 1,
+                positions: [],
               },
             ],
           },
@@ -203,11 +216,35 @@ class FakeNativePhase2Bridge implements MotionBridgeClient {
           actors: {
             epoch: 2,
             actors: [
-              { token: 101, label: '咲季 · 1', selected: true },
-              { token: 102, label: '凛 · 2', selected: false },
+              { token: 101, label: '咲季 · 1', character: 'hski', displayName: '花海咲季', shortName: '咲季', selected: true },
+              { token: 102, label: '凛 · 2', character: 'ttmr', displayName: '月村手毬', shortName: '凛', selected: false },
             ],
             targetLabel: '咲季 · 1',
             boundLabel: '尚未绑定角色',
+          },
+          formation: {
+            ...DEFAULT_STAGE_FORMATION,
+            slotCount: 2,
+            slots: [
+              {
+                ...DEFAULT_STAGE_FORMATION.slots[0],
+                slotIndex: 0,
+                occupied: true,
+                actorToken: 101,
+                character: 'hski',
+                shortName: '咲季',
+                displayName: '花海咲季',
+              },
+              {
+                ...DEFAULT_STAGE_FORMATION.slots[0],
+                slotIndex: 1,
+                occupied: true,
+                actorToken: 102,
+                character: 'ttmr',
+                shortName: '凛',
+                displayName: '月村手毬',
+              },
+            ],
           },
           camera: {
             settings: { ...DEFAULT_CAMERA_SETTINGS },
@@ -225,29 +262,6 @@ class FakeNativePhase2Bridge implements MotionBridgeClient {
           },
           facial: { weights: { overall: 1, brow: 1, eye: 1, mouth: 1 }, notice: '' },
           position: { offset: { x: 0, y: 0, z: 0 }, notice: '' },
-          ensemble: {
-            settings: {
-              enabled: false,
-              masterSlot: 0,
-              cameraSlot: 0,
-              slots: [0, 1, 2].map(() => ({
-                enabled: false,
-                actorToken: 0,
-                actorHint: '',
-                motionKey: '',
-                offset: { x: 0, y: 0, z: 0 },
-                yawDegrees: 0,
-              })),
-            },
-            revision: 1,
-            actorEpoch: 2,
-            available: true,
-            verified: true,
-            probeEnabled: false,
-            active: false,
-            notice: '',
-            physics: [],
-          },
           physicsBackend: 2,
           musicVolumeSupport: 1,
           musicVolumeNotice: '',
@@ -273,6 +287,7 @@ class FakeNativePhase2Bridge implements MotionBridgeClient {
             mikuEyeFit: true,
             mikuFitAllowUnverified: false,
             waistSupport: true,
+            beforeQuartz: true,
           },
           mouthFitStatus: '尚未接管',
           eyeFitStatus: '尚未接管',
@@ -373,19 +388,82 @@ describe('Phase 2 C++ wire contract & crash resilience', () => {
 
     await waitFor(() => expect(screen.getByTestId('library-page')).toBeInTheDocument())
     await user.click(screen.getByRole('button', { name: '舞台' }))
-    await user.click(screen.getByText('高级场景编辑'))
-    await user.click(screen.getByLabelText('手动管理固定资产'))
+    expect(screen.getByRole('heading', { name: '高级场景编辑' })).toBeVisible()
+    expect(screen.queryByLabelText('自定义场景节点')).toBeNull()
+    await user.click(screen.getByText('场景节点管理'))
+    await user.click(screen.getByLabelText('自定义场景节点'))
 
-    const group = await screen.findByRole('button', { name: /StageRoot/ })
-    expect(screen.queryByText('Collider')).not.toBeInTheDocument()
-    await user.click(group)
+    await waitFor(() => expect(screen.getByText('StageRoot')).toBeInTheDocument())
     expect(screen.getByText('Collider')).toBeInTheDocument()
 
     // Even if a bridge returns {}, StagePage normalizes nodes to [] instead of throwing.
     bridge.scanPayload = {}
     await user.click(screen.getByRole('button', { name: '扫描场景节点' }))
-    await waitFor(() => expect(screen.getByText('尚未扫描或没有候选节点。')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('无候选节点')).toBeInTheDocument())
     expect(screen.queryByTestId('motion-error-boundary')).not.toBeInTheDocument()
+  })
+
+  it('finds known stage nodes by localized function without giving their children the same alias', async () => {
+    const user = userEvent.setup()
+    const bridge = new FakeNativePhase2Bridge()
+    const node: StageNode = {
+      index: 0,
+      name: 'Lighting&PostEffects / Bloom & ToneMapping',
+      displayName: 'Bloom & ToneMapping',
+      parentIndex: -1,
+      depth: 0,
+      hasChildren: true,
+      currentlyActive: true,
+      isColliderLocked: false,
+      isIdentifiedBackground: false,
+      isLightingRoot: false,
+      isLightingNode: false,
+    }
+    bridge.scanPayload = { nodes: [node, {
+      ...node,
+      index: 1,
+      name: node.name + ' / Helper',
+      displayName: 'Helper',
+      parentIndex: 0,
+      depth: 1,
+      hasChildren: false,
+    }] }
+    setMotionBridge(bridge)
+    render(<MotionApp />)
+
+    await waitFor(() => expect(screen.getByTestId('library-page')).toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: '舞台' }))
+    expect(screen.getByRole('heading', { name: '高级场景编辑' })).toBeVisible()
+    expect(screen.queryByLabelText('自定义场景节点')).toBeNull()
+    await user.click(screen.getByText('场景节点管理'))
+    await user.click(screen.getByLabelText('自定义场景节点'))
+    await screen.findByText('Helper')
+
+    const filter = screen.getByRole('textbox', { name: '过滤场景节点' })
+    const query = async (value: string) => {
+      await user.clear(filter)
+      await user.type(filter, value)
+    }
+    const expectOnlyMatchedNode = () => {
+      expect(screen.getByText(node.displayName)).toBeInTheDocument()
+      expect(screen.queryByText('Helper')).not.toBeInTheDocument()
+    }
+
+    await query('色调映射')
+    expectOnlyMatchedNode()
+    act(() => bridge.emit('language.changed', { language: 'zh-TW' }))
+    expect(screen.queryByText(node.displayName)).not.toBeInTheDocument()
+    await query('色調映射')
+    expectOnlyMatchedNode()
+    act(() => bridge.emit('language.changed', { language: 'en' }))
+    await query('toNE mapping')
+    expectOnlyMatchedNode()
+    act(() => bridge.emit('language.changed', { language: 'ja' }))
+    await query('ブルーム')
+    expectOnlyMatchedNode()
+    await query('lighting&posteffects')
+    expect(screen.getByText(node.displayName)).toBeInTheDocument()
+    expect(screen.getByText('Helper')).toBeInTheDocument()
   })
 
   it('catches page render failures in MotionErrorBoundary while keeping navigation alive', async () => {
@@ -396,14 +474,13 @@ describe('Phase 2 C++ wire contract & crash resilience', () => {
     render(<MotionApp />)
     await waitFor(() => expect(screen.getByTestId('library-page')).toBeInTheDocument())
 
-    await user.click(screen.getByRole('button', { name: '动作' }))
-    const spy = vi.spyOn(motionStore, 'ensembleDraftError').mockImplementation(() => {
+    const spy = vi.spyOn(ActorSlotStripMod, 'ActorSlotStrip').mockImplementation(() => {
       throw new Error('synthetic render explosion')
     })
     try {
-      await user.click(screen.getByText('多人舞台（最多3人）'))
+      await user.click(screen.getByRole('button', { name: '动作' }))
       const boundary = await screen.findByTestId('motion-error-boundary')
-      expect(boundary).toHaveTextContent('当前页面渲染遇到异常')
+      expect(boundary).toHaveTextContent('当前页面渲染异常')
       expect(boundary).toHaveTextContent('synthetic render explosion')
       expect(screen.getByTestId('motion-sidebar')).toBeInTheDocument()
       expect(screen.getByTestId('transport-bar')).toBeInTheDocument()
@@ -474,7 +551,7 @@ describe('Phase 2 C++ wire contract & crash resilience', () => {
     expect(screen.queryByTestId('import-progress-modal')).not.toBeInTheDocument()
   })
 
-  it('supports editing unoverridden bones in BoneSection and selecting slot actor/motion in EnsembleSection', async () => {
+  it('supports editing unoverridden bones in BoneSection and selecting slots in ActorSlotStrip', async () => {
     const user = userEvent.setup()
     const bridge = new FakeNativePhase2Bridge()
     setMotionBridge(bridge)
@@ -482,19 +559,14 @@ describe('Phase 2 C++ wire contract & crash resilience', () => {
     await waitFor(() => expect(screen.getByTestId('library-page')).toBeInTheDocument())
 
     await user.click(screen.getByRole('button', { name: '动作' }))
-    await user.click(screen.getByText('多人舞台（最多3人）'))
-    await user.click(screen.getByRole('combobox', { name: '演员1 角色' }))
-    await user.click(await screen.findByRole('option', { name: '凛 · 2' }))
-    expect(motionStore.getState().ensembleDraft.slots[0].actorToken).toBe(102)
+    expect(screen.getByTestId('actor-slot-strip')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('combobox', { name: '演员1 动作' }))
-    await user.click(await screen.findByRole('option', { name: 'Starlight Step' }))
-    expect(motionStore.getState().ensembleDraft.slots[0].motionKey).toBe('starlight-step')
-
-    await user.click(screen.getByText('高级动作设置'))
-    await user.click(screen.getByRole('button', { name: '头部 (Head)' }))
+    expect(screen.getByRole('heading', { name: '高级动作设置' })).toBeVisible()
+    expect(screen.queryByTestId('bone-section')).toBeNull()
+    await user.click(screen.getByText('角色模型调整'))
+    await user.click(screen.getByRole('button', { name: '头部' }))
     const editor = screen.getByTestId('bone-editor')
-    expect(editor).toHaveTextContent('头部 (Head)')
+    expect(editor).toHaveTextContent('头部')
     await user.click(within(editor).getAllByRole('button', { name: '+5°' })[0])
     const boneSetCall = bridge.calls.find((call) => call.method === 'bone.set')
     expect(boneSetCall?.params).toMatchObject({ humanoidId: 10, boneName: 'Head', pitch: 5 })
@@ -513,7 +585,7 @@ describe('Phase 2 C++ wire contract & crash resilience', () => {
 
     await user.click(screen.getByRole('button', { name: '设置' }))
     await user.click(screen.getByRole('switch', { name: '开发者模式' }))
-    await user.click(screen.getByRole('button', { name: '[开发]' }))
+    await user.click(screen.getByRole('button', { name: '开发' }))
     expect(screen.getByTestId('developer-page')).toBeInTheDocument()
 
     await user.click(screen.getByRole('tab', { name: '遥测与诊断' }))
@@ -525,7 +597,7 @@ describe('Phase 2 C++ wire contract & crash resilience', () => {
     await user.click(screen.getByRole('tab', { name: '鞋底测量 v2' }))
     expect(screen.getByTestId('sole-tab')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('tab', { name: 'Pitch Demo [Experimental]' }))
+    await user.click(screen.getByRole('tab', { name: '足部俯仰实验' }))
     expect(screen.getByTestId('sole-pitch-tab')).toBeInTheDocument()
 
     await user.click(screen.getByRole('tab', { name: '摄影舞台替换' }))

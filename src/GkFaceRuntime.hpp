@@ -1,4 +1,5 @@
 #pragma once
+#include "GkFaceIdentity.hpp"
 #include <cstdint>
 
 namespace GakuMotion

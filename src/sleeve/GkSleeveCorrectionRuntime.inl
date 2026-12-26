@@ -51,7 +51,6 @@ namespace SleeveCorrectionRuntime
 	inline std::future<Library> libraryJob;
 	inline std::vector<std::future<Profile>> profileJobs;
 	inline Library library;
-	inline bool hasReferenceFiles{};
 	inline std::filesystem::path libraryPath;
 	inline Clock::time_point retryLibrary{};
 	inline Clock::time_point nextSettingsPoll{};
@@ -129,12 +128,7 @@ namespace SleeveCorrectionRuntime
 		}
 		if (!library.profiles.empty() || Clock::now() < retryLibrary || core.configRoot.empty()) return;
 		retryLibrary = Clock::now() + 8s;
-		const auto config = MotionPathFromUtf8(core.configRoot);
-		std::error_code ec;
-		hasReferenceFiles = std::filesystem::is_regular_file(config / "sleeve-volume.gkslv", ec) &&
-			std::filesystem::is_regular_file(config / "sleeve-upper-twist.gktwist", ec);
-		libraryPath = config / "sleeve-correction";
-		if (!std::filesystem::is_directory(libraryPath, ec)) return;
+		libraryPath = MotionPathFromUtf8(core.configRoot) / "sleeve-correction";
 		libraryJob = std::async(std::launch::async, [path = libraryPath]()
 		{
 			Library result;
@@ -303,7 +297,7 @@ namespace SleeveCorrectionRuntime
 	inline void RequestPhase(Actor& state, const GakuMotion::MotionPlayer& track)
 	{
 		using namespace std::chrono_literals;
-		const auto path = MotionPathFromUtf8(track.currentMotionDir);
+		const auto path = MotionPathFromUtf8(track.CurrentSlotDirectory());
 		if (path.empty()) return;
 		const auto frames = track.clip.total_frames;
 		const auto fps = track.clip.fps;
@@ -382,7 +376,8 @@ namespace SleeveCorrectionRuntime
 		}
 		auto* entry = core.sceneActorRegistry.Find(actor);
 		if (!entry || !entry->token) return;
-		auto* track = ActorGroundShadow::PlayerForActor(actor);
+		auto* track = core.PlayerForActor(actor);
+		if (!track && !core.formation.active) track = &core.player;
 		if (!track || track->controller.footPoseWriteStamp.actor != actor ||
 			track->state == GakuMotion::PlaybackState::Stopped)
 		{
@@ -391,21 +386,21 @@ namespace SleeveCorrectionRuntime
 		}
 		RefreshLibrary(core);
 		PollAutomaticProfiles();
-		if (libraryJob.valid() || (library.profiles.empty() && !hasReferenceFiles)) return;
+		if (libraryJob.valid()) return;
 		const auto token = entry->token;
 		auto& slot = actors[token];
 		if (!slot) slot = std::make_unique<Actor>();
 		auto& state = *slot;
 		const auto now = Clock::now();
 		if (now < state.retry) return;
-		if (!state.mesh.Ready() && (library.profiles.empty() || !BindRenderer(actor, state)))
+		if (!state.mesh.Ready() && !BindRenderer(actor, state))
 		{
 			RequestAutomaticProfile(core, actor, state);
 			state.retry = now + 2s;
 			return;
 		}
 		core.sleeveCorrectionAvailable = true;
-		const float at = track->AppliedMotionSourceTime();
+		const float at = track->MotionSourceTime();
 		if (!std::isfinite(at)) return;
 		const auto previousPhase = state.phase;
 		RequestPhase(state, *track);

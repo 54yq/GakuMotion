@@ -1,5 +1,8 @@
 #pragma once
 #include "GakuBurstBridge.h"
+#include "GakuSwingPhysics.h"
+#include "GkNativeGraphInput.hpp"
+#include "GkIdolController.hpp"
 #include "GkNativeSwingRenderPose.hpp"
 #include <windows.h>
 #include <string>
@@ -10,8 +13,9 @@ namespace GakuMotion
 	// a versioned C ABI and copies the body's actual application-level outputs.
 	class BurstBridgeClient
 	{
+		friend struct BurstBridgeClientTestAccess;
 		HMODULE module_{};
-		bool supportsSceneForceFilter_{};
+		bool supportsSceneForceFilter_{}, supportsPhotoStep_{};
 		GbbApi api_{};
 		std::wstring path_;
 		bool attempted_{};
@@ -21,7 +25,9 @@ namespace GakuMotion
 		uint64_t lastSequence_{};
 		std::chrono::steady_clock::time_point lastMatch_{};
 		GbbConfig config_{};
-		GbbFrame previousRenderInput_{};
+		GakuSwingPhysicsServiceV1 swingPhysicsService_{};
+		bool hasSwingPhysicsService_{};
+		NativeSwingRenderHistory renderHistory_;
 
 		static HMODULE LoadGuarded(const wchar_t* path)
 		{
@@ -42,6 +48,12 @@ namespace GakuMotion
 		static int ConfigureGuarded(const GbbApi& api, const GbbConfig* config)
 		{
 			__try { return api.configure(config); }
+			__except (EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
+		}
+
+		static int SetSwingPhysicsGuarded(GbbSetSwingPhysicsServiceFn fn, const void* service)
+		{
+			__try { return fn(service); }
 			__except (EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
 		}
 
@@ -68,24 +80,6 @@ namespace GakuMotion
 			__try { return api.dump_traces(path); }
 			__except (EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
 		}
-		using ProbeFn = int (GBB_CALL*)();
-		using ActorProbeFn = int (GBB_CALL*)(void*, void*);
-		using ActorProbeReadFn = int (GBB_CALL*)(void**, uint64_t*, uint64_t*, uint64_t*);
-		static int ActorProbeGuarded(ActorProbeFn fn, void* actor, void* animator)
-		{
-			__try { return fn ? fn(actor, animator) : GBB_E_UNAVAILABLE; }
-			__except (EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
-		}
-		static int ActorProbeReadGuarded(ActorProbeReadFn fn, void** actor, uint64_t* matched, uint64_t* other, uint64_t* bad)
-		{
-			__try { return fn ? fn(actor, matched, other, bad) : GBB_E_UNAVAILABLE; }
-			__except (EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
-		}
-		static int ProbeGuarded(ProbeFn fn)
-		{
-			__try { return fn ? fn() : GBB_E_UNAVAILABLE; }
-			__except (EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
-		}
 
 		static int ClearGuarded(const GbbApi& api, uint32_t flags)
 		{
@@ -105,11 +99,10 @@ namespace GakuMotion
 		}
 
 	public:
-		bool renderPoseAligned{};
+    bool SupportsSceneForces() const { return supportsSceneForceFilter_; }
 		std::string reason{"not_requested"};
 		GbbStatus status{};
 		GbbPerf perf{};
-		int lastPublishResult{GBB_PENDING};
 		bool HasCaptureInput() const noexcept { return captureInputOutstanding_; }
 
 		// Uses only the already negotiated ABI. The companion's Clear cancels
@@ -134,8 +127,7 @@ namespace GakuMotion
 
 		bool ClearForCapture()
 		{
-			previousRenderInput_ = {};
-			renderPoseAligned = false;
+			renderHistory_.Clear();
 			if (!captureInputOutstanding_) return true;
 			if (!api_.publish) return !captureInputOutstanding_;
 			GbbStatus observed{};
@@ -154,6 +146,7 @@ namespace GakuMotion
 
 		bool Fail(const char* detail)
 		{
+			renderHistory_.Clear();
 			if (!faulted_ && api_.clear) ClearGuarded(api_, 0);
 			faulted_ = true;
 			reason = detail;
@@ -162,14 +155,31 @@ namespace GakuMotion
 			return false;
 		}
 
-		void Configure(const wchar_t* pluginsRoot, GbbLogFn log, void* context)
+		void SetSwingPhysicsService(const GakuSwingPhysicsServiceV1* swingPhysics)
 		{
-			if (pluginsRoot && *pluginsRoot) path_ = std::wstring(pluginsRoot) + L"/GakuBurstBridge.dll";
+			hasSwingPhysicsService_ = false;
+			swingPhysicsService_ = {};
+			if (swingPhysics &&
+				swingPhysics->abiVersion == GAKU_SWING_PHYSICS_VERSION &&
+				swingPhysics->structSize >= sizeof(GakuSwingPhysicsServiceV1) &&
+				swingPhysics->acquireTarget && swingPhysics->releaseTarget &&
+				swingPhysics->registerPoseInjector && swingPhysics->unregisterPoseInjector)
+			{
+				swingPhysicsService_ = *swingPhysics;
+				hasSwingPhysicsService_ = true;
+			}
+		}
+
+		void Configure(const wchar_t* pluginsRoot, GbbLogFn log, void* context,
+		               const GakuSwingPhysicsServiceV1* swingPhysics = nullptr)
+		{
+			if (pluginsRoot && *pluginsRoot) path_ = std::wstring(pluginsRoot) + L"\\GakuBurstBridge.dll";
 			config_ = {};
 			config_.size = sizeof(config_);
 			config_.version = GBB_API_VERSION;
 			config_.log = log;
 			config_.log_context = context;
+			SetSwingPhysicsService(swingPhysics);
 		}
 
 		bool Ensure()
@@ -220,22 +230,30 @@ namespace GakuMotion
 				reason = "client_pin_failed";
 				return false;
 			}
+			if (hasSwingPhysicsService_)
+			{
+				if (auto setSwing = reinterpret_cast<GbbSetSwingPhysicsServiceFn>(
+						GetProcAddress(module_, "GakuBurstBridge_SetSwingPhysicsService")))
+				{
+					SetSwingPhysicsGuarded(setSwing, &swingPhysicsService_);
+				}
+			}
 			if (ConfigureGuarded(next, &config_) != GBB_OK)
 			{
 				reason = "companion_configure_failed";
 				return false;
 			}
 			api_ = next;
-			supportsSceneForceFilter_ = GetProcAddress(module_,"GakuBurstBridge_SupportsSceneForceFilter") != nullptr;
+			supportsPhotoStep_ = GetProcAddress(module_, "GakuBurstBridge_PhotoNativeStepV1") != nullptr;
+        supportsSceneForceFilter_ = GetProcAddress(module_, "GakuBurstBridge_SupportsSceneForceFilter") != nullptr;
 			reason = "discovering";
 			return true;
 		}
 
-		bool Faulted() const { return faulted_; }
 		bool Publish(const IdolBoneBinding& b, const IdolController& ctrl, float time, int frame,
-		             bool alignRenderPose = false,
-                     bool noSceneForces = false, bool (*onAccepted)(const GbbFrame&)=nullptr)
+		             bool beforeQuartz = false, bool sleeveDiagnostics = false, bool filterSceneForces = false, bool alignPose = false, bool photoStep = false)
 		{
+			if (!alignPose) renderHistory_.Clear();
 			if (!Ensure()) return false;
 			if (faulted_) return false;
 			if (!b.cachedAnimator || !ctrl.fnGetLocalRotation || !ctrl.fnGetLocalPosition)
@@ -243,8 +261,11 @@ namespace GakuMotion
 				// Actor/Animator resolution can trail the first Play command by a
 				// frame. Pending binding is not a native fault; cancel any old
 				// packet and retry when the normal body binding becomes ready.
-				if (api_.clear) ClearGuarded(api_, 0);
-				reason = "body_binding_pending";
+				if (!ClearForCapture()) {
+                    reason = "body_binding_clear_unconfirmed";
+                    return false;
+                }
+                reason = "body_binding_pending";
 				status = {};
 				perf = {};
 				return false;
@@ -253,8 +274,10 @@ namespace GakuMotion
 			packet.size = sizeof(packet);
 			packet.version = GBB_API_VERSION;
 			packet.flags = GBB_FRAME_INJECT;
-            if (noSceneForces && supportsSceneForceFilter_)
-                packet.flags |= GBB_FRAME_NO_SCENE_FORCES;
+			if (beforeQuartz) packet.flags |= GBB_FRAME_BEFORE_QUARTZ;
+			if (sleeveDiagnostics) packet.flags |= GBB_FRAME_SLEEVE_DIAGNOSTICS;
+			if (photoStep && supportsPhotoStep_) packet.flags |= GBB_FRAME_PHOTOGRAPHY_NATIVE_STEP;
+        if (filterSceneForces && supportsSceneForceFilter_) packet.flags |= GBB_FRAME_NO_SCENE_FORCES;
 			packet.actor = b.actor;
 			packet.animator = b.cachedAnimator;
 			packet.clip_time = time;
@@ -268,12 +291,8 @@ namespace GakuMotion
 				ctrl.fnGetLocalRotation(pose.transform, &pose.local_rotation.x);
 				ctrl.fnGetLocalPosition(pose.transform, &pose.local_position.x);
 			}
-			const auto previousRenderInput = previousRenderInput_;
-			previousRenderInput_ = alignRenderPose ? packet : GbbFrame{};
-			renderPoseAligned = false;
 			captureInputOutstanding_ = true;
 			const int result = PublishGuarded(api_, &packet);
-			lastPublishResult = result;
 			status = {};
 			status.size = sizeof(status);
 			status.version = GBB_API_VERSION;
@@ -287,8 +306,7 @@ namespace GakuMotion
 				return Fail("companion_observer_fault");
 			if (result != GBB_OK && result != GBB_PENDING) return Fail("companion_publish_rejected");
 			if (status.injection_fault || status.state == GBB_STATE_FAULTED) return Fail("companion_faulted");
-			// Current transforms still match the packet here. Never reset from the previous render pose.
-			if (result == GBB_OK && onAccepted && onAccepted(packet)) alignRenderPose = false;
+			NotifyNativeGraph(packet,status,result);
 			if (status.state == GBB_STATE_INJECTING && status.injected && status.writes && status.actor == b.actor)
 			{
 				const auto now = std::chrono::steady_clock::now();
@@ -304,91 +322,38 @@ namespace GakuMotion
 				{
 					// A main-thread hitch may expire the preceding packet before
 					// a job can consume the fresh one just published above.
-					// Keep it queued and wait for the next confirmed native pass.
+					// Leave it queued so the next job can confirm consumption.
 					reason = "native_pending_stale";
 					return false;
 				}
-				reason = "native";
-				if (alignRenderPose) renderPoseAligned = AlignNativeSwingRenderPose(previousRenderInput, packet, status, ctrl);
+				if (alignPose && result == GBB_OK)
+				{
+					if (renderHistory_.Present(packet, status, ctrl) && config_.log &&
+						(renderHistory_.alignedCount == 1 || (renderHistory_.alignedCount % 300) == 0))
+					{
+						char msg[128]{};
+						std::snprintf(msg, sizeof(msg), "[SwingAlign] solo aligned=%llu skipped=%llu frame=%d",
+							static_cast<unsigned long long>(renderHistory_.alignedCount),
+							static_cast<unsigned long long>(renderHistory_.skippedCount), frame);
+						config_.log(config_.log_context, 0, msg);
+					}
+				}
+                else renderHistory_.Clear();
+                reason = "native";
 				return true;
 			}
 			reason = "native_pending";
 			return false;
 		}
 
-        bool SampleSwingOutput(void* actor, void* transform, int frame, GbbSwingOutputSample& result) const
-        {
-            const auto fn = module_ ? reinterpret_cast<GbbSampleSwingOutputFn>(
-                GetProcAddress(module_, "GakuBurstBridge_SampleSwingOutput")) : nullptr;
-            if (!fn || !transform) return false;
-            result = {};
-            result.size = sizeof(result);
-            __try { return fn(actor,transform,frame,&result)==GBB_OK && result.source_frame==frame-1; }
-            __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
-        }
-
-        bool ReadSwingInputs(void* actor, void* transform, uint32_t slot, int frame, GbbSwingInputSample& result) const
-        {
-            const auto fn=module_ ? reinterpret_cast<GbbReadSwingInputsFn>(
-                GetProcAddress(module_,"GakuBurstBridge_ReadSwingInputs")) : nullptr;
-            if (!fn) return false;
-            result={};
-            result.size=sizeof(result);
-            __try { return fn(actor,transform,slot,frame,&result)==GBB_OK && result.source_frame==frame-1; }
-            __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
-        }
-
-        int SampleSwingState(void* actor,void* transform,uint32_t slot,int frame,GbbSwingStateSample& result) const
-        {
-            const auto fn=module_ ? reinterpret_cast<GbbSampleSwingStateFn>(
-                GetProcAddress(module_,"GakuBurstBridge_SampleSwingState")) : nullptr;
-            result={};
-            result.size=sizeof(result);
-            if (!fn || !transform) {
-                std::snprintf(result.reason,sizeof(result.reason),"%s",fn ? "target_transform_missing" : "bridge_export_missing");
-                return fn ? GBB_E_BINDING : GBB_E_UNAVAILABLE;
-            }
-            __try { return fn(actor,transform,slot,frame,&result); }
-            __except(EXCEPTION_EXECUTE_HANDLER) { return GBB_E_FAULT; }
-        }
-
 		int DumpTraces(const wchar_t* path) const
 		{
 			return api_.dump_traces ? DumpGuarded(api_, path) : GBB_E_UNAVAILABLE;
 		}
-		int BeginReadOnlyProbe()
-		{
-			if (!Ensure() || faulted_ || !module_) return GBB_E_UNAVAILABLE;
-			return ProbeGuarded(reinterpret_cast<ProbeFn>(GetProcAddress(module_, "GakuBurstBridge_BeginReadOnlyProbe")));
-		}
-		int EndReadOnlyProbe()
-		{
-			return module_ ? ProbeGuarded(reinterpret_cast<ProbeFn>(GetProcAddress(module_, "GakuBurstBridge_EndReadOnlyProbe"))) : GBB_E_UNAVAILABLE;
-		}
-		int ObserveActor(void* actor, void* animator)
-		{
-			return module_ ? ActorProbeGuarded(reinterpret_cast<ActorProbeFn>(GetProcAddress(module_, "GakuBurstBridge_ObserveActor")), actor, animator) : GBB_E_UNAVAILABLE;
-		}
-		int ReadActorObservation(void** actor, uint64_t* matched, uint64_t* other, uint64_t* bad) const
-		{
-			return module_ ? ActorProbeReadGuarded(reinterpret_cast<ActorProbeReadFn>(GetProcAddress(module_, "GakuBurstBridge_ReadActorObservation")), actor, matched, other, bad) : GBB_E_UNAVAILABLE;
-		}
-		bool ReadObservationPerf(GbbPerf& out) const
-		{
-			if (!api_.get_perf) return false;
-			out = {}; out.size = sizeof(out); out.version = GBB_API_VERSION;
-			return PerfGuarded(api_, &out) == GBB_OK && out.size == sizeof(out) && out.version == GBB_API_VERSION;
-		}
-		bool ReadObservationStatus(GbbStatus& out) const {
-			if(!api_.get_status)return false;
-			out={};out.size=sizeof(out);out.version=GBB_API_VERSION;
-			return StatusGuarded(api_,&out)==GBB_OK&&out.size==sizeof(out)&&out.version==GBB_API_VERSION&&
-				!out.injection_fault&&out.state>=GBB_STATE_DISCOVERING&&out.state<=GBB_STATE_INJECTING;
-		}
 
 		void Clear()
 		{
-			previousRenderInput_ = {};
+			renderHistory_.Clear();
 			if (api_.clear && ClearGuarded(api_, GBB_CLEAR_RESET_FAULT) == GBB_OK)
 				captureInputOutstanding_ = false;
 			status = {};
@@ -400,10 +365,10 @@ namespace GakuMotion
 
 		void RetryUnavailable() { if (!stopped_ && !api_.publish) attempted_ = false; }
 
-		void Shutdown()
+		void Shutdown(bool invokeModuleShutdown = true)
 		{
 			stopped_ = true;
-			if (api_.shutdown) ShutdownGuarded(api_);
+			if (invokeModuleShutdown && api_.shutdown) ShutdownGuarded(api_);
 			api_ = {};
 			// Keep the module reference until process exit: a worker may still be
 			// returning through the companion's pinned native trampoline.

@@ -22,8 +22,7 @@ param(
     [string]$KineTextureInclude = '',
     [string]$VisualStudioPath = '',
     [string]$WindowsSdkRoot = '',
-    [string]$OutputRoot = '',
-    [string]$FixtureRoot = ''
+    [string]$OutputRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -123,30 +122,32 @@ $testArgs = @('-nologo', '/std:c++20', '/utf-8', '/O1', '/W3', '/EHsc', '/D_CRT_
               "-I$srcDir", "-I$incDir", "-I$KineTextureInclude", "-I$PSScriptRoot",
               $testSource, "-Fe:$testExe", "-Fo:$testObj")
 
-Write-Host "=== [1/3] Build and run offline unit tests (MSVC) ===" -ForegroundColor Cyan
+Write-Host "=== [1/4] Build and run offline unit tests (MSVC) ===" -ForegroundColor Cyan
 & $compiler @testArgs
 if ($LASTEXITCODE -ne 0) { throw "Unit test build failed (exit=$LASTEXITCODE)" }
 Write-Host "  built: $testExe" -ForegroundColor Green
 
-if ([string]::IsNullOrWhiteSpace($FixtureRoot)) { $FixtureRoot = $RepoRoot }
-& $testExe $FixtureRoot
-$testExit = $LASTEXITCODE
+# Core fixtures use fixed names inside the process temp directory.
+# Keep concurrent release runs in separate fixture directories.
+$coreFixtureDir = Join-Path ([IO.Path]::GetFullPath($buildDir)) ("core-fixtures-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $coreFixtureDir | Out-Null
+$previousCoreTemp = $env:TEMP
+$previousCoreTmp = $env:TMP
+try {
+    $env:TEMP = $coreFixtureDir
+    $env:TMP = $coreFixtureDir
+    & $testExe $RepoRoot
+    $testExit = $LASTEXITCODE
+} finally {
+    [Environment]::SetEnvironmentVariable('TEMP', $previousCoreTemp)
+    [Environment]::SetEnvironmentVariable('TMP', $previousCoreTmp)
+}
 if ($testExit -ne 0) {
     Write-Host "Unit tests FAILED (exit=$testExit)" -ForegroundColor Red
+    Write-Host "  Core fixtures: $coreFixtureDir" -ForegroundColor DarkGray
     exit $testExit
 }
 Write-Host "  all unit tests passed" -ForegroundColor Green
-
-# Exercise assignment edge cases independently of the Core integration suite.
-$ensembleExe = Join-Path $buildDir 'test_ensemble.exe'
-$ensembleArgs = @('-nologo', '/std:c++20', '/utf-8', '/EHsc', '/MT', '/W4',
-    (Join-Path $PSScriptRoot 'test_ensemble.cpp'),
-    "/Fe:$ensembleExe", "/Fo:$(Join-Path $objDir 'test_ensemble.obj')")
-& $compiler @ensembleArgs
-if ($LASTEXITCODE -ne 0) { throw "Ensemble assignment test build failed (exit=$LASTEXITCODE)" }
-& $ensembleExe
-if ($LASTEXITCODE -ne 0) { throw "Ensemble assignment tests failed (exit=$LASTEXITCODE)" }
-Write-Host "  ensemble assignment and timing checks passed" -ForegroundColor Green
 
 $mikuRunnerExe = Join-Path $buildDir 'miku_fit_runner.exe'
 $mikuRunnerArgs = @('-nologo', '/std:c++20', '/utf-8', '/O2', '/EHsc', '/MT', '/W4',
@@ -155,7 +156,30 @@ $mikuRunnerArgs = @('-nologo', '/std:c++20', '/utf-8', '/O2', '/EHsc', '/MT', '/
 & $compiler @mikuRunnerArgs
 if ($LASTEXITCODE -ne 0) { throw "Miku fit JSONL runner build failed (exit=$LASTEXITCODE)" }
 
-Write-Host "=== [2/3] Stage-load detour forwarding and metadata ===" -ForegroundColor Cyan
+$ozzDir = Join-Path $RepoRoot 'deps\ozz-animation'
+$ozzTestExe = Join-Path $buildDir 'test_ozz_two_bone.exe'
+$ozzArgs = @('-nologo', '/std:c++20', '/utf-8', '/O2', '/EHsc', '/MT', '/W3',
+    "/I$srcDir", "/I$incDir", "/I$KineTextureInclude", "/I$(Join-Path $ozzDir 'include')",
+    (Join-Path $PSScriptRoot 'test_ozz_two_bone.cpp'), (Join-Path $srcDir 'GkOzzTwoBoneIk.cpp'),
+    "/Tp$(Join-Path $ozzDir 'src\animation\runtime\ik_two_bone_job.cc')",
+    "/Fe:$ozzTestExe", "/Fo$objDir/")
+& $compiler @ozzArgs
+if ($LASTEXITCODE -ne 0) { throw "ozz two-bone IK test build failed (exit=$LASTEXITCODE)" }
+& $ozzTestExe
+if ($LASTEXITCODE -ne 0) { throw "ozz two-bone IK test failed (exit=$LASTEXITCODE)" }
+
+Write-Host "=== [2/4] Standalone AutoTools adapter compile & contract proof ===" -ForegroundColor Cyan
+$standaloneExe = Join-Path $buildDir 'test_autotools_adapter_standalone.exe'
+$standaloneArgs = @('-nologo', '/std:c++20', '/utf-8', '/EHsc', '/MT', '/W4', '/D_CRT_SECURE_NO_WARNINGS',
+    "/I$srcDir", "/I$incDir", (Join-Path $PSScriptRoot 'test_autotools_adapter_standalone.cpp'),
+    "/Fe:$standaloneExe", "/Fo:$(Join-Path $objDir 'test_autotools_adapter_standalone.obj')")
+& $compiler @standaloneArgs
+if ($LASTEXITCODE -ne 0) { throw "Standalone AutoTools adapter build failed (exit=$LASTEXITCODE)" }
+& $standaloneExe
+if ($LASTEXITCODE -ne 0) { throw "Standalone AutoTools adapter tests failed (exit=$LASTEXITCODE)" }
+Write-Host "  standalone AutoTools adapter passed (zero Core/KineTexture dependency)" -ForegroundColor Green
+
+Write-Host "=== [3/4] Stage-load detour forwarding and metadata ===" -ForegroundColor Cyan
 $stageLoadExe = Join-Path $buildDir 'test_stage_load_runtime.exe'
 $stageLoadArgs = @('-nologo', '/std:c++20', '/utf-8', '/EHsc', '/MT', '/W4',
     "/I$srcDir", "/I$incDir", (Join-Path $PSScriptRoot 'test_stage_load_runtime.cpp'),
@@ -165,7 +189,7 @@ if ($LASTEXITCODE -ne 0) { throw "Stage-load detour test build failed (exit=$LAS
 & $stageLoadExe
 if ($LASTEXITCODE -ne 0) { throw "Stage-load detour tests failed (exit=$LASTEXITCODE)" }
 
-Write-Host "=== [3/3] ImGui overlay skeleton syntax check ===" -ForegroundColor Cyan
+Write-Host "=== [4/4] ImGui overlay skeleton syntax check ===" -ForegroundColor Cyan
 if (Test-Path (Join-Path $ImGuiInclude 'imgui.h')) {
     $syntaxArgs = @('-nologo', '/std:c++20', '/utf-8', '/Zs', '/W3', '/EHsc', '/DGKMOTION_ENABLE_IMGUI',
                     "/I$srcDir", "/I$incDir", "/I$KineTextureInclude", "/I$ImGuiInclude", $syntaxSource)

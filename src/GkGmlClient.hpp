@@ -2,13 +2,15 @@
 #include "GakuPlugin.h"
 #include "GakuCamera.h"
 #include "GakuCameraAuthority.h"
+#include "GakuShadowPass.h"
+#include "GakuSwingPhysics.h"
 #include "GakuFileDrop.h"
+#include "GakuLanguage.h"
 #include "GakuPaths.hpp"
 #include "GakuMotionServices.h"
-#include "GkVisualHandoff.hpp"
-#include "GkCameraHandoff.hpp"
 #include "GkRinhaFacialFit.hpp"
 #include <cstdarg>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <atomic>
@@ -29,9 +31,12 @@ inline GakuFileDropService fileDrop{};
 inline GakuFileDragService fileDrag{};
 inline GakuHotkeyService hotkeys{};
 inline GakuAppearanceService appearance{};
+inline GakuLanguageServiceV1 language{};
 inline GakuPathsV1 paths{};
 inline GakuCameraServiceV1 camera{};
 inline GakuCameraAuthorityServiceV1 cameraAuthority{};
+inline GakuShadowPassServiceV2 shadowPass{};
+inline GakuSwingPhysicsServiceV1 swingPhysics{};
 inline bool active = false;
 inline std::atomic_bool motionPlaying{false};
 using PlaybackService = GakuMotionPlaybackService;
@@ -90,6 +95,15 @@ inline GakuStatus Connect(const GakuHostApi* host) {
     appearance = {};
     Query(GAKU_SERVICE_APPEARANCE, appearance);
     if (!appearance.getAppearance) appearance = {};
+    // Language service is optional: older hosts keep the default UI language.
+    language = {};
+    if (api.queryService(api.hostContext, GAKU_SERVICE_LANGUAGE, GAKU_LANGUAGE_VERSION,
+            sizeof(language), &language) != GAKU_OK ||
+        language.abiVersion != GAKU_LANGUAGE_VERSION ||
+        language.structSize < sizeof(language) ||
+        !language.getLanguage) {
+        language = {};
+    }
     paths = {};
     GakuPaths::Query(host, paths); // Optional; legacy installations keep their layout.
     camera = {};
@@ -106,6 +120,29 @@ inline GakuStatus Connect(const GakuHostApi* host) {
         !cameraAuthority.submitState || !cameraAuthority.getSnapshot) {
         cameraAuthority = {};
     }
+    shadowPass = {};
+    {
+        GakuShadowPassServiceV2 candidate{};
+        if (api.queryService(api.hostContext, GAKU_SERVICE_SHADOW_PASS, GAKU_SHADOW_PASS_VERSION,
+                sizeof(candidate), &candidate) == GAKU_OK &&
+            candidate.abiVersion == GAKU_SHADOW_PASS_VERSION &&
+            candidate.structSize >= sizeof(GakuShadowPassServiceV2) &&
+            candidate.registerObserver && candidate.unregisterObserver) {
+            shadowPass = candidate;
+        }
+    }
+    swingPhysics = {};
+    {
+        GakuSwingPhysicsServiceV1 candidate{};
+        if (api.queryService(api.hostContext, GAKU_SERVICE_SWING_PHYSICS, GAKU_SWING_PHYSICS_VERSION,
+                sizeof(candidate), &candidate) == GAKU_OK &&
+            candidate.abiVersion == GAKU_SWING_PHYSICS_VERSION &&
+            candidate.structSize >= sizeof(GakuSwingPhysicsServiceV1) &&
+            candidate.acquireTarget && candidate.releaseTarget &&
+            candidate.registerPoseInjector && candidate.unregisterPoseInjector) {
+            swingPhysics = candidate;
+        }
+    }
     // Published facial fit data is optional and never blocks activation: an
     // absent provider keeps the compiled per-character tables authoritative.
     facial_fit::Connect(api);
@@ -120,6 +157,35 @@ inline GakuUiTheme GetCurrentTheme() {
         }
     }
     return GAKU_UI_THEME_DARK;
+}
+inline float GetCurrentUiScale() {
+    if (appearance.getAppearance) {
+        GakuUiAppearanceV1 data{};
+        if (appearance.getAppearance(sizeof(data), &data) == GAKU_OK &&
+            std::isfinite(data.uiScale) && data.uiScale > 0.0f) {
+            return data.uiScale;
+        }
+    }
+    return 1.0f;
+}
+inline const char* GetCurrentLanguageTag() {
+    if (language.getLanguage) {
+        GakuUiLanguageV1 data{};
+        data.abiVersion = GAKU_LANGUAGE_VERSION;
+        data.structSize = sizeof(data);
+        if (language.getLanguage(sizeof(data), &data) == GAKU_OK &&
+            data.abiVersion == GAKU_LANGUAGE_VERSION &&
+            data.structSize >= sizeof(data)) {
+            switch (data.language) {
+            case GAKU_LANGUAGE_ENGLISH: return "en";
+            case GAKU_LANGUAGE_SIMPLIFIED_CHINESE: return "zh-CN";
+            case GAKU_LANGUAGE_TRADITIONAL_CHINESE: return "zh-TW";
+            case GAKU_LANGUAGE_JAPANESE: return "ja";
+            default: break;
+            }
+        }
+    }
+    return "";
 }
 inline void Write(GakuLogLevel level, const char* format, va_list args) {
     if (!log.write) return;
@@ -138,20 +204,7 @@ inline void Error(const char* format, ...) {
 }
 inline GakuStatus PublishPlayback() {
     const PlaybackService service{1u, sizeof(PlaybackService), IsPlaying};
-    const auto status=api.registerService(api.hostContext, GAKUMOTION_SERVICE_PLAYBACK_STATE, sizeof(service), &service);
-    if(status!=GAKU_OK)return status;
-    struct VisualService {uint32_t abiVersion,structSize;uint32_t(*request)(uint32_t);uint32_t(*isReleased)();};
-    const VisualService visuals{1u,sizeof(VisualService),visual_handoff::Request,visual_handoff::IsReleased};
-    const auto visualStatus=api.registerService(api.hostContext,"gakumotion.visual-handoff",sizeof(visuals),&visuals);
-    if(visualStatus!=GAKU_OK)Warn("[GakuMotion] Visual handoff service unavailable: %d",visualStatus);
-    const VisualService cameras{1u,sizeof(VisualService),camera_handoff::Request,camera_handoff::IsReleased};
-    const auto cameraStatus=api.registerService(api.hostContext,"gakumotion.camera-handoff",sizeof(cameras),&cameras);
-    if(cameraStatus!=GAKU_OK)Warn("[GakuMotion] Camera handoff service unavailable: %d",cameraStatus);
-    struct CameraWrites {uint32_t abiVersion,structSize;uint32_t(*nativeAbi)();GakuStatus(*subscribe)(camera_handoff::WriteCallback,void*);GakuStatus(*unsubscribe)(camera_handoff::WriteCallback,void*);GakuStatus(*setTargets)(void*,void*,void*);};
-    const CameraWrites writes{1u,sizeof(CameraWrites),camera_handoff::NativeAbi,camera_handoff::Subscribe,camera_handoff::Unsubscribe,camera_handoff::SetTargets};
-    const auto writeStatus=api.registerService(api.hostContext,"gakumotion.camera-write-observer",sizeof(writes),&writes);
-    if(writeStatus!=GAKU_OK)Warn("[GakuMotion] Camera observer service unavailable: %d",writeStatus);
-    return GAKU_OK;
+    return api.registerService(api.hostContext, GAKUMOTION_SERVICE_PLAYBACK_STATE, sizeof(service), &service);
 }
 // A host without the hotkey service reports GAKU_E_UNAVAILABLE instead of
 // failing activation; callers only log the miss.

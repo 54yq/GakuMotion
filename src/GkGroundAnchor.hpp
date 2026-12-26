@@ -72,7 +72,7 @@ namespace GakuMotion
 		return std::isfinite(lift);
 	}
 
-	// Compensates vertical root motion on MMD-source kGkClip tracks (upstream 0.080 or local 0.07795)
+	// Compensates vertical root motion on MMD-source kGkClip tracks (root_scale ~ 0.080)
 	// whose pre-baked root_positions reflect the longer/differently proportioned MMD source
 	// skeleton (~0.847 m legs with ~5 deg thigh/shin tilt). Matches target lowest ankle height
 	// to `s * srcLowestAnkleY` (where s = tgtLegLen / srcLegLen), eliminating stance crouch
@@ -91,8 +91,7 @@ namespace GakuMotion
 			!std::isfinite(toeSoleClearanceM) || toeSoleClearanceM < 0.0f)
 			return false;
 		if (clip.format != MotionClip::Format::kGkClip || clip.version < 2 ||
-			!std::isfinite(clip.root_scale) ||
-			(std::fabs(clip.root_scale - 0.080f) > 1e-6f && std::fabs(clip.root_scale - 0.07795f) > 1e-6f) ||
+			std::fabs(clip.root_scale - 0.080f) > 0.001f ||
 			clip.total_frames == 0 || clip.root_positions.size() != clip.total_frames ||
 			clip.bone_count != clip.bones.size() ||
 			clip.bone_rotations.size() != size_t(clip.total_frames) * clip.bone_count)

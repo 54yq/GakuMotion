@@ -15,7 +15,7 @@ namespace LiveArmSnapshot
         {
             void* node = queue[i];
             const auto name = HelperGetTransformName(node);
-            if (GakuMotion::SecondaryBoneSampler::IsGarmentBone(name))
+            if (name.ends_with("_S") && (name.find("Skirt")!=std::string::npos || name.find("Sleeve")!=std::string::npos || name.find("Cloth")!=std::string::npos))
             {
                 void* parent = g_getParentNative(node);
                 if (parent)
@@ -45,7 +45,7 @@ namespace LiveArmSnapshot
             int(recorded == maxSamples || queue.size() == maxTransforms));
     }
 
-    inline void Record(void* actor, uint64_t sequence, const char* phase, const GakuMotion::Core& core)
+    inline void Record(void* actor, uint64_t sequence, const char* phase, GakuMotion::Core& core)
     {
         if (!actor || !sequence || !phase || !g_hostContext.logInfo || !g_getPosNative || !g_getRotNative ||
             !g_getWorldPosNative || !g_getWorldRotNative || !g_getParentNative || !g_getNameNative) return;
@@ -54,48 +54,27 @@ namespace LiveArmSnapshot
         unsigned role = 0;
         int actual = -1, dispatchFrame = -1;
         const GbbStatus* physicsStatus = nullptr;
-        void* mainTarget=core.player.controller.targetActor ? core.player.controller.targetActor : core.player.controller.currentBinding.actor;
-        if (mainTarget==actor)
-        {
-            observedPlayer=&core.player;
-            role = 1;
-            if (g_physicsActor == actor)
-            {
-                actual = g_physicsActual;
-                dispatchFrame = g_physicsFrame;
-                physicsStatus = &g_burstBridge.status;
-            }
-        }
-        const auto& followers = core.ensemble.Followers();
-        for (size_t i = 0; i < followers.size(); ++i)
-        {
-            const auto& follower = followers[i];
-            if (follower.player && follower.player->controller.targetActor==actor &&
-                core.sceneActorRegistry.Resolve(follower.actorToken,core.sceneActorRegistry.Epoch())==actor)
-            {
-                observedPlayer=follower.player.get();
-                role = static_cast<unsigned>(i + 2);
-                if (i < g_followerPhysics.size() && g_followerPhysics[i].actor == actor &&
-                    g_followerPhysics[i].bindingGeneration == follower.bindingGeneration)
-                {
-                    actual = g_followerPhysics[i].actual;
-                    dispatchFrame = g_followerPhysics[i].frame;
-                    if (actual == 2) physicsStatus = &g_followerBridge.State(i).status;
-                }
-                break;
-            }
-        }
+        if (!entry || !core.HasMotionBinding(entry->token)) return;
+        observedPlayer=core.PlayerForActor(actor);
+        if (!observedPlayer) return;
+        const int slot=core.formation.active ? core.SlotIndexForActor(actor) : 0;
+        if (slot<0) return;
+        role=unsigned(slot+1);
+        const auto& state=std::as_const(g_multiBurstBridge).State(slot);
+        physicsStatus=state.token && state.actor==actor ? &state.status : &g_burstBridge.status;
+        actual=physicsStatus->actor==actor && physicsStatus->injected ? 2 : -1;
+        dispatchFrame=g_faceUnityFrame ? g_faceUnityFrame() : -1;
         g_hostContext.logInfo("[GakuMotion][LiveArmSnapshot] seq=%llu phase=%s actor=%p actor_token=%llu character=%s scene=%d live_time=%.4f motion_time=%.4f state=%d takeover=%d",
             static_cast<unsigned long long>(sequence),phase,actor,static_cast<unsigned long long>(entry?entry->token:0),
-            entry?entry->character.c_str():"unknown",core.liveOwnerScene,core.liveObservation.time,observedPlayer?observedPlayer->currentTime:-1.0,
-            observedPlayer?int(observedPlayer->state):-1,int(core.liveTakeoverActive));
+            entry?entry->character.c_str():"unknown",core.performancePanel.scene,core.performancePanel.time,observedPlayer?observedPlayer->currentTime:-1.0,
+            observedPlayer?int(observedPlayer->state):-1,int(core.performancePanel.active));
         if (observedPlayer) {
             const auto& ctl=observedPlayer->controller;
             const auto binding=ctl.bindings.find(actor);
             const GakuMotion::IdolBoneBinding* captured=binding!=ctl.bindings.end()?&binding->second:
                 (ctl.currentBinding.actor==actor?&ctl.currentBinding:nullptr);
             g_hostContext.logInfo("[GakuMotion][LiveArmInputs] seq=%llu phase=%s actor=%p paused=%d aux_mode=%d twist_share=%.4f axis_deg=%.3f overrides=%d rebind_policy=%d preserve_animator=%d bound=%d clip_version=%d local_delta=%d source_time=%.4f",
-                static_cast<unsigned long long>(sequence),phase,actor,int(core.liveObservation.paused),ctl.auxDriveMode,
+                static_cast<unsigned long long>(sequence),phase,actor,int(core.performancePanel.paused),ctl.auxDriveMode,
                 ctl.wristTwistShare,ctl.forearmAxisAdjustmentDeg,ctl.lastAppliedOverrideCount,int(ctl.useAnimatorRebind),
                 int(ctl.preserveAnimatorForSecondaryPhysics),int(captured && captured->bindPoseCaptured),
                 int(observedPlayer->clip.version),int(observedPlayer->clip.IsLocalDeltaStream()),observedPlayer->MotionSourceTime());
@@ -116,7 +95,7 @@ namespace LiveArmSnapshot
                         g_hostContext.logInfo("[GakuMotion][LiveArmBindBone] seq=%llu phase=%s actor=%p hid=%u local_rot=%.6f,%.6f,%.6f,%.6f",
                             static_cast<unsigned long long>(sequence),phase,actor,unsigned(captured->boneHids[i]),q.x,q.y,q.z,q.w);
                     }
-                if (core.liveTakeoverActive && core.config.secondaryPhysicsBackend == 2)
+                if (core.performancePanel.active && core.config.secondaryPhysicsBackend == 2)
                     RecordGarment(captured->actorTransform, actor, sequence, phase, role, actual, dispatchFrame, physicsStatus);
             }
             if (std::strcmp(phase,"after_mmd_pose")==0 && observedPlayer->clip.total_frames) {
@@ -148,7 +127,16 @@ namespace LiveArmSnapshot
             void* fore=HelperGetBoneTransform(actor,15+side);
             const char* names[2][3]={{"LeftForeArm_Roll_H","LeftForeArm_H","LeftHand_H"},
                                      {"RightForeArm_Roll_H","RightForeArm_H","RightHand_H"}};
-            for(const char* name:names[side]) print(name,LiveActorProps::UniqueChild(fore,name));
+            if (!fore || !g_getChildCountNative || !g_getChildNative) continue;
+            const int count=HelperGetChildCount(fore);
+            for (const char* name:names[side]) {
+                void* found=nullptr;
+                for (int k=0; k<count && count<=256; ++k) {
+                    auto* child=HelperGetChild(fore,k);
+                    if (child && HelperGetTransformName(child)==name) {found=child;break;}
+                }
+                print(name,found);
+            }
         }
     }
 }

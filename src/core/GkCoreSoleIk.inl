@@ -3,9 +3,7 @@ namespace GakuMotion
 	inline bool Core::SoleIkReady() const
 	{
 		return SoleIkDeveloperExperimentAvailable && fnSolveSoleIk && InjectionAllowed() &&
-			!ensemble.HasFollowers() && !liveTakeoverActive &&
-			!experimentalSolePitchSettings.experimentalSolePitchCorrection &&
-			!player.controller.sourceMatchedGrounding && player.state != PlaybackState::Stopped &&
+			!formation.active && player.state != PlaybackState::Stopped &&
 			player.controller.targetActor && player.controller.targetActor == soleSnapshot.actor &&
 			soleSnapshot.calibrated && foot_ik::CanAnalyzeClip(player.clip);
 	}
@@ -107,12 +105,12 @@ namespace GakuMotion
 
 		Vector3 sampleRoot;
 		std::vector<Quaternion> sampleRotations;
-		clip.Sample(player.AppliedMotionSourceTime(), sampleRoot, sampleRotations);
+		clip.Sample(player.MotionSourceTime(), sampleRoot, sampleRotations);
 		if (rig.indices[0] >= sampleRotations.size() || !sole::ValidRotation(sampleRotations[rig.indices[0]]))
 			return reject("missing animated hips rotation");
 		const auto actorRotation = getRotation(binding->second.actorTransform);
 		if (!sole::ValidRotation(actorRotation)) return reject("invalid actor orientation");
-		const auto yaw = Quaternion::FromEulerDegreesXYZ(0.f, controller.initialYawDegrees, 0.f);
+		const auto yaw = Quaternion::FromEulerDegreesXYZ(0.f, controller.placementYawDegrees, 0.f);
 		rig.translationBasis = (yaw * actorRotation).Normalized();
 		rig.rotationBasis = (rotations[0] * sampleRotations[rig.indices[0]].Normalized().Inverse()).Normalized();
 		rig.rootOrigin = positions[0] - rig.translationBasis.Rotate(sampleRoot);
@@ -202,11 +200,11 @@ namespace GakuMotion
 		}
 		soleIkFeet = feet;
 		if (!soleIkPlanAttempted || !sole::Same(soleIkPlacementOffset, controller.initialPositionOffset) ||
-			soleIkPlacementYaw != controller.initialYawDegrees)
+			soleIkPlacementYaw != controller.placementYawDegrees)
 		{
 			soleIkPlanAttempted = true;
 			soleIkPlacementOffset = controller.initialPositionOffset;
-			soleIkPlacementYaw = controller.initialYawDegrees;
+			soleIkPlacementYaw = controller.placementYawDegrees;
 			soleIkPlanReady = BuildSoleIkPlan(actor);
 			if (!soleIkPlanReady) LogWarn("[GakuMotion][SoleIK] calibrated leg replay does not match this binding");
 		}
@@ -241,7 +239,7 @@ namespace GakuMotion
 			controller.fnGetWorldPosition(node, v);
 			return Vector3(v[0], v[1], v[2]);
 		};
-		const float sourceTime = player.AppliedMotionSourceTime();
+		const float sourceTime = player.MotionSourceTime();
 		Vector3 sampleRoot;
 		std::vector<Quaternion> sampleRotations;
 		player.clip.Sample(sourceTime, sampleRoot, sampleRotations);

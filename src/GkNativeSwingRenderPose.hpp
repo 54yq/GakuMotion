@@ -1,22 +1,18 @@
 #pragma once
 #include "GakuBurstBridge.h"
+#include <cstdio>
 #include <cstring>
 #include "GkIdolController.hpp"
 
 namespace GakuMotion {
-    inline bool ShouldAlignSwingPose(bool unityFrame, bool live, bool photography,
-                                     bool playing, bool scrubbing)
-    {
-        return unityFrame && playing && !scrubbing && (live || photography);
-    }
-
     // LateUpdate prepares the next Swing input after the current job has run.
     // Display the humanoid pose the current job consumed, while leaving the
     // current motion sample queued for the next job.
     inline bool AlignNativeSwingRenderPose(const GbbFrame& previous, const GbbFrame& current,
                                           const GbbStatus& status, const IdolController& controller)
     {
-        if (current.unity_frame <= 0 || status.source_frame != current.unity_frame - 1 ||
+        if (!current.actor || !current.animator || status.actor != current.actor || !status.injected ||
+            current.unity_frame <= 0 || status.source_frame != current.unity_frame - 1 ||
             previous.unity_frame != status.source_frame || previous.actor != current.actor ||
             previous.animator != current.animator || previous.flags != current.flags ||
             !previous.bone_count || previous.bone_count > GBB_MAX_BONES ||
@@ -40,4 +36,23 @@ namespace GakuMotion {
         }
         return true;
     }
+
+    // Keep only an accepted input from the same bridge generation. Rotation
+    // writes affect display only, after the new packet has been published.
+    struct NativeSwingRenderHistory {
+        GbbFrame previous{};
+        uint64_t generation{};
+        uint64_t alignedCount{};
+        uint64_t skippedCount{};
+        void Clear() { previous.bone_count=0; }
+        bool Present(const GbbFrame& packet, const GbbStatus& status, const IdolController& ctrl) {
+            const bool aligned=previous.bone_count && generation==status.generation &&
+                AlignNativeSwingRenderPose(previous, packet, status, ctrl);
+            if (aligned) ++alignedCount;
+            else ++skippedCount;
+            previous=packet;
+            generation=status.generation;
+            return aligned;
+        }
+    };
 }

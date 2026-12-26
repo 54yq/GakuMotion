@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include "GkEmbeddedAudio.hpp"
+#include "GkCaptureAudio.hpp"
 #include "GkAudioPluginClient.hpp"
 #include <cassert>
 #include <cmath>
@@ -53,8 +54,65 @@ int main(int argc, char**)
     assert(svc->renderOfflineWav(svc->context,&r,err,sizeof(err))==GAKU_OK);
     assert(svc->probeFile(svc->context,output.c_str(),&meta)==GAKU_OK);
     assert(meta.channels==2 && std::abs(meta.durationSeconds-1)<.02);
+    // Offline Motion video uses a frame-count master clock. At double
+    // playback speed a +0.25 s track offset becomes exactly 6000 samples.
+    struct Mix {
+        std::string audioPath;
+        double playbackSpeed{2}, audioSpeed{.5}, audioOffset{.25}, volume{.5}, startSeconds{};
+        uint64_t frames{121};
+        uint32_t fps{120};
+    } mix{input};
+    GakuMotion::capture::MixFile tmp;
+    const auto bake = tmp.Create(root, 1);
+    const auto wav = fs::u8path(bake);
+    auto sample = [&](size_t index) {
+        std::ifstream stream(wav, std::ios::binary);
+        stream.seekg(44 + index*4);
+        int16_t value{};
+        stream.read(reinterpret_cast<char*>(&value), 2);
+        assert(stream);
+        return int(value);
+    };
+    assert(GakuMotion::capture::Bake(svc, mix, "off", bake).empty());
+    assert(fs::file_size(wav)==44 + 121*400*4);
+    assert(!sample(0) && !sample(5999) && sample(6000)>980 && sample(6000)<1020);
+    // The anti-alias filter rounds the edges. Check transitions by sign
+    // and verify gain in the middle of each plateau.
+    assert(sample(6049)>0 && sample(6050)<0 && sample(6070)<-980 && sample(48399)<0);
+    tmp.Clear();
+    assert(!fs::exists(wav.parent_path()));
+    // At 64 fps the track starts on frame 8. A cut one frame earlier
+    // keeps 750 samples of leading silence; one frame later starts on
+    // the negative half of the synthetic wave, 750 source samples in.
+    mix.fps=64;
+    mix.frames=8;
+    mix.startSeconds=7.*mix.playbackSpeed/mix.fps;
+    assert(GakuMotion::capture::Bake(svc, mix, "off", tmp.Create(root, 1)).empty());
+    assert(fs::file_size(wav)==44 + 8*750*4);
+    assert(!sample(0) && !sample(749) && sample(750)>980 && sample(800)<0);
+    tmp.Clear();
+    mix.startSeconds=9.*mix.playbackSpeed/mix.fps;
+    assert(GakuMotion::capture::Bake(svc, mix, "off", tmp.Create(root, 1)).empty());
+    assert(fs::file_size(wav)==44 + 8*750*4);
+    assert(sample(0)<0 && sample(49)<0 && sample(50)>0 && sample(70)>980);
+    tmp.Clear();
+    mix.startSeconds=0;
+    mix.frames=121;
+    mix.audioOffset=-.5;
+    mix.audioSpeed=2;
+    mix.fps=60;
+    const auto trim=tmp.Create(root, 1);
+    assert(GakuMotion::capture::Bake(svc, mix, "off", trim).empty());
+    assert(fs::file_size(wav)==44 + 121*800*4);
+    assert(sample(0)>0 && sample(12)>0 && sample(13)<0 && sample(19)<-980);
+    assert(sample(11999)<0 && !sample(12000) && !sample(96799));
+    tmp.Clear();
+    mix.audioSpeed=3;
+    assert(!GakuMotion::capture::Bake(svc, mix, "off", trim).empty());
+    assert(!fs::exists(wav.parent_path()));
     if(argc>1) {
         assert(client.SetVolume(0) && client.OpenAndPlay(input,0));
+        assert(client.SetPlaybackRate(.5f));
         Observation obs{};
         double pos=0;
         for(int i=0;i<100 && pos<.05;++i) {
@@ -64,6 +122,7 @@ int main(int argc, char**)
         assert(pos>=.05 && obs.EffectivePlaying());
         assert(client.Pause() && client.Seek(.5,false));
         assert(client.Observe(obs,&pos) && obs.state==PlaybackState::Paused && std::abs(pos-.5)<.05);
+        assert(client.SetPlaybackRate(1.5f));
         assert(client.ResumeAt(.5) && client.Seek(.75,true));
         assert(client.Observe(obs,&pos) && obs.EffectivePlaying());
         assert(client.Stop());

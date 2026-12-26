@@ -410,15 +410,41 @@ namespace FixedActorLighting
 	inline void Tick(GakuMotion::Core& core)
 	{
 		if (!ProtectionOnUnityThread()) return;
-        const bool photography = core.photographyLightingScene != 0;
-        const auto currentOwner = photography ? static_cast<uintptr_t>(core.photographyLightingScene) : core.liveOwnerToken;
-        const int currentScene = photography ? core.photographyLightingScene : core.liveOwnerScene;
-        const bool eligible = (photography || (core.liveTakeoverActive && !core.liveTakeoverFault && currentOwner)) &&
-            core.InjectionAllowed() && core.injectionPolicy.Read().captureDepth == 0 &&
-            !GakuMotion::visual_handoff::Requested();
-        auto& enabled = photography ? core.photographyFixedActorLighting : core.fixedActorLighting;
-        const bool ownerChanged = owner && (owner != currentOwner || scene != currentScene || appliedPhotography != photography);
-        if (photography || !eligible || ownerChanged) core.fixedActorLighting = false;
+        const bool photography = g_sceneOwner.role == GakuMotion::injection::OwnerRole::Photography;
+        const auto currentOwner = g_sceneOwner.presenterIdentity;
+        const int currentScene = g_sceneOwner.sceneHandle;
+        const bool eligible = g_sceneOwner.Valid() && g_activeSceneVerified && core.InjectionAllowed() &&
+            g_sceneOwner.role != GakuMotion::injection::OwnerRole::OutGame &&
+            core.injectionPolicy.Read().captureDepth==0 && !core.captureSuspended;
+        auto& enabled = core.fixedActorLighting;
+        const bool ownerChanged = owner && (owner!=currentOwner || scene!=currentScene || appliedPhotography!=photography);
+        if (!eligible || ownerChanged) enabled=false;
+        DWORD pid{};
+        GetWindowThreadProcessId(GetForegroundWindow(),&pid);
+        static bool held{};
+        const bool down=pid==GetCurrentProcessId() && (GetAsyncKeyState(VK_CONTROL)&0x8000) &&
+            (GetAsyncKeyState(VK_MENU)&0x8000) && (GetAsyncKeyState('L')&0x8000);
+        if (down && !held && eligible && !ownerChanged)
+        {
+            if (enabled) enabled=false;
+            else if (GetAsyncKeyState(VK_SHIFT)&0x8000)
+            {
+                if (const auto* entry=core.sceneActorRegistry.Find(core.player.controller.targetActor))
+                {
+                    core.actorLightingSampleActor=entry->token;
+                    core.actorLightingSampleOwner=currentOwner;
+                }
+            }
+            else
+            {
+                core.actorLightingSampled=false;
+                core.actorLightingStrengths={};
+                core.actorLightingStyle={};
+                ++core.actorLightingStyleRevision;
+                enabled=true;
+            }
+        }
+        held=down;
         if (ownerChanged && !Release()) {
             core.fixedActorLightingNotice = "角色光照覆盖清理失败，正在重试";
             return;
