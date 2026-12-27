@@ -184,6 +184,8 @@ GPL-3.0 version. It modifies `src/host/GakuVrifyPlugin.cpp`,
 `src/vr/VrRuntime.{cpp,hpp}` and `src/vr/d3d11/D3D11Capture.{cpp,hpp}`
 to defer frame copies until a headset is available, wake pending waits,
 release VR resources after callback drain, and report shutdown timings.
+Hosted VR reads the D3D11 protection state set by the local Loader. It skips
+capture until the context is protected. Standalone keeps its original policy.
 The local test `tests/run_vrify_runtime.ps1 -VrifyRoot <same-source-directory>`
 uses the staged VRify capture implementation with a synthetic swapchain.
 Use `-Unadapted` on an upstream build for the comparison.

@@ -40,6 +40,20 @@ def adapt(root):
     std::uint64_t copyCount_ = 0;""")
 
     file = "vr/d3d11/D3D11Capture.cpp"
+    # Hosted VR reads the policy set by Loader before swap-chain dispatch.
+    # A device may arrive from CreateDeviceAndSwapChain before first Present.
+    change("        multithread->SetMultithreadProtected(TRUE);", """#if !defined(GAKU_VRIFY_HOSTED)
+        multithread->SetMultithreadProtected(TRUE);
+#endif""")
+    change("    IDXGIDevice* dxgiDevice = nullptr;", """#if defined(GAKU_VRIFY_HOSTED)
+    if (!multithreadProtected) {
+        // Do not publish or cache the unprotected device. Retry on Present.
+        context->Release();
+        device->Release();
+        return;
+    }
+#endif
+    IDXGIDevice* dxgiDevice = nullptr;""")
     change("    Detach();\n    std::lock_guard lock(captureMutex_);\n    ReleaseCapturedLocked();",
            "    Detach();")
     change("            active_.store(this, std::memory_order_release);\n", "")

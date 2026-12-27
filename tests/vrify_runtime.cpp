@@ -79,7 +79,14 @@ void Test(HWND window) {
     Check(capture.CopyCount() == 0 && !capture.GetLatestFrame(frame), "no headset");
     Capture::Snapshot snapshot;
     std::uint64_t generation = 0;
+    ComPtr<ID3D11Multithread> protection;
+    Check(SUCCEEDED(context.As(&protection)), "multi-thread interface");
+    protection->SetMultithreadProtected(FALSE);
     capture.BeginCapture();
+    frames(10);
+    Check(!protection->GetMultithreadProtected() && capture.CopyCount() == 0 &&
+        !capture.GetLatestFrame(frame), "VR must not enable protection or share an unsafe context");
+    protection->SetMultithreadProtected(TRUE); // simulate Loader before next Present
     auto waiting = std::async(std::launch::async, [&] {
         return capture.WaitForSnapshot(generation, snapshot, 5s);
     });
@@ -106,10 +113,10 @@ void Test(HWND window) {
     frame.Reset();
     capture.Detach();
     capture.Detach();
-    Check(forwards == 100 && !capture.GetLatestFrame(frame), "idempotent shutdown");
+    Check(protection->GetMultithreadProtected() && forwards == 110 && !capture.GetLatestFrame(frame), "idempotent shutdown");
     swap->AddRef();
     Check(swap->Release() == 1, "no retained swapchain");
-    std::puts("PASS: 0 idle copies, 3 + 3 active copies, 100 forwards, wake, detach, reconnect");
+    std::puts("PASS: 0 idle copies, 3 + 3 active copies, 110 forwards, host owns protection, wake, detach, reconnect");
 #endif
 }
 
