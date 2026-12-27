@@ -176,20 +176,6 @@ copy of `src/vr/LivePause.cpp` and `src/host/GakuVrifyPlugin.cpp` to share
 the automatic photo callback and clear registration at shutdown.
 Run `python -B tools/prepare_vrify_photo_peer.py <clean-source-directory>`
 before the upstream Plugin build. Keep the default DLL names.
-
-For the optional runtime changes, run
-`python -B tools/prepare_vrify_runtime.py <same-source-directory>` after the
-photo adapter and before building. This second adapter targets the same
-GPL-3.0 version. It modifies `src/host/GakuVrifyPlugin.cpp`,
-`src/vr/VrRuntime.{cpp,hpp}` and `src/vr/d3d11/D3D11Capture.{cpp,hpp}`
-to defer frame copies until a headset is available, wake pending waits,
-release VR resources after callback drain, and report shutdown timings.
-Hosted VR reads the D3D11 protection state set by the local Loader. It skips
-capture until the context is protected. Standalone keeps its original policy.
-The local test `tests/run_vrify_runtime.ps1 -VrifyRoot <same-source-directory>`
-uses the staged VRify capture implementation with a synthetic swapchain.
-Use `-Unadapted` on an upstream build for the comparison.
-
 The shared header is independently written. No VRify binary is bundled.
 When distributing a modified VRify build, supply its complete corresponding
 source, build scripts, modification notices and all applicable licenses.
